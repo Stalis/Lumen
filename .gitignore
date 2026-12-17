@@ -32,3 +32,6 @@ Thumbs.db
 
 # Machine-local tool state (created by sandboxed tooling)
 /Library/
+
+# Local tool home created by sandboxed tooling
+.local/
