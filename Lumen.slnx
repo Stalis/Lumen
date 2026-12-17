@@ -1,7 +1,11 @@
 <Solution>
-	<Project Path="src/Lumen.Compiler.CLI/Lumen.Compiler.CLI.csproj" />
-	<Project Path="src/Lumen.Parser/Lumen.Parser.csproj" />
-	<Project Path="src/Lumen.VM/Lumen.VM.csproj" />
-  <Project Path="tests/Lumen.Parser.Tests/Lumen.Parser.Tests.csproj" />
-  <Project Path="tests/Lumen.VM.Tests/Lumen.VM.Tests.csproj" />
+  <Folder Name="/src/">
+    <Project Path="src/Lumen.Compiler.CLI/Lumen.Compiler.CLI.csproj" />
+    <Project Path="src/Lumen.Parser/Lumen.Parser.csproj" />
+    <Project Path="src/Lumen.VM/Lumen.VM.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lumen.Parser.Tests/Lumen.Parser.Tests.csproj" />
+    <Project Path="tests/Lumen.VM.Tests/Lumen.VM.Tests.csproj" />
+  </Folder>
 </Solution>
