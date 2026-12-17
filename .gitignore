@@ -1,0 +1,34 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+artifacts/
+publish/
+
+# NuGet
+/packages/
+*.nupkg
+*.snupkg
+.nuget/
+
+# Tests and coverage
+TestResults/
+coverage/
+*.coverage
+*.trx
+
+# IDEs and editors
+.idea/
+.vs/
+.vscode/
+*.user
+*.suo
+*.DotSettings.user
+riderModule.iml
+_ReSharper.Caches/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Machine-local tool state (created by sandboxed tooling)
+/Library/
