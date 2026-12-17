@@ -1,0 +1,7 @@
+fn calculate(a: i32, b: i32): i32 {
+    return a + b * 2
+}
+
+let result = calculate(10, 20)
+
+print(result)

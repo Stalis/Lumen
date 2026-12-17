@@ -1,0 +1,13 @@
+type RGBColor struct {
+    r: u8
+    g: u8
+    b: u8
+    
+    static fn black(): RGBColor {
+        return RGBColor{0, 0, 0}
+    }
+    
+    fn addRed(a: u8) {
+        self.r += a
+    }
+}

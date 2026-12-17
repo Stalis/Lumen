@@ -1,0 +1,34 @@
+import std:math
+
+type Vector3 struct {
+    x: f32
+    y: f32
+    z: f32
+
+    pub fn getX() => x
+    pub fn getY() => y
+    pub fn getZ() => z
+
+    pub fn construct(x: f32, y: f32, z: f32)
+        : x(x), y(y), z(z) {}
+
+    pub const fn length(): f32 {
+        return sqrt(x*x + y*y + z*z)
+    }
+}
+
+type Counter struct {
+    value: i32
+
+    pub fn increment() {
+        value += 1
+    }
+
+    pub const fn get(): i32 {
+        return value
+    }
+
+    pub fn set(value: i32) {
+        self.value = value
+    }
+}
