@@ -1,0 +1,36 @@
+namespace Lumen.Parser.Lexing;
+
+public enum TokenKind
+{
+    // Keywords
+    Let,
+    Fn,
+    Const,
+    Type,
+    Struct,
+    Return,
+    If,
+    Else,
+    For,
+
+    // Identifiers
+    Identifier,
+
+    // Literals
+    IntegerLiteral,
+
+    // Operators
+    Equals,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+
+    // Delimiters
+    LeftParen,
+    RightParen,
+    Comma,
+
+    // Structural
+    NewLine,
+}
