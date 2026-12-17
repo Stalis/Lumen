@@ -49,6 +49,9 @@ public static class LumenTokenizer
             .Match(Character.EqualTo('('), TokenKind.LeftParen)
             .Match(Character.EqualTo(')'), TokenKind.RightParen)
             .Match(Character.EqualTo(','), TokenKind.Comma)
+            .Match(Character.EqualTo('{'), TokenKind.LeftBrace)
+            .Match(Character.EqualTo('}'), TokenKind.RightBrace)
+            .Match(Character.EqualTo(':'), TokenKind.Colon)
 
             .Build();
 

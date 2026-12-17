@@ -30,3 +30,14 @@ public sealed record BinaryExpression(BinaryOperator Operator, Expression Left, 
 
 public sealed record CallExpression(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span)
     : Expression(Span);
+
+public sealed record Parameter(string Name, string Type, TextSpan Span) : SyntaxNode(Span);
+
+public sealed record FunctionDeclaration(
+    string Name,
+    IReadOnlyList<Parameter> Parameters,
+    string? ReturnType,
+    IReadOnlyList<Statement> Body,
+    TextSpan Span) : Statement(Span);
+
+public sealed record ReturnStatement(Expression? Value, TextSpan Span) : Statement(Span);

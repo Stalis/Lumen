@@ -30,6 +30,9 @@ public enum TokenKind
     LeftParen,
     RightParen,
     Comma,
+    LeftBrace,
+    RightBrace,
+    Colon,
 
     // Structural
     NewLine,

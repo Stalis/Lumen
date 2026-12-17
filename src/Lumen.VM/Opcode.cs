@@ -25,4 +25,13 @@ public enum Opcode
 
     /// <summary>Writes A and a newline to the output (built-in <c>print</c>).</summary>
     Print,
+
+    /// <summary>Dst = Functions[Constant](Args...)</summary>
+    Call,
+
+    /// <summary>Returns A to the caller.</summary>
+    Ret,
+
+    /// <summary>Returns from a function without a value.</summary>
+    RetVoid,
 }

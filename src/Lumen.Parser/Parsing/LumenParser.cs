@@ -75,13 +75,51 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Statement> ExprStatement =
         Expr.Select(e => (Statement)new ExpressionStatement(e, e.Span));
 
+    private static readonly TokenListParser<TokenKind, Statement> Return =
+        from returnToken in Token.EqualTo(TokenKind.Return)
+        from value in Expr.Select(e => (Expression?)e).OptionalOrDefault()
+        select (Statement)new ReturnStatement(
+            value, value is null ? SpanOf(returnToken) : Cover(SpanOf(returnToken), value.Span));
+
+    private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from colon in Token.EqualTo(TokenKind.Colon)
+        from type in Token.EqualTo(TokenKind.Identifier)
+        select new Parameter(name.ToStringValue(), type.ToStringValue(), Cover(SpanOf(name), SpanOf(type)));
+
+    private static readonly TokenListParser<TokenKind, string?> ReturnType =
+        Token.EqualTo(TokenKind.Colon)
+             .IgnoreThen(Token.EqualTo(TokenKind.Identifier))
+             .Select(t => (string?)t.ToStringValue())
+             .OptionalOrDefault();
+
+    private static readonly TokenListParser<TokenKind, Statement> Function =
+        from fn in Token.EqualTo(TokenKind.Fn)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        from returnType in ReturnType
+        from braceOpen in Token.EqualTo(TokenKind.LeftBrace)
+        from body in Parse.Ref(() => BlockBody!)
+        from braceClose in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new FunctionDeclaration(
+            name.ToStringValue(), parameters, returnType, body, Cover(SpanOf(fn), SpanOf(braceClose)));
+
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Let.Or(ExprStatement);
+        Let.Or(Function).Or(Return).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
     private static readonly TokenListParser<TokenKind, Token<TokenKind>[]> NewLines =
         Token.EqualTo(TokenKind.NewLine).Many();
+
+    // Statements between '{' and '}' of a function body.
+    private static readonly TokenListParser<TokenKind, Statement[]> BlockBody =
+        from _ in NewLines
+        from statements in Parse.Ref(() => StatementList!)
+        from __ in NewLines
+        select statements;
 
     private static readonly TokenListParser<TokenKind, Statement[]> StatementList =
         StatementParser.Then(first =>

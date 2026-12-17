@@ -70,4 +70,46 @@ public class LoweringTests
 
         Assert.Single(result.Diagnostics);
     }
+
+    [Fact]
+    public void DumpFunctionProgram()
+    {
+        const string source = "fn add(a: i32, b: i32): i32 {\n return a + b\n}\nlet x = add(1, 2)";
+
+        const string expected =
+            "main (registers: 4):\n" +
+            "  r0 = const 1\n" +
+            "  r1 = const 2\n" +
+            "  r2 = call add(r0, r1)\n" +
+            "  r3 = copy r2  ; x\n" +
+            "add (registers: 3):\n" +
+            "  r2 = add r0, r1\n" +
+            "  ret r2\n" +
+            "  ret\n";
+
+        Assert.Equal(expected, IrPrinter.Print(Pipeline.Lower(source)));
+    }
+
+    [Theory]
+    [InlineData("fn f() {\n}\nfn f() {\n}", IrLowerer.DuplicateName)]
+    [InlineData("fn f(a: i32, a: i32) {\n}", IrLowerer.DuplicateName)]
+    [InlineData("fn print() {\n}", IrLowerer.BuiltinNameReserved)]
+    [InlineData("fn f(a: i32) {\n}\nf()", IrLowerer.WrongArgumentCount)]
+    [InlineData("g(1)", IrLowerer.UnknownFunction)]
+    [InlineData("fn f(a: bool) {\n}", IrLowerer.UnknownType)]
+    [InlineData("fn f(): text {\n return 1\n}", IrLowerer.UnknownType)]
+    [InlineData("fn f(): i32 {\n}", IrLowerer.MissingReturn)]
+    [InlineData("fn f(): i32 {\n return\n}", IrLowerer.ReturnValueMismatch)]
+    [InlineData("fn f() {\n return 1\n}", IrLowerer.ReturnValueMismatch)]
+    [InlineData("return 1", IrLowerer.ReturnOutsideFunction)]
+    [InlineData("fn f() {\n fn g() {\n }\n}", IrLowerer.NestedFunction)]
+    [InlineData("fn f() {\n}\nlet x = f()", IrLowerer.NoValue)]
+    [InlineData("fn f() {\n print(outer)\n}\nlet outer = 1", IrLowerer.UnknownName)]
+    public void ReportsFunctionErrors(string source, string code)
+    {
+        var result = Pipeline.LowerResult(source);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, d => d.Code == code);
+    }
 }

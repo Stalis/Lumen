@@ -14,12 +14,34 @@ public static class IrInterpreter
 {
     public const string Overflow = "LUM2001";
     public const string DivisionByZero = "LUM2002";
+    public const string CallDepthExceeded = "LUM2003";
+
+    private const int MaxCallDepth = 1000;
+
+    private sealed class RuntimeFailure(Diagnostic diagnostic) : Exception(diagnostic.Message)
+    {
+        public Diagnostic Diagnostic { get; } = diagnostic;
+    }
 
     public static InterpretResult Run(IrProgram program, TextWriter output)
     {
-        var registers = new long[program.RegisterCount];
+        try
+        {
+            Execute(program, program.Main, [], output, 0);
+            return new InterpretResult([]);
+        }
+        catch (RuntimeFailure failure)
+        {
+            return new InterpretResult([failure.Diagnostic]);
+        }
+    }
 
-        foreach (var i in program.Instructions)
+    private static long Execute(IrProgram program, IrFunction function, long[] args, TextWriter output, int depth)
+    {
+        var registers = new long[function.RegisterCount];
+        args.CopyTo(registers, 0);
+
+        foreach (var i in function.Instructions)
         {
             try
             {
@@ -36,23 +58,32 @@ public static class IrInterpreter
                         output.Write(registers[i.A.Index].ToString(CultureInfo.InvariantCulture));
                         output.Write('\n');
                         break;
+                    case Opcode.Call:
+                        if (depth + 1 >= MaxCallDepth)
+                            throw Fail(CallDepthExceeded, "Maximum call depth exceeded.", i.Span);
+                        var callArgs = (i.Args ?? []).Select(a => registers[a.Index]).ToArray();
+                        registers[i.Dst.Index] =
+                            Execute(program, program.Functions[(int)i.Constant], callArgs, output, depth + 1);
+                        break;
+                    case Opcode.Ret: return registers[i.A.Index];
+                    case Opcode.RetVoid: return 0;
                     default:
                         throw new InvalidOperationException($"Unknown opcode {i.Opcode}.");
                 }
             }
             catch (DivideByZeroException)
             {
-                return Fail(DivisionByZero, "Division by zero.", i.Span);
+                throw Fail(DivisionByZero, "Division by zero.", i.Span);
             }
             catch (OverflowException)
             {
-                return Fail(Overflow, "Integer overflow.", i.Span);
+                throw Fail(Overflow, "Integer overflow.", i.Span);
             }
         }
 
-        return new InterpretResult([]);
+        return 0;
     }
 
-    private static InterpretResult Fail(string code, string message, TextSpan span) =>
-        new([new Diagnostic(code, message, DiagnosticSeverity.Error, span)]);
+    private static RuntimeFailure Fail(string code, string message, TextSpan span) =>
+        new(new Diagnostic(code, message, DiagnosticSeverity.Error, span));
 }

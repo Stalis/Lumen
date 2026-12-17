@@ -98,4 +98,33 @@ public class LumenParserTests
         Assert.Equal(LumenParser.LexicalErrorCode, diagnostic.Code);
         Assert.Equal(10, diagnostic.Span.Start);
     }
+
+    [Fact]
+    public void ParseFunctionProgramFile()
+    {
+        var source = File.ReadAllText(Common.GetTestDataFile("02_function.lumen"));
+
+        Assert.Equal(
+            "(fn calculate (a:i32 b:i32) i32 (return (+ a (* b 2))))\n(let result (call calculate 10 20))\n(call print result)",
+            Parse(source));
+    }
+
+    [Theory]
+    [InlineData("fn f() {\n}", "(fn f () void)")]
+    [InlineData("fn f() { }", "(fn f () void)")]
+    [InlineData("fn f(a: i32): i32 {\r\n  let b = a\r\n  return b\r\n}", "(fn f (a:i32) i32 (let b a) (return b))")]
+    [InlineData("fn f() {\n return\n}", "(fn f () void (return))")]
+    public void ParseFunctions(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("fn f(a i32) {\n}")]
+    [InlineData("fn f(a: i32 {\n}")]
+    [InlineData("fn f() {\n return 1")]
+    public void MalformedFunctionIsSyntaxError(string source)
+    {
+        var result = LumenParser.ParseProgram(source);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(LumenParser.SyntaxErrorCode, Assert.Single(result.Diagnostics).Code);
+    }
 }
