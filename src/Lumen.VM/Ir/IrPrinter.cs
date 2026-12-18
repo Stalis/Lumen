@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Lumen.Semantics;
 
 namespace Lumen.VM.Ir;
 
@@ -19,27 +20,36 @@ public static class IrPrinter
         sb.Append(function.Name).Append(" (registers: ").Append(function.RegisterCount).Append("):\n");
         foreach (var i in function.Instructions)
         {
-            sb.Append("  ").Append(Format(i, program));
+            sb.Append("  ").Append(Format(i, function, program));
             if (i.Opcode == Opcode.Copy && function.RegisterNames[i.Dst.Index] is { } name)
                 sb.Append("  ; ").Append(name);
             sb.Append('\n');
         }
     }
 
-    private static string Format(Instruction i, IrProgram program) => i.Opcode switch
+    private static string Format(Instruction i, IrFunction function, IrProgram program)
     {
-        Opcode.LoadConst => $"r{i.Dst.Index} = const {i.Constant.ToString(CultureInfo.InvariantCulture)}",
-        Opcode.Copy => $"r{i.Dst.Index} = copy r{i.A.Index}",
-        Opcode.Neg => $"r{i.Dst.Index} = neg r{i.A.Index}",
-        Opcode.Add => $"r{i.Dst.Index} = add r{i.A.Index}, r{i.B.Index}",
-        Opcode.Sub => $"r{i.Dst.Index} = sub r{i.A.Index}, r{i.B.Index}",
-        Opcode.Mul => $"r{i.Dst.Index} = mul r{i.A.Index}, r{i.B.Index}",
-        Opcode.Div => $"r{i.Dst.Index} = div r{i.A.Index}, r{i.B.Index}",
-        Opcode.Print => $"print r{i.A.Index}",
-        Opcode.Call =>
-            $"r{i.Dst.Index} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
-        Opcode.Ret => $"ret r{i.A.Index}",
-        Opcode.RetVoid => "ret",
-        _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
-    };
+        var dst = $"r{i.Dst.Index}: {function.RegisterTypes[i.Dst.Index]}";
+        return i.Opcode switch
+        {
+            Opcode.LoadConst => $"{dst} = const {FormatConstant(i.Constant, function.RegisterTypes[i.Dst.Index])}",
+            Opcode.Copy => $"{dst} = copy r{i.A.Index}",
+            Opcode.Neg => $"{dst} = neg r{i.A.Index}",
+            Opcode.Add => $"{dst} = add r{i.A.Index}, r{i.B.Index}",
+            Opcode.Sub => $"{dst} = sub r{i.A.Index}, r{i.B.Index}",
+            Opcode.Mul => $"{dst} = mul r{i.A.Index}, r{i.B.Index}",
+            Opcode.Div => $"{dst} = div r{i.A.Index}, r{i.B.Index}",
+            Opcode.Print => $"print r{i.A.Index}",
+            Opcode.Call =>
+                $"{dst} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
+            Opcode.Ret => $"ret r{i.A.Index}",
+            Opcode.RetVoid => "ret",
+            _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
+        };
+    }
+
+    private static string FormatConstant(long raw, LumenType type) =>
+        type.IsFloat
+            ? Values.Format(raw, type)
+            : Values.ToInteger(raw, type).ToString(CultureInfo.InvariantCulture);
 }

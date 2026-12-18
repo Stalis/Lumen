@@ -33,6 +33,7 @@ public static class LumenTokenizer
             .Match(Character.EqualTo('\n'), TokenKind.NewLine)
             
             // Literals
+            .Match(Span.Regex(@"[0-9]+\.[0-9]+"), TokenKind.FloatLiteral, requireDelimiters: true)
             .Match(Numerics.Natural, TokenKind.IntegerLiteral, requireDelimiters: true)
 
             // Identifiers (keywords are reclassified in Tokenize)

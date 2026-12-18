@@ -23,7 +23,7 @@ public class InterpreterTests
     [InlineData("print(-(1 + 2))", "-3")]
     [InlineData("print(1 - -2)", "3")]
     [InlineData("let a = 3\nlet b = a * a\nprint(b + a)", "12")]
-    [InlineData("print(9223372036854775807)", "9223372036854775807")]
+    [InlineData("let a: i64 = 9223372036854775807\nprint(a)", "9223372036854775807")]
     public void Evaluates(string source, string expected)
     {
         var (output, diagnostics) = Pipeline.Run(source);
@@ -59,9 +59,9 @@ public class InterpreterTests
     }
 
     [Theory]
-    [InlineData("print(9223372036854775807 + 1)")]
-    [InlineData("print(9223372036854775807 * 2)")]
-    [InlineData("print(-9223372036854775807 - 2)")]
+    [InlineData("let a: i64 = 9223372036854775807\nprint(a + 1)")]
+    [InlineData("let a: i64 = 9223372036854775807\nprint(a * 2)")]
+    [InlineData("let a: i64 = -9223372036854775807\nprint(a - 2)")]
     public void OverflowIsRuntimeDiagnostic(string source)
     {
         var (output, diagnostics) = Pipeline.Run(source);
@@ -122,8 +122,81 @@ public class InterpreterTests
     [Fact]
     public void OverflowInsideCalleeIsReported()
     {
-        var (_, diagnostics) = Pipeline.Run("fn f(x: i32): i32 {\n return x + 1\n}\nprint(f(9223372036854775807))");
+        var (_, diagnostics) = Pipeline.Run("fn f(x: i64): i64 {\n return x + 1\n}\nprint(f(9223372036854775807))");
 
+        Assert.Equal(IrInterpreter.Overflow, Assert.Single(diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("let a: i8 = 127\nprint(a + 1)")]
+    [InlineData("let a: i8 = -128\nprint(a - 1)")]
+    [InlineData("let a: i8 = -128\nprint(-a)")]
+    [InlineData("let a: i8 = -128\nprint(a / -1)")]
+    [InlineData("let a: u8 = 0\nprint(a - 1)")]
+    [InlineData("let a: u8 = 200 + 100\nprint(a)")]
+    [InlineData("let a: u8 = 16\nprint(a * a)")]
+    [InlineData("let a: u16 = 65535\nprint(a + 1)")]
+    [InlineData("let a: i32 = 2147483647\nprint(a + 1)")]
+    [InlineData("let a: u32 = 4294967295\nprint(a + 1)")]
+    [InlineData("let a: u64 = 18446744073709551615\nprint(a + 1)")]
+    [InlineData("let a: u64 = 0\nprint(a - 1)")]
+    [InlineData("let a: i64 = -9223372036854775808\nprint(a / -1)")]
+    public void OverflowTrapsAtTypeWidth(string source)
+    {
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Equal("", output);
+        Assert.Equal(IrInterpreter.Overflow, Assert.Single(diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("let a: i8 = 126\nprint(a + 1)", "127")]
+    [InlineData("let a: i8 = -128\nprint(a)", "-128")]
+    [InlineData("let a: u8 = 255\nprint(a)", "255")]
+    [InlineData("let a: u8 = 250\nlet b: u8 = 5\nprint(a + b)", "255")]
+    [InlineData("let a: u16 = 65535\nprint(a)", "65535")]
+    [InlineData("let a: i16 = -32768\nprint(a)", "-32768")]
+    [InlineData("let a: u32 = 4294967295\nprint(a)", "4294967295")]
+    [InlineData("let a: u64 = 18446744073709551615\nprint(a)", "18446744073709551615")]
+    [InlineData("let a: u64 = 9223372036854775808\nprint(a + 1)", "9223372036854775809")]
+    [InlineData("let a: i64 = -9223372036854775808\nprint(a)", "-9223372036854775808")]
+    [InlineData("let a: u8 = 7\nprint(a / 2)", "3")]
+    public void SizedIntegers(string source, string expected) =>
+        Assert.Equal(expected + "\n", Pipeline.Run(source).Output);
+
+    [Theory]
+    [InlineData("print(1.5)", "1.5")]
+    [InlineData("print(3.0)", "3.0")]
+    [InlineData("print(1.5 + 2.25)", "3.75")]
+    [InlineData("print(1.0 / 4.0)", "0.25")]
+    [InlineData("print(-2.5 * 2.0)", "-5.0")]
+    [InlineData("let a: f32 = 0.1\nprint(a)", "0.1")]
+    [InlineData("let a = 0.1\nlet b = 0.2\nprint(a + b)", "0.30000000000000004")]
+    [InlineData("let a: f32 = 0.1\nlet b: f32 = 0.2\nprint(a + b)", "0.3")]
+    [InlineData("let a: f32 = 16777216.0\nprint(a + 1.0)", "16777216.0")]
+    [InlineData("let a: f64 = 16777216.0\nprint(a + 1.0)", "16777217.0")]
+    [InlineData("let z = 0.0\nprint(1.0 / z)", "Infinity")]
+    [InlineData("let z = 0.0\nprint(-1.0 / z)", "-Infinity")]
+    [InlineData("let z = 0.0\nprint(z / z)", "NaN")]
+    public void Floats(string source, string expected)
+    {
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(expected + "\n", output);
+    }
+
+    [Fact]
+    public void TypedFunctionsRoundTripValues()
+    {
+        const string source =
+            "fn scale(x: f32, k: f32): f32 {\n return x * k\n}\n" +
+            "fn inc(x: u8): u8 {\n return x + 1\n}\n" +
+            "print(scale(1.5, 2.0))\nprint(inc(254))\nprint(inc(255))";
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Equal("3.0\n255\n", output);
         Assert.Equal(IrInterpreter.Overflow, Assert.Single(diagnostics).Code);
     }
 }

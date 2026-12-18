@@ -22,6 +22,10 @@ public static class LumenParser
         Token.EqualTo(TokenKind.IntegerLiteral)
              .Select(t => (Expression)new IntegerLiteral(t.ToStringValue(), SpanOf(t)));
 
+    private static readonly TokenListParser<TokenKind, Expression> Float =
+        Token.EqualTo(TokenKind.FloatLiteral)
+             .Select(t => (Expression)new FloatLiteral(t.ToStringValue(), SpanOf(t)));
+
     private static readonly TokenListParser<TokenKind, Expression> Name =
         Token.EqualTo(TokenKind.Identifier)
              .Select(t => (Expression)new NameExpression(t.ToStringValue(), SpanOf(t)));
@@ -40,7 +44,7 @@ public static class LumenParser
         select inner;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        Call.Try().Or(Name).Or(Integer).Or(Parenthesized);
+        Call.Try().Or(Name).Or(Integer).Or(Float).Or(Parenthesized);
 
     private static TokenListParser<TokenKind, Expression> Unary =
         (from minus in Token.EqualTo(TokenKind.Minus)
@@ -65,12 +69,21 @@ public static class LumenParser
 
     // ---- Statements --------------------------------------------------------------------------
 
+    // Optional ': TypeName'.
+    private static readonly TokenListParser<TokenKind, string?> TypeAnnotation =
+        Token.EqualTo(TokenKind.Colon)
+             .IgnoreThen(Token.EqualTo(TokenKind.Identifier))
+             .Select(t => (string?)t.ToStringValue())
+             .OptionalOrDefault();
+
     private static readonly TokenListParser<TokenKind, Statement> Let =
         from letToken in Token.EqualTo(TokenKind.Let)
         from name in Token.EqualTo(TokenKind.Identifier)
+        from type in TypeAnnotation
         from eq in Token.EqualTo(TokenKind.Equals)
         from init in Expr
-        select (Statement)new LetStatement(name.ToStringValue(), init, Cover(SpanOf(letToken), init.Span));
+        select (Statement)new LetStatement(
+            name.ToStringValue(), init, Cover(SpanOf(letToken), init.Span), type);
 
     private static readonly TokenListParser<TokenKind, Statement> ExprStatement =
         Expr.Select(e => (Statement)new ExpressionStatement(e, e.Span));
@@ -87,11 +100,7 @@ public static class LumenParser
         from type in Token.EqualTo(TokenKind.Identifier)
         select new Parameter(name.ToStringValue(), type.ToStringValue(), Cover(SpanOf(name), SpanOf(type)));
 
-    private static readonly TokenListParser<TokenKind, string?> ReturnType =
-        Token.EqualTo(TokenKind.Colon)
-             .IgnoreThen(Token.EqualTo(TokenKind.Identifier))
-             .Select(t => (string?)t.ToStringValue())
-             .OptionalOrDefault();
+    private static readonly TokenListParser<TokenKind, string?> ReturnType = TypeAnnotation;
 
     private static readonly TokenListParser<TokenKind, Statement> Function =
         from fn in Token.EqualTo(TokenKind.Fn)

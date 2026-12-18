@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Lumen.Parser/Lumen.Parser.csproj" />
+    <ProjectReference Include="../../src/Lumen.Semantics/Lumen.Semantics.csproj" />
+  </ItemGroup>
+
+</Project>

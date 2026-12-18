@@ -1,5 +1,6 @@
 using System.Globalization;
 using Lumen.Parser;
+using Lumen.Semantics;
 using Lumen.VM.Ir;
 
 namespace Lumen.VM.Interpreter;
@@ -9,7 +10,7 @@ public sealed record InterpretResult(IReadOnlyList<Diagnostic> Diagnostics)
     public bool Succeeded => Diagnostics.Count == 0;
 }
 
-/// <summary>Reference interpreter for the linear IR. Integers are checked 64-bit (provisional).</summary>
+/// <summary>Reference interpreter for the linear IR. Integers trap on overflow at their type width (provisional).</summary>
 public static class IrInterpreter
 {
     public const string Overflow = "LUM2001";
@@ -49,13 +50,15 @@ public static class IrInterpreter
                 {
                     case Opcode.LoadConst: registers[i.Dst.Index] = i.Constant; break;
                     case Opcode.Copy: registers[i.Dst.Index] = registers[i.A.Index]; break;
-                    case Opcode.Neg: registers[i.Dst.Index] = checked(-registers[i.A.Index]); break;
-                    case Opcode.Add: registers[i.Dst.Index] = checked(registers[i.A.Index] + registers[i.B.Index]); break;
-                    case Opcode.Sub: registers[i.Dst.Index] = checked(registers[i.A.Index] - registers[i.B.Index]); break;
-                    case Opcode.Mul: registers[i.Dst.Index] = checked(registers[i.A.Index] * registers[i.B.Index]); break;
-                    case Opcode.Div: registers[i.Dst.Index] = checked(registers[i.A.Index] / registers[i.B.Index]); break;
+                    case Opcode.Neg:
+                    case Opcode.Add:
+                    case Opcode.Sub:
+                    case Opcode.Mul:
+                    case Opcode.Div:
+                        registers[i.Dst.Index] = Arithmetic(i, registers, function.RegisterTypes[i.Dst.Index]);
+                        break;
                     case Opcode.Print:
-                        output.Write(registers[i.A.Index].ToString(CultureInfo.InvariantCulture));
+                        output.Write(Values.Format(registers[i.A.Index], function.RegisterTypes[i.A.Index]));
                         output.Write('\n');
                         break;
                     case Opcode.Call:
@@ -82,6 +85,44 @@ public static class IrInterpreter
         }
 
         return 0;
+    }
+
+    private static long Arithmetic(Instruction i, long[] registers, LumenType type)
+    {
+        if (type.IsFloat)
+        {
+            var a = Values.ToDouble(registers[i.A.Index]);
+            var b = i.Opcode == Opcode.Neg ? 0 : Values.ToDouble(registers[i.B.Index]);
+            return Values.FromDouble(
+                i.Opcode switch
+                {
+                    Opcode.Neg => -a,
+                    Opcode.Add => a + b,
+                    Opcode.Sub => a - b,
+                    Opcode.Mul => a * b,
+                    _ => a / b, // IEEE 754: division by zero yields infinity or NaN
+                },
+                type);
+        }
+
+        // Int128 holds every intermediate result of 64-bit operands; range-check against the type's width.
+        var x = Values.ToInteger(registers[i.A.Index], type);
+        var y = i.Opcode == Opcode.Neg ? 0 : Values.ToInteger(registers[i.B.Index], type);
+        if (i.Opcode == Opcode.Div && y == 0)
+            throw new DivideByZeroException();
+
+        var result = i.Opcode switch
+        {
+            Opcode.Neg => -x,
+            Opcode.Add => x + y,
+            Opcode.Sub => x - y,
+            Opcode.Mul => x * y,
+            _ => x / y,
+        };
+
+        if (result < type.MinValue || result > type.MaxValue)
+            throw new OverflowException();
+        return Values.FromInteger(result, type);
     }
 
     private static RuntimeFailure Fail(string code, string message, TextSpan span) =>

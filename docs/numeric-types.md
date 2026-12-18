@@ -1,0 +1,16 @@
+# Numeric types (provisional)
+
+Status: provisional implementation decisions, not a finalized language contract.
+
+Types: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64`. `bool`, `usize` and casts are not implemented yet.
+
+| Topic | Rule |
+| --- | --- |
+| Literals | Integer and float literals are untyped until context gives a type (`let` annotation, the other operand of a binary operator, a parameter, a return type). If nothing constrains them they default to `i32` / `f64`. A literal outside the range of its type is error `LUM1005`. |
+| Negative literals | A minus applied directly to a literal is a negative literal, so `-128` is a valid `i8`. |
+| Conversions | None implicit. Mixing types (`i32 + i64`, passing `u8` as `i32`) is `LUM1020`/`LUM1021`. An integer literal never becomes a float (`let x: f32 = 1` is an error; write `1.0`). |
+| Unsigned | Negating a value of unsigned type is `LUM1022`. |
+| Integer overflow | Traps at runtime at the type's width (`LUM2001`). Division by zero (`LUM2002`) and `MIN / -1` trap too. |
+| Floats | IEEE 754; division by zero yields infinity/NaN and does not trap. `f32` results are rounded to single precision after every operation. |
+| `print` | Built-in for any numeric type. Finite floats print as the shortest round-trip text and always contain `.` or an exponent (`3.0`). |
+| Annotation syntax | `let name: type = expr` |

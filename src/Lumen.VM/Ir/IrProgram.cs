@@ -1,4 +1,5 @@
 using Lumen.Parser;
+using Lumen.Semantics;
 
 namespace Lumen.VM.Ir;
 
@@ -18,12 +19,17 @@ public readonly record struct Instruction(
     TextSpan Span,
     IReadOnlyList<Register>? Args = null);
 
-/// <summary>Linear IR of one function. Parameters occupy registers r0..r(ParameterCount-1).</summary>
+/// <summary>
+/// Linear IR of one function. Parameters occupy registers r0..r(ParameterCount-1). Each register has a fixed type;
+/// instructions operate according to the type of their destination (or first operand for Print).
+/// Integers are stored sign- or zero-extended in a long (u64 reinterpreted); floats as the bits of a double.
+/// </summary>
 public sealed record IrFunction(
     string Name,
     int ParameterCount,
     IReadOnlyList<Instruction> Instructions,
-    IReadOnlyList<string?> RegisterNames)
+    IReadOnlyList<string?> RegisterNames,
+    IReadOnlyList<LumenType> RegisterTypes)
 {
     public int RegisterCount => RegisterNames.Count;
 }

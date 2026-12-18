@@ -3,6 +3,7 @@ using Spectre.Console;
 using Lumen.Parser;
 using Lumen.Parser.Parsing;
 using Lumen.Parser.Syntax;
+using Lumen.Semantics;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
 using Lumen.VM.Lowering;
@@ -102,9 +103,11 @@ public class RunCommand : Command<RunSettings>
             return 0;
         }
 
-        var lowered = IrLowerer.Lower(program);
-        if (lowered.Program is not { } ir)
-            return Report(source, lowered.Diagnostics);
+        var analyzed = SemanticAnalyzer.Analyze(program);
+        if (analyzed.Program is not { } typed)
+            return Report(source, analyzed.Diagnostics);
+
+        var ir = IrLowerer.Lower(typed);
 
         if (settings.Dump == "ir")
         {

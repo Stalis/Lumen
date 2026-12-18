@@ -1,0 +1,90 @@
+namespace Lumen.Semantics.Tests;
+
+public class TypeTests
+{
+    private static LumenType LetType(string source) =>
+        ((TypedLet)Analyze.Ok(source).TopLevel[^1]).Initializer.Type;
+
+    [Theory]
+    [InlineData("let a = 1", "i32")]
+    [InlineData("let a = 1.5", "f64")]
+    [InlineData("let a: u8 = 1", "u8")]
+    [InlineData("let a: i64 = 1 + 2 * 3", "i64")]
+    [InlineData("let a: f32 = 1.5 + 2.0", "f32")]
+    [InlineData("let a: u16 = 1\nlet b = a + 1", "u16")]
+    [InlineData("let a: u16 = 1\nlet b = 1 + a", "u16")]
+    [InlineData("let a: i8 = -128", "i8")]
+    [InlineData("let a: u32 = 4294967295", "u32")]
+    [InlineData("let a: u64 = 18446744073709551615", "u64")]
+    [InlineData("let a: i64 = -9223372036854775808", "i64")]
+    [InlineData("fn f(x: u8): u8 {\n return x + 1\n}\nlet a = f(2)", "u8")]
+    public void InfersTypes(string source, string expected) => Assert.Equal(expected, LetType(source).Name);
+
+    [Theory]
+    [InlineData("let a: i8 = 127")]
+    [InlineData("let a: i8 = -128")]
+    [InlineData("let a: u8 = 255")]
+    [InlineData("let a: i16 = 32767")]
+    [InlineData("let a: u16 = 65535")]
+    [InlineData("let a = 2147483647")]
+    [InlineData("let a = -2147483648")]
+    public void AcceptsBoundaryLiterals(string source) => Assert.Empty(Analyze.Codes(source));
+
+    [Theory]
+    [InlineData("let a: i8 = 128")]
+    [InlineData("let a: i8 = -129")]
+    [InlineData("let a: u8 = 256")]
+    [InlineData("let a: u8 = -1")]
+    [InlineData("let a: i16 = 32768")]
+    [InlineData("let a: u16 = 65536")]
+    [InlineData("let a = 2147483648")]
+    [InlineData("let a = -2147483649")]
+    [InlineData("let a: u32 = 4294967296")]
+    [InlineData("let a: i64 = 9223372036854775808")]
+    [InlineData("let a: u64 = 18446744073709551616")]
+    public void RejectsOutOfRangeLiterals(string source)
+        => Assert.Contains(SemanticAnalyzer.LiteralOutOfRange, Analyze.Codes(source));
+
+    [Fact]
+    public void RejectsFloatLiteralOutOfF32Range() =>
+        Assert.Contains(
+            SemanticAnalyzer.LiteralOutOfRange,
+            Analyze.Codes("let a: f32 = 340282366920938463463374607431768211456.0"));
+
+    [Theory]
+    [InlineData("let a: i32 = 1\nlet b: i64 = 2\nlet c = a + b", SemanticAnalyzer.OperandMismatch)]
+    [InlineData("let a: f32 = 1.0\nlet b: f64 = 2.0\nlet c = a * b", SemanticAnalyzer.OperandMismatch)]
+    [InlineData("let a: u8 = 1\nlet b: i32 = a", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: f32 = 1", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: i32 = 1.5", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: i32 = 1\nlet b = a + 1.5", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: u8 = 1\nlet b = -a", SemanticAnalyzer.NegateUnsigned)]
+    [InlineData("let a: u8 = -(1 + 2)", SemanticAnalyzer.NegateUnsigned)]
+    [InlineData("let a: bool = 1", SemanticAnalyzer.UnknownType)]
+    [InlineData("fn f(x: u8) {\n}\nlet a: i32 = 1\nf(a)", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(): u8 {\n return 300\n}", SemanticAnalyzer.LiteralOutOfRange)]
+    [InlineData("fn f(): u8 {\n let a: i32 = 1\n return a\n}", SemanticAnalyzer.TypeMismatch)]
+    public void ReportsTypeErrors(string source, string code) => Assert.Contains(code, Analyze.Codes(source));
+
+    [Fact]
+    public void DoesNotCascadeAfterAnError()
+    {
+        var codes = Analyze.Codes("let a: u8 = 300\nlet b = a + 1\nprint(b)");
+
+        Assert.Equal([SemanticAnalyzer.LiteralOutOfRange], codes);
+    }
+
+    [Fact]
+    public void PrintAcceptsAnyNumericType() =>
+        Assert.Empty(Analyze.Codes("let a: u8 = 1\nlet b: f32 = 1.5\nprint(a)\nprint(b)\nprint(2)\nprint(2.5)"));
+
+    [Fact]
+    public void NegativeLiteralIsFoldedAndRetyped()
+    {
+        var let = (TypedLet)Analyze.Ok("let a: i8 = -128").TopLevel[0];
+
+        var literal = Assert.IsType<TypedInt>(let.Initializer);
+        Assert.Equal(-128, literal.Value);
+        Assert.Equal(LumenType.I8, literal.Type);
+    }
+}

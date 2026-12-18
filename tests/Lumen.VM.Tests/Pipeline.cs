@@ -1,5 +1,6 @@
 using Lumen.Parser;
 using Lumen.Parser.Parsing;
+using Lumen.Semantics;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
 using Lumen.VM.Lowering;
@@ -19,7 +20,10 @@ internal static class Pipeline
     {
         var parsed = LumenParser.ParseProgram(source);
         Assert.True(parsed.Succeeded, string.Join("; ", parsed.Diagnostics.Select(d => d.Message)));
-        return IrLowerer.Lower(parsed.Program!);
+        var analyzed = SemanticAnalyzer.Analyze(parsed.Program!);
+        return analyzed.Program is { } typed
+            ? new LoweringResult(IrLowerer.Lower(typed), [])
+            : new LoweringResult(null, analyzed.Diagnostics);
     }
 
     /// <summary>Runs a program; returns its output and runtime diagnostics.</summary>

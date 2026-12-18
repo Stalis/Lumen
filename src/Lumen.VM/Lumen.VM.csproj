@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Lumen.Parser/Lumen.Parser.csproj" />
+    <ProjectReference Include="../Lumen.Semantics/Lumen.Semantics.csproj" />
   </ItemGroup>
 
 </Project>

@@ -7,7 +7,7 @@ public sealed record ProgramSyntax(IReadOnlyList<Statement> Statements, TextSpan
 // Statements
 public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 
-public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span) : Statement(Span);
+public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span, string? Type = null) : Statement(Span);
 
 public sealed record ExpressionStatement(Expression Expression, TextSpan Span) : Statement(Span);
 
@@ -16,6 +16,9 @@ public abstract record Expression(TextSpan Span) : SyntaxNode(Span);
 
 /// <summary>Literal text is kept as written; its numeric type is decided later.</summary>
 public sealed record IntegerLiteral(string Text, TextSpan Span) : Expression(Span);
+
+/// <summary>Literal text is kept as written (digits '.' digits); its float type is decided later.</summary>
+public sealed record FloatLiteral(string Text, TextSpan Span) : Expression(Span);
 
 public sealed record NameExpression(string Name, TextSpan Span) : Expression(Span);
 

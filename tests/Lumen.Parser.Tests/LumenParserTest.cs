@@ -127,4 +127,17 @@ public class LumenParserTests
         Assert.False(result.Succeeded);
         Assert.Equal(LumenParser.SyntaxErrorCode, Assert.Single(result.Diagnostics).Code);
     }
+
+    [Theory]
+    [InlineData("let a: u8 = 1", "(let a:u8 1)")]
+    [InlineData("let a = 1.5", "(let a 1.5)")]
+    [InlineData("1.5 + 2", "(+ 1.5 2)")]
+    [InlineData("-0.25", "(neg 0.25)")]
+    public void ParsesTypedLetAndFloats(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("1.")]
+    [InlineData("let a: = 1")]
+    public void MalformedNumbersAndAnnotations(string source) =>
+        Assert.False(LumenParser.ParseProgram(source).Succeeded);
 }
