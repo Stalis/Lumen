@@ -35,6 +35,7 @@ public static class IrPrinter
             Opcode.LoadConst => $"{dst} = const {FormatConstant(i.Constant, function.RegisterTypes[i.Dst.Index])}",
             Opcode.Copy => $"{dst} = copy r{i.A.Index}",
             Opcode.Neg => $"{dst} = neg r{i.A.Index}",
+            Opcode.Sqrt => $"{dst} = sqrt r{i.A.Index}",
             Opcode.Add => $"{dst} = add r{i.A.Index}, r{i.B.Index}",
             Opcode.Sub => $"{dst} = sub r{i.A.Index}, r{i.B.Index}",
             Opcode.Mul => $"{dst} = mul r{i.A.Index}, r{i.B.Index}",
@@ -44,6 +45,10 @@ public static class IrPrinter
                 $"{dst} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
             Opcode.Ret => $"ret r{i.A.Index}",
             Opcode.RetVoid => "ret",
+            Opcode.NewStruct => $"{dst} = new struct({i.Constant})",
+            Opcode.LoadField => $"{dst} = load r{i.A.Index}.{i.Constant}",
+            Opcode.StoreField => $"store r{i.A.Index}.{i.Constant} = r{i.B.Index}",
+            Opcode.CopyStruct => $"{dst} = copystruct r{i.A.Index}",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

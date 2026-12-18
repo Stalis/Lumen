@@ -28,7 +28,7 @@ public static class IrInterpreter
     {
         try
         {
-            Execute(program, program.Main, [], output, 0);
+            Execute(program, program.Main, [], output, 0, []);
             return new InterpretResult([]);
         }
         catch (RuntimeFailure failure)
@@ -37,7 +37,10 @@ public static class IrInterpreter
         }
     }
 
-    private static long Execute(IrProgram program, IrFunction function, long[] args, TextWriter output, int depth)
+    // Struct values live in 'arena'; a struct register holds an index into it. Entries are never freed: this is a
+    // simplification of the reference interpreter, not a statement about Lumen's memory model.
+    private static long Execute(
+        IrProgram program, IrFunction function, long[] args, TextWriter output, int depth, List<long[]> arena)
     {
         var registers = new long[function.RegisterCount];
         args.CopyTo(registers, 0);
@@ -57,6 +60,10 @@ public static class IrInterpreter
                     case Opcode.Div:
                         registers[i.Dst.Index] = Arithmetic(i, registers, function.RegisterTypes[i.Dst.Index]);
                         break;
+                    case Opcode.Sqrt:
+                        registers[i.Dst.Index] = Values.FromDouble(
+                            Math.Sqrt(Values.ToDouble(registers[i.A.Index])), function.RegisterTypes[i.Dst.Index]);
+                        break;
                     case Opcode.Print:
                         output.Write(Values.Format(registers[i.A.Index], function.RegisterTypes[i.A.Index]));
                         output.Write('\n');
@@ -66,7 +73,17 @@ public static class IrInterpreter
                             throw Fail(CallDepthExceeded, "Maximum call depth exceeded.", i.Span);
                         var callArgs = (i.Args ?? []).Select(a => registers[a.Index]).ToArray();
                         registers[i.Dst.Index] =
-                            Execute(program, program.Functions[(int)i.Constant], callArgs, output, depth + 1);
+                            Execute(program, program.Functions[(int)i.Constant], callArgs, output, depth + 1, arena);
+                        break;
+                    case Opcode.NewStruct:
+                        arena.Add(new long[i.Constant]);
+                        registers[i.Dst.Index] = arena.Count - 1;
+                        break;
+                    case Opcode.LoadField: registers[i.Dst.Index] = arena[(int)registers[i.A.Index]][i.Constant]; break;
+                    case Opcode.StoreField: arena[(int)registers[i.A.Index]][i.Constant] = registers[i.B.Index]; break;
+                    case Opcode.CopyStruct:
+                        arena.Add((long[])arena[(int)registers[i.A.Index]].Clone());
+                        registers[i.Dst.Index] = arena.Count - 1;
                         break;
                     case Opcode.Ret: return registers[i.A.Index];
                     case Opcode.RetVoid: return 0;

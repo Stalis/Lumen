@@ -28,30 +28,59 @@ public static class SemanticAnalyzer
     public const string ReturnOutsideFunction = "LUM1011";
     public const string NestedFunction = "LUM1012";
     public const string ReturnValueMismatch = "LUM1013";
+    public const string UnknownField = "LUM1030";
+    public const string UnknownMethod = "LUM1031";
+    public const string WrongFieldCount = "LUM1032";
+    public const string NotAssignable = "LUM1033";
+    public const string StaticMisuse = "LUM1034";
+    public const string StructNotSupported = "LUM1035";
+    public const string DuplicateMember = "LUM1036";
+    public const string SelfOutsideMethod = "LUM1037";
     public const string TypeMismatch = "LUM1020";
     public const string OperandMismatch = "LUM1021";
     public const string NegateUnsigned = "LUM1022";
+    public const string InvalidImport = "LUM1040";
+    public const string ConstViolation = "LUM1041";
+    public const string InferenceCycle = "LUM1042";
+    public const string InvalidConstructor = "LUM1043";
 
     private const string PrintName = "print";
 
+    /// <summary>ParameterTypes excludes the receiver; SelfType is set for instance methods.</summary>
     private sealed record Signature(
         int Index,
+        string Name,
         FunctionDeclaration Declaration,
         IReadOnlyList<LumenType> ParameterTypes,
-        LumenType ReturnType);
+        LumenType ReturnType,
+        LumenType? SelfType = null,
+        bool IsConst = false,
+        LumenType? ConstructorType = null);
 
     public static AnalysisResult Analyze(ProgramSyntax program)
     {
         var diagnostics = new List<Diagnostic>();
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
+        var structs = CollectStructs(program, diagnostics, out var accepted);
+        var hasMath = false;
+        foreach (var import in program.Statements.OfType<ImportDeclaration>())
+        {
+            if (import.Module != "std" || import.Name != "math" || hasMath)
+                Report(diagnostics, InvalidImport, $"Unknown or duplicate import '{import.Module}:{import.Name}'.", import.Span);
+            else
+                hasMath = true;
+        }
+        if (hasMath)
+            foreach (var declaration in program.Statements.OfType<StructDeclaration>().Where(s => s.Name == "sqrt"))
+                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
 
         // Pass 1: collect top-level functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>())
         {
-            if (declaration.Name == PrintName)
+            if (declaration.Name == PrintName || hasMath && declaration.Name == "sqrt")
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{PrintName}' is a built-in and cannot be declared.", declaration.Span);
+                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
             }
 
@@ -62,47 +91,159 @@ public static class SemanticAnalyzer
             }
 
             var parameterTypes = declaration.Parameters
-                .Select(p => ResolveType(p.Type, p.Span, diagnostics))
+                .Select(p => ResolveType(p.Type, p.Span, diagnostics, structs))
                 .ToArray();
             var returnType = declaration.ReturnType is null
                 ? LumenType.Void
-                : ResolveType(declaration.ReturnType, declaration.Span, diagnostics);
+                : ResolveType(declaration.ReturnType, declaration.Span, diagnostics, structs);
 
-            var signature = new Signature(ordered.Count, declaration, parameterTypes, returnType);
+            var signature = new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType);
             signatures[declaration.Name] = signature;
             ordered.Add(signature);
         }
 
-        var main = new FunctionAnalyzer(signatures, diagnostics, current: null, LumenType.Void);
+        // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
+        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
+        {
+            if (!accepted.Contains(declaration))
+                continue;
+            var info = structs[declaration.Name];
+            foreach (var method in declaration.Methods)
+            {
+                var function = method.Function;
+                var isConstructor = function.Name == "construct" && function.Initializers is { Count: > 0 };
+                if (function.Name == "construct" && !isConstructor)
+                    Report(diagnostics, InvalidConstructor, "A construct method requires an initializer list.", method.Span);
+                if (isConstructor && (method.IsStatic || function.ReturnType is not null || function.ExpressionBody is not null))
+                    Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span);
+                if (method.IsConst && (method.IsStatic || function.Name == "construct"))
+                    Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span);
+                if (info.Methods.ContainsKey(function.Name))
+                {
+                    Report(diagnostics, DuplicateMember, $"'{declaration.Name}.{function.Name}' is already declared.", method.Span);
+                    continue;
+                }
+
+                var parameterTypes = function.Parameters
+                    .Select(p => ResolveType(p.Type, p.Span, diagnostics, structs))
+                    .ToArray();
+                var returnType = isConstructor ? info.Type : function.ReturnType is null
+                    ? LumenType.Void
+                    : ResolveType(function.ReturnType, function.Span, diagnostics, structs);
+
+                var qualified = $"{declaration.Name}.{function.Name}";
+                var signature = new Signature(
+                    ordered.Count, qualified, function, parameterTypes, returnType, method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
+                    isConstructor ? info.Type : null);
+                signatures[qualified] = signature;
+                ordered.Add(signature);
+                info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, signature.Index, method.IsPublic, method.IsConst);
+            }
+        }
+
+        var resolving = new HashSet<int>();
+        var resolved = new HashSet<int>();
+        Signature ResolveSignature(Signature signature)
+        {
+            signature = ordered[signature.Index];
+            if (signature.Declaration.ExpressionBody is null || signature.Declaration.ReturnType is not null || resolved.Contains(signature.Index))
+                return signature;
+            if (!resolving.Add(signature.Index))
+            {
+                Report(diagnostics, InferenceCycle, $"Cannot infer cyclic return type for '{signature.Name}'.", signature.Declaration.Span);
+                return signature with { ReturnType = LumenType.Error };
+            }
+
+            var inference = new FunctionAnalyzer(signatures, structs, diagnostics, signature.Declaration,
+                LumenType.Void, hasMath, signature.IsConst, ResolveSignature);
+            if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
+            for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
+                inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
+            var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
+            signature = signature with { ReturnType = type };
+            ordered[signature.Index] = signature;
+            signatures[signature.Name] = signature;
+            resolving.Remove(signature.Index);
+            resolved.Add(signature.Index);
+            return signature;
+        }
+        for (var i = 0; i < ordered.Count; i++)
+            ResolveSignature(ordered[i]);
+
+        var main = new FunctionAnalyzer(signatures, structs, diagnostics, current: null, LumenType.Void, hasMath);
         var topLevel = new List<TypedStatement>();
         foreach (var statement in program.Statements)
-            if (statement is not FunctionDeclaration && main.Statement(statement) is { } typed)
+            if (statement is not (FunctionDeclaration or StructDeclaration or ImportDeclaration) && main.Statement(statement) is { } typed)
                 topLevel.Add(typed);
 
         var functions = new List<TypedFunction>();
         foreach (var signature in ordered)
         {
             var declaration = signature.Declaration;
-            var analyzer = new FunctionAnalyzer(signatures, diagnostics, declaration, signature.ReturnType);
+            var analyzer = new FunctionAnalyzer(signatures, structs, diagnostics, declaration,
+                signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst);
 
             var parameters = new List<TypedParameter>();
+            if (signature.SelfType is { } selfType)
+            {
+                parameters.Add(new TypedParameter("self", selfType));
+                analyzer.DeclareSelf(selfType);
+            }
+
             for (var i = 0; i < declaration.Parameters.Count; i++)
             {
                 var parameter = declaration.Parameters[i];
                 parameters.Add(new TypedParameter(parameter.Name, signature.ParameterTypes[i]));
-                if (!analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
+                if (hasMath && parameter.Name == "sqrt" || signature.ConstructorType is not null && parameter.Name == "self"
+                    || !analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
                     Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
             }
 
             var body = new List<TypedStatement>();
+            if (signature.ConstructorType is { } constructorType)
+            {
+                var values = new TypedExpression?[constructorType.Struct!.Fields.Count];
+                foreach (var initializer in declaration.Initializers!)
+                {
+                    var index = constructorType.Struct.FieldIndex(initializer.Name);
+                    if (index < 0)
+                    {
+                        Report(diagnostics, UnknownField, $"Unknown field '{initializer.Name}'.", initializer.Span);
+                        continue;
+                    }
+                    if (values[index] is not null)
+                    {
+                        Report(diagnostics, DuplicateMember, $"Field '{initializer.Name}' is initialized more than once.", initializer.Span);
+                        continue;
+                    }
+                    var value = analyzer.Initializer(initializer.Value, constructorType.Struct.Fields[index].Type);
+                    var name = $"$init{index}";
+                    body.Add(new TypedLet(name, value, initializer.Span));
+                    values[index] = new TypedName(name, constructorType.Struct.Fields[index].Type, initializer.Span);
+                }
+                for (var i = 0; i < values.Length; i++)
+                    if (values[i] is null)
+                    {
+                        Report(diagnostics, InvalidConstructor, $"Field '{constructorType.Struct.Fields[i].Name}' is not initialized.", declaration.Span);
+                        values[i] = new TypedError(declaration.Span);
+                    }
+                body.Add(new TypedLet("self", new TypedStructLiteral(values.Select(v => v!).ToArray(), constructorType, declaration.Span), declaration.Span));
+                analyzer.DeclareSelf(constructorType);
+                if (declaration.Body.OfType<ReturnStatement>().Any())
+                    Report(diagnostics, InvalidConstructor, "Constructors cannot return explicitly.", declaration.Span);
+            }
+            if (declaration.ExpressionBody is { } expression)
+                body.Add(analyzer.ExpressionReturn(expression));
             foreach (var statement in declaration.Body)
                 if (analyzer.Statement(statement) is { } typed)
                     body.Add(typed);
 
-            if (declaration.ReturnType is not null && declaration.Body.LastOrDefault() is not ReturnStatement)
+            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && declaration.Body.LastOrDefault() is not ReturnStatement)
                 Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span);
 
-            functions.Add(new TypedFunction(declaration.Name, parameters, signature.ReturnType, body, declaration.Span));
+            if (signature.ConstructorType is { } resultType)
+                body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
+            functions.Add(new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span));
         }
 
         return diagnostics.Count > 0
@@ -110,10 +251,57 @@ public static class SemanticAnalyzer
             : new AnalysisResult(new TypedProgram(functions, topLevel), []);
     }
 
-    private static LumenType ResolveType(string name, TextSpan span, List<Diagnostic> diagnostics)
+    // Declares struct names and their fields. Field types must be numeric (nested structs are not supported yet).
+    private static Dictionary<string, StructInfo> CollectStructs(
+        ProgramSyntax program, List<Diagnostic> diagnostics, out HashSet<StructDeclaration> accepted)
+    {
+        var structs = new Dictionary<string, StructInfo>(StringComparer.Ordinal);
+        var declared = new List<(StructDeclaration Declaration, StructInfo Info)>();
+        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
+        {
+            if (LumenType.TryParse(declaration.Name) is not null || structs.ContainsKey(declaration.Name))
+            {
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                continue;
+            }
+
+            var info = new StructInfo(declaration.Name);
+            structs[declaration.Name] = info;
+            declared.Add((declaration, info));
+        }
+
+        foreach (var (declaration, info) in declared)
+        {
+            foreach (var field in declaration.Fields)
+            {
+                if (info.FieldIndex(field.Name) >= 0)
+                {
+                    Report(diagnostics, DuplicateMember, $"Field '{field.Name}' is already declared.", field.Span);
+                    continue;
+                }
+
+                var type = ResolveType(field.Type, field.Span, diagnostics, structs);
+                if (type.IsStruct)
+                {
+                    Report(diagnostics, StructNotSupported, "Struct fields of struct type are not supported yet.", field.Span);
+                    type = LumenType.Error;
+                }
+
+                info.Fields.Add(new StructField(field.Name, type));
+            }
+        }
+
+        accepted = declared.Select(d => d.Declaration).ToHashSet();
+        return structs;
+    }
+
+    private static LumenType ResolveType(
+        string name, TextSpan span, List<Diagnostic> diagnostics, Dictionary<string, StructInfo> structs)
     {
         if (LumenType.TryParse(name) is { } type)
             return type;
+        if (structs.TryGetValue(name, out var info))
+            return info.Type;
         Report(diagnostics, UnknownType, $"Unknown type '{name}'.", span);
         return LumenType.Error;
     }
@@ -123,15 +311,35 @@ public static class SemanticAnalyzer
 
     private sealed class FunctionAnalyzer(
         Dictionary<string, Signature> signatures,
+        Dictionary<string, StructInfo> structs,
         List<Diagnostic> diagnostics,
         FunctionDeclaration? current,
-        LumenType returnType)
+        LumenType returnType,
+        bool hasMath,
+        bool isConst = false,
+        Func<Signature, Signature>? resolveSignature = null)
     {
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
 
+        private bool _hasSelf;
+
         public bool DeclareParameter(string name, LumenType type) => _scope.TryAdd(name, type);
 
+        public void DeclareSelf(LumenType type)
+        {
+            _scope["self"] = type;
+            _hasSelf = true;
+        }
+
         private void Error(string code, string message, TextSpan span) => Report(diagnostics, code, message, span);
+
+        public LumenType ExpressionType(Expression expression) => Finalize(Infer(expression, allowVoid: false)).Type;
+
+        public TypedExpression Initializer(Expression expression, LumenType type) =>
+            Coerce(Infer(expression, allowVoid: false), type);
+
+        public TypedReturn ExpressionReturn(Expression expression) =>
+            new(Coerce(Infer(expression, allowVoid: false), returnType), expression.Span);
 
         // ---- Statements ----------------------------------------------------------------------
 
@@ -146,8 +354,13 @@ public static class SemanticAnalyzer
                     return new TypedExpressionStatement(value, expr.Span);
                 case ReturnStatement ret:
                     return Return(ret);
+                case AssignStatement assign:
+                    return Assign(assign);
                 case FunctionDeclaration nested:
                     Error(NestedFunction, "Functions can only be declared at the top level.", nested.Span);
+                    return null;
+                case StructDeclaration nestedStruct:
+                    Error(NestedFunction, "Structs can only be declared at the top level.", nestedStruct.Span);
                     return null;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(statement), statement.GetType().Name, null);
@@ -157,27 +370,57 @@ public static class SemanticAnalyzer
         private TypedStatement? Let(LetStatement let)
         {
             TypedExpression init;
+            LumenType? declared = null;
             if (let.Type is not null)
             {
-                var declared = ResolveType(let.Type, let.Span, diagnostics);
+                declared = ResolveType(let.Type, let.Span, diagnostics, structs);
                 init = Coerce(Infer(let.Initializer, allowVoid: false), declared);
             }
             else
                 init = Finalize(Infer(let.Initializer, allowVoid: false));
 
-            if (let.Name == PrintName)
-                Error(BuiltinNameReserved, $"'{PrintName}' is a built-in and cannot be declared.", let.Span);
+            if (let.Name == PrintName || hasMath && let.Name == "sqrt")
+                Error(BuiltinNameReserved, $"'{let.Name}' is a built-in and cannot be declared.", let.Span);
             else if (_scope.ContainsKey(let.Name))
                 Error(DuplicateName, $"'{let.Name}' is already declared.", let.Span);
             else
             {
                 // Declared even if the initializer failed, to avoid cascading unknown-name errors.
-                var type = let.Type is not null ? LumenType.TryParse(let.Type) ?? LumenType.Error : init.Type;
+                var type = declared ?? init.Type;
                 _scope[let.Name] = type;
                 return new TypedLet(let.Name, init, let.Span);
             }
 
             return null;
+        }
+
+        private TypedStatement? Assign(AssignStatement assign)
+        {
+            var target = Infer(assign.Target, allowVoid: false);
+            var value = Infer(assign.Value, allowVoid: false);
+            if (target is TypedError)
+                return null;
+
+            if (target is not (TypedName or TypedField) || target is TypedName { Name: "self" } && _hasSelf)
+            {
+                Error(NotAssignable, "The left side of an assignment must be a variable or a field.", assign.Target.Span);
+                return null;
+            }
+
+            if (isConst && target is TypedField { Target: TypedName { Name: "self" } })
+            {
+                Error(ConstViolation, "A const method cannot modify receiver fields.", assign.Target.Span);
+                return null;
+            }
+
+            if (assign.Operator is not null && target.Type.IsStruct)
+            {
+                Error(StructNotSupported, "Compound assignment is not supported for structs.", assign.Span);
+                return null;
+            }
+
+            var coerced = Coerce(value, target.Type);
+            return coerced is TypedError ? null : new TypedAssign(target, assign.Operator, coerced, assign.Span);
         }
 
         private TypedStatement? Return(ReturnStatement ret)
@@ -235,6 +478,18 @@ public static class SemanticAnalyzer
                 case NameExpression name:
                     if (!_scope.TryGetValue(name.Name, out var type))
                     {
+                        if (_hasSelf && _scope["self"].Struct is { } selfStruct)
+                        {
+                            var index = selfStruct.FieldIndex(name.Name);
+                            if (index >= 0)
+                                return new TypedField(new TypedName("self", selfStruct.Type, name.Span), index, selfStruct.Fields[index].Type, name.Span);
+                        }
+                        if (name.Name == "self")
+                        {
+                            Error(SelfOutsideMethod, "'self' is only available inside instance methods.", name.Span);
+                            return new TypedError(name.Span);
+                        }
+
                         Error(UnknownName, $"Unknown name '{name.Name}'.", name.Span);
                         return new TypedError(name.Span);
                     }
@@ -252,6 +507,15 @@ public static class SemanticAnalyzer
                 case CallExpression call:
                     return Call(call, allowVoid);
 
+                case MemberExpression member:
+                    return Member(member);
+
+                case MethodCallExpression methodCall:
+                    return MethodCall(methodCall, allowVoid);
+
+                case StructLiteral literal:
+                    return Literal(literal);
+
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
             }
@@ -264,6 +528,9 @@ public static class SemanticAnalyzer
             {
                 case TypedError:
                     return operand;
+                case { Type.Kind: TypeKind.Struct }:
+                    Error(StructNotSupported, $"Cannot negate a value of struct type '{operand.Type}'.", unary.Span);
+                    return new TypedError(unary.Span);
                 // Minus applied to a literal is a negative literal, so that e.g. -128 fits in i8.
                 case TypedInt { Type.Kind: TypeKind.UntypedInt } i:
                     return i with { Value = -i.Value, Span = unary.Span };
@@ -295,6 +562,12 @@ public static class SemanticAnalyzer
             if (left is TypedError || right is TypedError)
                 return new TypedError(binary.Span);
 
+            if (left.Type.IsStruct || right.Type.IsStruct)
+            {
+                Error(StructNotSupported, "Operators are not supported for struct values.", binary.Span);
+                return new TypedError(binary.Span);
+            }
+
             if (left.Type != right.Type)
             {
                 Error(OperandMismatch, $"Operands have different types '{left.Type}' and '{right.Type}'.", binary.Span);
@@ -306,6 +579,24 @@ public static class SemanticAnalyzer
 
         private TypedExpression Call(CallExpression call, bool allowVoid)
         {
+            if (call.Callee == "sqrt" && hasMath)
+            {
+                if (call.Arguments.Count != 1)
+                {
+                    Error(WrongArgumentCount, "'sqrt' takes exactly 1 argument.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                var argument = Infer(call.Arguments[0], allowVoid: false);
+                if (argument is TypedError) return argument;
+                if (!argument.Type.IsFloat && argument.Type.Kind != TypeKind.UntypedFloat)
+                {
+                    Error(TypeMismatch, "'sqrt' requires a floating-point argument.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                return new TypedSqrt(argument, argument.Type, call.Span);
+            }
+
             if (call.Callee == PrintName)
             {
                 if (call.Arguments.Count != 1)
@@ -315,6 +606,12 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
+                if (argument.Type.IsStruct)
+                {
+                    Error(StructNotSupported, "Cannot print a struct value; print its fields.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
                 if (!allowVoid)
                 {
                     Error(NoValue, $"'{PrintName}' does not produce a value.", call.Span);
@@ -330,26 +627,148 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
+            return FinishCall(signature, call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
+        }
+
+        private TypedExpression FinishCall(
+            Signature signature,
+            string display,
+            IReadOnlyList<Expression> callArguments,
+            TypedExpression? receiver,
+            TextSpan span,
+            bool allowVoid)
+        {
+            signature = resolveSignature?.Invoke(signature) ?? signature;
             var expected = signature.ParameterTypes.Count;
-            if (call.Arguments.Count != expected)
+            if (callArguments.Count != expected)
             {
-                Error(WrongArgumentCount, $"'{call.Callee}' takes exactly {expected} argument(s), got {call.Arguments.Count}.", call.Span);
-                return new TypedError(call.Span);
+                Error(WrongArgumentCount, $"'{display}' takes exactly {expected} argument(s), got {callArguments.Count}.", span);
+                return new TypedError(span);
             }
 
-            var arguments = call.Arguments
+            var arguments = callArguments
                 .Select((a, i) => Coerce(Infer(a, allowVoid: false), signature.ParameterTypes[i]))
                 .ToList();
+            if (receiver is not null)
+                arguments.Insert(0, receiver);
 
             if (signature.ReturnType.Kind == TypeKind.Void && !allowVoid)
             {
-                Error(NoValue, $"'{call.Callee}' does not produce a value.", call.Span);
-                return new TypedError(call.Span);
+                Error(NoValue, $"'{display}' does not produce a value.", span);
+                return new TypedError(span);
             }
 
             return arguments.Any(a => a is TypedError)
-                ? new TypedError(call.Span)
-                : new TypedCall(signature.Index, arguments, signature.ReturnType, call.Span);
+                ? new TypedError(span)
+                : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null);
+        }
+
+        private TypedExpression Member(MemberExpression member)
+        {
+            var target = Infer(member.Target, allowVoid: false);
+            if (target is TypedError)
+                return target;
+
+            var index = target.Type.Struct?.FieldIndex(member.Member) ?? -1;
+            if (index < 0)
+            {
+                Error(UnknownField, $"Type '{target.Type}' has no field '{member.Member}'.", member.Span);
+                return new TypedError(member.Span);
+            }
+
+            var field = target.Type.Struct!.Fields[index];
+            return field.Type.Kind == TypeKind.Error
+                ? new TypedError(member.Span)
+                : new TypedField(target, index, field.Type, member.Span);
+        }
+
+        private TypedExpression MethodCall(MethodCallExpression call, bool allowVoid)
+        {
+            // 'Type.method(...)' where Type is not shadowed by a variable is a static call.
+            if (call.Target is NameExpression typeName
+                && !_scope.ContainsKey(typeName.Name)
+                && structs.TryGetValue(typeName.Name, out var staticInfo))
+            {
+                if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
+                {
+                    Error(UnknownMethod, $"Type '{staticInfo.Name}' has no method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                if (!staticMethod.IsStatic)
+                {
+                    Error(StaticMisuse, $"'{staticInfo.Name}.{call.Method}' is an instance method and needs a value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                return FinishCall(
+                    signatures[$"{staticInfo.Name}.{call.Method}"], $"{staticInfo.Name}.{call.Method}",
+                    call.Arguments, receiver: null, call.Span, allowVoid);
+            }
+
+            var target = Infer(call.Target, allowVoid: false);
+            if (target is TypedError)
+                return target;
+
+            if (target.Type.Struct is not { } info)
+            {
+                Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (!info.Methods.TryGetValue(call.Method, out var method))
+            {
+                Error(UnknownMethod, $"Type '{info.Name}' has no method '{call.Method}'.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (method.IsStatic)
+            {
+                Error(StaticMisuse, $"'{info.Name}.{call.Method}' is a static method; call it on the type.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (isConst && target is TypedName { Name: "self" } && !method.IsConst)
+            {
+                Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            // The receiver is passed by reference, so it must be a variable rather than a temporary.
+            if (target is not TypedName)
+            {
+                Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
+                return new TypedError(call.Span);
+            }
+
+            return FinishCall(
+                signatures[$"{info.Name}.{call.Method}"], $"{info.Name}.{call.Method}",
+                call.Arguments, target, call.Span, allowVoid);
+        }
+
+        private TypedExpression Literal(StructLiteral literal)
+        {
+            if (!structs.TryGetValue(literal.TypeName, out var info))
+            {
+                Error(UnknownType, $"Unknown type '{literal.TypeName}'.", literal.Span);
+                return new TypedError(literal.Span);
+            }
+
+            if (literal.Values.Count != info.Fields.Count)
+            {
+                Error(
+                    WrongFieldCount,
+                    $"'{info.Name}' has {info.Fields.Count} field(s), but the literal gives {literal.Values.Count}.",
+                    literal.Span);
+                return new TypedError(literal.Span);
+            }
+
+            var values = literal.Values
+                .Select((v, i) => Coerce(Infer(v, allowVoid: false), info.Fields[i].Type))
+                .ToList();
+            return values.Any(v => v is TypedError)
+                ? new TypedError(literal.Span)
+                : new TypedStructLiteral(values, info.Type, literal.Span);
         }
 
         // ---- Typing of literals --------------------------------------------------------------
@@ -411,6 +830,11 @@ public static class SemanticAnalyzer
                     return Retype(u.Operand, target) is { } operand and not TypedError
                         ? TypedNegate(u, operand, target)
                         : new TypedError(u.Span);
+
+                case TypedSqrt sqrt:
+                    return Retype(sqrt.Argument, target) is { } argument and not TypedError
+                        ? sqrt with { Argument = argument, Type = target }
+                        : new TypedError(sqrt.Span);
 
                 case TypedBinary b:
                     var l = Retype(b.Left, target);

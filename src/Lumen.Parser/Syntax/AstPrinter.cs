@@ -11,10 +11,19 @@ public static class AstPrinter
         ProgramSyntax p => Print(p),
         LetStatement s => $"(let {s.Name}{(s.Type is null ? "" : ":" + s.Type)} {Print(s.Initializer)})",
         ExpressionStatement s => Print(s.Expression),
+        ImportDeclaration s => $"(import {s.Module}:{s.Name})",
         ReturnStatement s => s.Value is null ? "(return)" : $"(return {Print(s.Value)})",
         FunctionDeclaration s =>
             $"(fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{p.Type}"))}) {s.ReturnType ?? "void"}"
-            + string.Concat(s.Body.Select(b => " " + Print(b))) + ")",
+            + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
+            + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
+        StructDeclaration s =>
+            $"(struct {s.Name}" + string.Concat(s.Fields.Select(f => $" (field {f.Name}:{f.Type})"))
+            + string.Concat(s.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
+        AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",
+        MemberExpression e => $"(. {Print(e.Target)} {e.Member})",
+        MethodCallExpression e => $"(mcall {Print(e.Target)} {e.Method}" + string.Concat(e.Arguments.Select(a => " " + Print(a))) + ")",
+        StructLiteral e => $"(new {e.TypeName}" + string.Concat(e.Values.Select(v => " " + Print(v))) + ")",
         IntegerLiteral e => e.Text,
         FloatLiteral e => e.Text,
         NameExpression e => e.Name,

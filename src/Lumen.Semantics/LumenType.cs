@@ -3,6 +3,7 @@ namespace Lumen.Semantics;
 public enum TypeKind
 {
     Void,
+    Struct,
     Int,
     Float,
 
@@ -16,8 +17,32 @@ public enum TypeKind
     Error,
 }
 
+public sealed record StructField(string Name, LumenType Type);
+
+/// <summary>FunctionIndex is the position in <see cref="TypedProgram.Functions"/>.</summary>
+public sealed record StructMethod(string Name, bool IsStatic, int FunctionIndex, bool IsPublic = false, bool IsConst = false);
+
+/// <summary>Declared shape of a struct. A class so that struct types are nominal (identity by declaration).</summary>
+public sealed class StructInfo
+{
+    public StructInfo(string name)
+    {
+        Name = name;
+        Type = new LumenType(name, TypeKind.Struct) { Struct = this };
+    }
+
+    public string Name { get; }
+    public LumenType Type { get; }
+    public List<StructField> Fields { get; } = [];
+    public Dictionary<string, StructMethod> Methods { get; } = new(StringComparer.Ordinal);
+
+    public int FieldIndex(string name) => Fields.FindIndex(f => f.Name == name);
+}
+
 public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Signed = false)
 {
+    public StructInfo? Struct { get; init; }
+
     public static readonly LumenType I8 = new("i8", TypeKind.Int, 8, true);
     public static readonly LumenType I16 = new("i16", TypeKind.Int, 16, true);
     public static readonly LumenType I32 = new("i32", TypeKind.Int, 32, true);
@@ -35,6 +60,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64];
 
+    public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInteger => Kind == TypeKind.Int;
     public bool IsFloat => Kind == TypeKind.Float;
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;

@@ -60,10 +60,13 @@ public static class IrLowerer
             switch (statement)
             {
                 case TypedLet let:
-                    var value = Expression(let.Initializer);
+                    var value = Value(let.Initializer);
                     var variable = NewRegister(let.Name, let.Initializer.Type);
                     _scope[let.Name] = variable;
-                    Emit(Opcode.Copy, variable, value!.Value, default, 0, let.Span);
+                    Emit(Opcode.Copy, variable, value, default, 0, let.Span);
+                    break;
+                case TypedAssign assign:
+                    Assign(assign);
                     break;
                 case TypedExpressionStatement expr:
                     Expression(expr.Expression);
@@ -72,12 +75,67 @@ public static class IrLowerer
                     Emit(Opcode.RetVoid, default, default, default, 0, ret.Span);
                     break;
                 case TypedReturn ret:
-                    Emit(Opcode.Ret, default, Expression(ret.Value!)!.Value, default, 0, ret.Span);
+                    Emit(Opcode.Ret, default, Value(ret.Value!), default, 0, ret.Span);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(statement), statement.GetType().Name, null);
             }
         }
+
+        // Evaluates an expression whose result is stored somewhere. Struct values are copied when read from a
+        // variable; temporaries (literals, call results) are already fresh.
+        private Register Value(TypedExpression expression)
+        {
+            var register = Expression(expression)!.Value;
+            if (expression is not TypedName || !expression.Type.IsStruct)
+                return register;
+
+            var copy = NewRegister(null, expression.Type);
+            Emit(Opcode.CopyStruct, copy, register, default, 0, expression.Span);
+            return copy;
+        }
+
+        private void Assign(TypedAssign assign)
+        {
+            switch (assign.Target)
+            {
+                case TypedName name:
+                    var variable = _scope[name.Name];
+                    var value = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
+                    if (assign.Operator is { } op)
+                        Emit(OpcodeOf(op), variable, variable, value, 0, assign.Span);
+                    else
+                        Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
+                    break;
+
+                case TypedField field:
+                    var obj = Expression(field.Target)!.Value;
+                    var operand = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
+                    if (assign.Operator is { } fieldOp)
+                    {
+                        var current = NewRegister(null, field.Type);
+                        Emit(Opcode.LoadField, current, obj, default, field.Index, assign.Span);
+                        var updated = NewRegister(null, field.Type);
+                        Emit(OpcodeOf(fieldOp), updated, current, operand, 0, assign.Span);
+                        operand = updated;
+                    }
+
+                    Emit(Opcode.StoreField, default, obj, operand, field.Index, assign.Span);
+                    break;
+
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(assign), assign.Target.GetType().Name, null);
+            }
+        }
+
+        private static Opcode OpcodeOf(Parser.Syntax.BinaryOperator op) => op switch
+        {
+            Parser.Syntax.BinaryOperator.Add => Opcode.Add,
+            Parser.Syntax.BinaryOperator.Subtract => Opcode.Sub,
+            Parser.Syntax.BinaryOperator.Multiply => Opcode.Mul,
+            Parser.Syntax.BinaryOperator.Divide => Opcode.Div,
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+        };
 
         // Returns null for expressions without a value (print, calls of void functions).
         private Register? Expression(TypedExpression expression)
@@ -120,16 +178,37 @@ public static class IrLowerer
                         result, left, right, 0, binary.Span);
                     return result;
 
+                case TypedSqrt sqrt:
+                    var argument = Expression(sqrt.Argument)!.Value;
+                    var root = NewRegister(null, sqrt.Type);
+                    Emit(Opcode.Sqrt, root, argument, default, 0, sqrt.Span);
+                    return root;
+
                 case TypedPrint print:
                     Emit(Opcode.Print, default, Expression(print.Argument)!.Value, default, 0, print.Span);
                     return null;
 
                 case TypedCall call:
-                    var arguments = call.Arguments.Select(a => Expression(a)!.Value).ToArray();
+                    var arguments = call.Arguments
+                        .Select((a, i) => call.HasSelf && i == 0 ? Expression(a)!.Value : Value(a))
+                        .ToArray();
                     var destination = NewRegister(null, call.Type);
                     _instructions.Add(new Instruction(
                         Opcode.Call, destination, default, default, call.FunctionIndex + 1, call.Span, arguments));
                     return call.Type.Kind == TypeKind.Void ? null : destination;
+
+                case TypedField field:
+                    var holder = Expression(field.Target)!.Value;
+                    var loaded = NewRegister(null, field.Type);
+                    Emit(Opcode.LoadField, loaded, holder, default, field.Index, field.Span);
+                    return loaded;
+
+                case TypedStructLiteral literal:
+                    var created = NewRegister(null, literal.Type);
+                    Emit(Opcode.NewStruct, created, default, default, literal.Values.Count, literal.Span);
+                    for (var index = 0; index < literal.Values.Count; index++)
+                        Emit(Opcode.StoreField, default, created, Value(literal.Values[index]), index, literal.Span);
+                    return created;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);

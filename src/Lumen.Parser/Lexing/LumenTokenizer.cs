@@ -19,6 +19,9 @@ public static class LumenTokenizer
             ["if"] = TokenKind.If,
             ["else"] = TokenKind.Else,
             ["for"] = TokenKind.For,
+            ["static"] = TokenKind.Static,
+            ["import"] = TokenKind.Import,
+            ["pub"] = TokenKind.Pub,
         };
     
     private static readonly Tokenizer<TokenKind> Tokenizer =
@@ -40,6 +43,11 @@ public static class LumenTokenizer
             .Match(Identifier.CStyle, TokenKind.Identifier, requireDelimiters: true)
 
             // Operators
+            .Match(Span.EqualTo("=>"), TokenKind.FatArrow)
+            .Match(Span.EqualTo("+="), TokenKind.PlusEquals)
+            .Match(Span.EqualTo("-="), TokenKind.MinusEquals)
+            .Match(Span.EqualTo("*="), TokenKind.StarEquals)
+            .Match(Span.EqualTo("/="), TokenKind.SlashEquals)
             .Match(Character.EqualTo('='), TokenKind.Equals)
             .Match(Character.EqualTo('+'), TokenKind.Plus)
             .Match(Character.EqualTo('-'), TokenKind.Minus)
@@ -53,6 +61,7 @@ public static class LumenTokenizer
             .Match(Character.EqualTo('{'), TokenKind.LeftBrace)
             .Match(Character.EqualTo('}'), TokenKind.RightBrace)
             .Match(Character.EqualTo(':'), TokenKind.Colon)
+            .Match(Character.EqualTo('.'), TokenKind.Dot)
 
             .Build();
 

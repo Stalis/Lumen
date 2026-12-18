@@ -23,6 +23,9 @@ public enum Opcode
     /// <summary>Dst = A / B (truncating)</summary>
     Div,
 
+    /// <summary>Dst = square root of A.</summary>
+    Sqrt,
+
     /// <summary>Writes A and a newline to the output (built-in <c>print</c>).</summary>
     Print,
 
@@ -34,4 +37,16 @@ public enum Opcode
 
     /// <summary>Returns from a function without a value.</summary>
     RetVoid,
+
+    /// <summary>Dst = handle of a new zeroed struct with Constant fields.</summary>
+    NewStruct,
+
+    /// <summary>Dst = A.field[Constant]</summary>
+    LoadField,
+
+    /// <summary>A.field[Constant] = B</summary>
+    StoreField,
+
+    /// <summary>Dst = handle of a fresh copy of the struct A refers to.</summary>
+    CopyStruct,
 }

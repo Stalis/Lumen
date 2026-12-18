@@ -12,6 +12,9 @@ public enum TokenKind
     If,
     Else,
     For,
+    Static,
+    Import,
+    Pub,
 
     // Identifiers
     Identifier,
@@ -22,10 +25,15 @@ public enum TokenKind
 
     // Operators
     Equals,
+    FatArrow,
     Plus,
     Minus,
     Star,
     Slash,
+    PlusEquals,
+    MinusEquals,
+    StarEquals,
+    SlashEquals,
 
     // Delimiters
     LeftParen,
@@ -34,6 +42,7 @@ public enum TokenKind
     LeftBrace,
     RightBrace,
     Colon,
+    Dot,
 
     // Structural
     NewLine,

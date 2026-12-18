@@ -8,7 +8,7 @@ public sealed record TypedProgram(IReadOnlyList<TypedFunction> Functions, IReadO
 
 public sealed record TypedParameter(string Name, LumenType Type);
 
-/// <summary>ReturnType is <see cref="LumenType.Void"/> for functions without a return type.</summary>
+/// <summary>Unannotated block bodies return <see cref="LumenType.Void"/>; expression bodies infer their return type.</summary>
 public sealed record TypedFunction(
     string Name,
     IReadOnlyList<TypedParameter> Parameters,
@@ -19,6 +19,10 @@ public sealed record TypedFunction(
 public abstract record TypedStatement(TextSpan Span);
 
 public sealed record TypedLet(string Name, TypedExpression Initializer, TextSpan Span) : TypedStatement(Span);
+
+/// <summary>Target is a <see cref="TypedName"/> or <see cref="TypedField"/>; Operator is null for plain '='.</summary>
+public sealed record TypedAssign(TypedExpression Target, BinaryOperator? Operator, TypedExpression Value, TextSpan Span)
+    : TypedStatement(Span);
 
 public sealed record TypedReturn(TypedExpression? Value, TextSpan Span) : TypedStatement(Span);
 
@@ -43,8 +47,24 @@ public sealed record TypedBinary(
     TextSpan Span) : TypedExpression(Type, Span);
 
 /// <summary>FunctionIndex is the position in <see cref="TypedProgram.Functions"/>.</summary>
-public sealed record TypedCall(int FunctionIndex, IReadOnlyList<TypedExpression> Arguments, LumenType Type, TextSpan Span)
+/// <summary>
+/// With HasSelf the first argument is the receiver, passed by reference; all other struct arguments are copies.
+/// </summary>
+public sealed record TypedCall(
+    int FunctionIndex,
+    IReadOnlyList<TypedExpression> Arguments,
+    LumenType Type,
+    TextSpan Span,
+    bool HasSelf = false) : TypedExpression(Type, Span);
+
+public sealed record TypedField(TypedExpression Target, int Index, LumenType Type, TextSpan Span)
     : TypedExpression(Type, Span);
+
+/// <summary>Values are in field declaration order.</summary>
+public sealed record TypedStructLiteral(IReadOnlyList<TypedExpression> Values, LumenType Type, TextSpan Span)
+    : TypedExpression(Type, Span);
+
+public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);
 

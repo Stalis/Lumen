@@ -11,6 +11,8 @@ public sealed record LetStatement(string Name, Expression Initializer, TextSpan 
 
 public sealed record ExpressionStatement(Expression Expression, TextSpan Span) : Statement(Span);
 
+public sealed record ImportDeclaration(string Module, string Name, TextSpan Span) : Statement(Span);
+
 // Expressions
 public abstract record Expression(TextSpan Span) : SyntaxNode(Span);
 
@@ -41,6 +43,35 @@ public sealed record FunctionDeclaration(
     IReadOnlyList<Parameter> Parameters,
     string? ReturnType,
     IReadOnlyList<Statement> Body,
-    TextSpan Span) : Statement(Span);
+    TextSpan Span,
+    Expression? ExpressionBody = null,
+    IReadOnlyList<FieldInitializer>? Initializers = null) : Statement(Span);
+
+public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record ReturnStatement(Expression? Value, TextSpan Span) : Statement(Span);
+
+public sealed record FieldDeclaration(string Name, string Type, TextSpan Span) : SyntaxNode(Span);
+
+public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false) : SyntaxNode(Span);
+
+public sealed record StructDeclaration(
+    string Name,
+    IReadOnlyList<FieldDeclaration> Fields,
+    IReadOnlyList<MethodDeclaration> Methods,
+    TextSpan Span) : Statement(Span);
+
+/// <summary>Plain or compound assignment; Operator is null for '='.</summary>
+public sealed record AssignStatement(Expression Target, BinaryOperator? Operator, Expression Value, TextSpan Span)
+    : Statement(Span);
+
+public sealed record MemberExpression(Expression Target, string Member, TextSpan Span) : Expression(Span);
+
+public sealed record MethodCallExpression(
+    Expression Target,
+    string Method,
+    IReadOnlyList<Expression> Arguments,
+    TextSpan Span) : Expression(Span);
+
+/// <summary>Positional struct literal: values in field declaration order.</summary>
+public sealed record StructLiteral(string TypeName, IReadOnlyList<Expression> Values, TextSpan Span) : Expression(Span);

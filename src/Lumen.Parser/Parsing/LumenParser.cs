@@ -37,6 +37,13 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightParen)
         select (Expression)new CallExpression(name.ToStringValue(), args, Cover(SpanOf(name), SpanOf(close)));
 
+    private static readonly TokenListParser<TokenKind, Expression> StructLiteralParser =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from values in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Expression)new StructLiteral(name.ToStringValue(), values, Cover(SpanOf(name), SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Expression> Parenthesized =
         from open in Token.EqualTo(TokenKind.LeftParen)
         from inner in Parse.Ref(() => Expr)
@@ -44,14 +51,32 @@ public static class LumenParser
         select inner;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        Call.Try().Or(Name).Or(Integer).Or(Float).Or(Parenthesized);
+        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Parenthesized);
+
+    private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
+
+    // '.member' or '.method(args)' applied to the expression on its left.
+    private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> MemberSuffix =
+        from dot in Token.EqualTo(TokenKind.Dot)
+        from member in Token.EqualTo(TokenKind.Identifier)
+        from call in (from open in Token.EqualTo(TokenKind.LeftParen)
+                      from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+                      from close in Token.EqualTo(TokenKind.RightParen)
+                      select new CallSuffix(args, SpanOf(close))).OptionalOrDefault()
+        select (Func<Expression, Expression>)(target => call is null
+            ? new MemberExpression(target, member.ToStringValue(), Cover(target.Span, SpanOf(member)))
+            : new MethodCallExpression(target, member.ToStringValue(), call.Arguments, Cover(target.Span, call.End)));
+
+    private static readonly TokenListParser<TokenKind, Expression> Postfix =
+        Operand.Then(operand => MemberSuffix.Many().Select(suffixes =>
+            suffixes.Aggregate(operand, (current, apply) => apply(current))));
 
     private static TokenListParser<TokenKind, Expression> Unary =
         (from minus in Token.EqualTo(TokenKind.Minus)
          from operand in Parse.Ref(() => Unary!)
          select (Expression)new UnaryExpression(
              UnaryOperator.Negate, operand, Cover(SpanOf(minus), operand.Span)))
-        .Or(Operand);
+        .Or(Postfix);
 
     private static readonly TokenListParser<TokenKind, Expression> Multiplicative =
         Parse.Chain(
@@ -102,21 +127,130 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, string?> ReturnType = TypeAnnotation;
 
-    private static readonly TokenListParser<TokenKind, Statement> Function =
+    private sealed record FunctionBody(IReadOnlyList<Statement> Statements, Expression? Expression, TextSpan End);
+
+    private static readonly TokenListParser<TokenKind, FieldInitializer> InitializerParser =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from value in Expr
+        from close in Token.EqualTo(TokenKind.RightParen)
+        select new FieldInitializer(name.ToStringValue(), value, Cover(SpanOf(name), SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, FieldInitializer[]> Initializers =
+        (from lines in Token.EqualTo(TokenKind.NewLine).Many()
+         from colon in Token.EqualTo(TokenKind.Colon)
+         from entries in InitializerParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
+         select entries).Try().OptionalOrDefault(Array.Empty<FieldInitializer>());
+
+    private sealed record FunctionHeader(string? ReturnType, FieldInitializer[] Initializers);
+
+    private static readonly TokenListParser<TokenKind, FunctionHeader> FunctionHeaderParser =
+        (from colon in Token.EqualTo(TokenKind.Colon)
+         from entries in InitializerParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
+         select new FunctionHeader(null, entries)).Try()
+        .Or(from type in ReturnType
+            from entries in Initializers
+            select new FunctionHeader(type, entries));
+
+    private static readonly TokenListParser<TokenKind, FunctionBody> FunctionBodyParser =
+        (from arrow in Token.EqualTo(TokenKind.FatArrow)
+         from expression in Expr
+         select new FunctionBody([], expression, expression.Span))
+        .Or(from open in Token.EqualTo(TokenKind.LeftBrace)
+            from body in Parse.Ref(() => BlockBody!)
+            from close in Token.EqualTo(TokenKind.RightBrace)
+            select new FunctionBody(body, null, SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, FunctionDeclaration> FunctionDeclarationParser =
         from fn in Token.EqualTo(TokenKind.Fn)
         from name in Token.EqualTo(TokenKind.Identifier)
         from open in Token.EqualTo(TokenKind.LeftParen)
         from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightParen)
-        from returnType in ReturnType
-        from braceOpen in Token.EqualTo(TokenKind.LeftBrace)
-        from body in Parse.Ref(() => BlockBody!)
-        from braceClose in Token.EqualTo(TokenKind.RightBrace)
-        select (Statement)new FunctionDeclaration(
-            name.ToStringValue(), parameters, returnType, body, Cover(SpanOf(fn), SpanOf(braceClose)));
+        from header in FunctionHeaderParser
+        from body in FunctionBodyParser
+        select new FunctionDeclaration(
+            name.ToStringValue(), parameters, header.ReturnType, body.Statements, Cover(SpanOf(fn), body.End), body.Expression, header.Initializers);
+
+    private static readonly TokenListParser<TokenKind, Statement> Function =
+        FunctionDeclarationParser.Select(f => (Statement)f);
+
+    // ---- Structs: 'type Name struct { field: Type | [static] fn ... }' -------------------------
+
+    private abstract record Member;
+
+    private sealed record FieldMember(FieldDeclaration Field) : Member;
+
+    private sealed record MethodMember(MethodDeclaration Method) : Member;
+
+    private static readonly TokenListParser<TokenKind, Member> FieldParser =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from colon in Token.EqualTo(TokenKind.Colon)
+        from type in Token.EqualTo(TokenKind.Identifier)
+        select (Member)new FieldMember(new FieldDeclaration(
+            name.ToStringValue(), type.ToStringValue(), Cover(SpanOf(name), SpanOf(type))));
+
+    private static readonly TokenListParser<TokenKind, Member> MethodParser =
+        from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
+        from constant in Token.EqualTo(TokenKind.Const).OptionalOrDefault()
+        from stat in Token.EqualTo(TokenKind.Static).OptionalOrDefault()
+        from function in FunctionDeclarationParser
+        select (Member)new MethodMember(new MethodDeclaration(
+            stat.HasValue, function,
+            Cover(pub.HasValue ? SpanOf(pub) : constant.HasValue ? SpanOf(constant) : stat.HasValue ? SpanOf(stat) : function.Span, function.Span),
+            pub.HasValue, constant.HasValue));
+
+    private static readonly TokenListParser<TokenKind, Member> MemberParser =
+        FieldParser.Or(MethodParser);
+
+    private static readonly TokenListParser<TokenKind, Member[]> MemberList =
+        MemberParser.Then(first =>
+                Token.EqualTo(TokenKind.NewLine).AtLeastOnce()
+                     .IgnoreThen(MemberParser)
+                     .Try()
+                     .Many()
+                     .Select(rest => rest.Prepend(first).ToArray()))
+                    .OptionalOrDefault(Array.Empty<Member>());
+
+    private static readonly TokenListParser<TokenKind, Statement> StructParser =
+        from type in Token.EqualTo(TokenKind.Type)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from kw in Token.EqualTo(TokenKind.Struct)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from members in MemberList
+        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new StructDeclaration(
+            name.ToStringValue(),
+            members.OfType<FieldMember>().Select(m => m.Field).ToArray(),
+            members.OfType<MethodMember>().Select(m => m.Method).ToArray(),
+            Cover(SpanOf(type), SpanOf(close)));
+
+    // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
+
+    private static readonly TokenListParser<TokenKind, BinaryOperator?> AssignOperator =
+        Token.EqualTo(TokenKind.Equals).Value((BinaryOperator?)null)
+             .Or(Token.EqualTo(TokenKind.PlusEquals).Value((BinaryOperator?)BinaryOperator.Add))
+             .Or(Token.EqualTo(TokenKind.MinusEquals).Value((BinaryOperator?)BinaryOperator.Subtract))
+             .Or(Token.EqualTo(TokenKind.StarEquals).Value((BinaryOperator?)BinaryOperator.Multiply))
+             .Or(Token.EqualTo(TokenKind.SlashEquals).Value((BinaryOperator?)BinaryOperator.Divide));
+
+    private static readonly TokenListParser<TokenKind, Statement> Assignment =
+        from target in Postfix
+        from op in AssignOperator
+        from value in Expr
+        select (Statement)new AssignStatement(target, op, value, Cover(target.Span, value.Span));
+
+    private static readonly TokenListParser<TokenKind, Statement> Import =
+        from import in Token.EqualTo(TokenKind.Import)
+        from module in Token.EqualTo(TokenKind.Identifier)
+        from colon in Token.EqualTo(TokenKind.Colon)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Let.Or(Function).Or(Return).Or(ExprStatement);
+        Import.Or(Let).Or(Function).Or(StructParser).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -169,6 +303,12 @@ public static class LumenParser
         }
 
         var statements = result.Value;
+        var invalid = FindInvalidDeclaration(statements, true);
+        if (invalid is not null)
+            return new ParseResult(null, [new Diagnostic(
+                SyntaxErrorCode, "Imports must be top-level and initializer lists require a construct method.",
+                DiagnosticSeverity.Error, invalid.Span)]);
+
         var span = statements.Length == 0
             ? new TextSpan(0, 0)
             : Cover(statements[0].Span, statements[^1].Span);
@@ -176,6 +316,33 @@ public static class LumenParser
     }
 
     // ---- Helpers -----------------------------------------------------------------------------
+
+    private static SyntaxNode? FindInvalidDeclaration(IEnumerable<Statement> statements, bool topLevel)
+    {
+        foreach (var statement in statements)
+        {
+            if (statement is ImportDeclaration && !topLevel)
+                return statement;
+            if (statement is FunctionDeclaration function)
+            {
+                if (function.Initializers is { Count: > 0 })
+                    return function;
+                var nested = FindInvalidDeclaration(function.Body, false);
+                if (nested is not null) return nested;
+            }
+            if (statement is StructDeclaration structure)
+            {
+                foreach (var method in structure.Methods)
+                {
+                    if (method.Function.Initializers is { Count: > 0 } && method.Function.Name != "construct")
+                        return method;
+                    var nested = FindInvalidDeclaration(method.Function.Body, false);
+                    if (nested is not null) return nested;
+                }
+            }
+        }
+        return null;
+    }
 
     private static ParseResult Fail(string code, string message, Position position, string source)
     {
