@@ -17,6 +17,10 @@ public static class AstPrinter
             $"(fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{p.Type}"))}) {s.ReturnType ?? "void"}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
+        InterfaceDeclaration s =>
+            $"(interface {s.Name}" + string.Concat(s.Methods.Select(m => " " + Print(m))) + ")",
+        InterfaceMethodSignature m =>
+            $"({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}fn {m.Name} ({string.Join(" ", m.Parameters.Select(p => $"{p.Name}:{p.Type}"))}) {m.ReturnType ?? "void"})",
         StructDeclaration s =>
             $"(struct {s.Name}" + string.Concat(s.Fields.Select(f => $" (field {f.Name}:{f.Type})"))
             + string.Concat(s.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",

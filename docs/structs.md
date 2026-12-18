@@ -26,4 +26,14 @@ type RGBColor struct {
 | Unsupported | Operators on structs and `print(struct)` (`LUM1035`); general module loading and cross-module visibility. |
 | Interpreter | Struct values live in a never-freed arena; registers hold handles. A reference-interpreter simplification, not a memory-model statement. |
 
+## Interfaces (provisional)
+
+`type Name interface { ... }` declares a top-level, newline-separated set of bodyless instance method signatures. Signatures may start with `pub` and `const`; fields, static methods, bodies and initializer lists are not allowed. An omitted return type means `void`.
+
+Conformance is implicit: every required method must exist as an instance method with identical parameter and return types. Parameter names and `pub` do not affect matching. A `const` requirement needs a `const` implementation; a `const` implementation also satisfies a non-const requirement. Interfaces can be converted to interfaces with a subset of their methods; narrowing is not supported. The empty interface accepts numeric, struct and interface values.
+
+Interface calls dispatch to the concrete struct method, but only methods declared by the variable's interface can be called. A receiver must be a variable. Direct arithmetic and printing of interface values are not supported.
+
+Interface values follow Lumen's provisional independent value-copy rules: assignment, argument passing and return copy the contained struct value. Mutating a method receiver changes that interface variable's own copy, not the original struct or another interface copy. Unlike Go's interface-copy representation, copies here do not share a boxed struct. The reference interpreter uses never-freed arenas for both struct and interface values; this does not specify native memory management.
+
 `testdata/03_struct.lumen` is the declaration; `testdata/03_struct_run.lumen` appends a program using it (prints `255`, `7`, `8`).

@@ -49,4 +49,8 @@ public enum Opcode
 
     /// <summary>Dst = handle of a fresh copy of the struct A refers to.</summary>
     CopyStruct,
+
+    BoxInterface,
+    CopyInterface,
+    CallInterface,
 }

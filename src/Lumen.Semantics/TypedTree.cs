@@ -57,6 +57,10 @@ public sealed record TypedCall(
     TextSpan Span,
     bool HasSelf = false) : TypedExpression(Type, Span);
 
+public sealed record TypedInterfaceConvert(TypedExpression Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedInterfaceCall(TypedExpression Receiver, string Method, IReadOnlyList<TypedExpression> Arguments, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedField(TypedExpression Target, int Index, LumenType Type, TextSpan Span)
     : TypedExpression(Type, Span);
 

@@ -15,6 +15,7 @@ public static class LumenTokenizer
             ["const"] = TokenKind.Const,
             ["type"] = TokenKind.Type,
             ["struct"] = TokenKind.Struct,
+            ["interface"] = TokenKind.Interface,
             ["return"] = TokenKind.Return,
             ["if"] = TokenKind.If,
             ["else"] = TokenKind.Else,

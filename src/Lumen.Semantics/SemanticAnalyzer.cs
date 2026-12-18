@@ -62,7 +62,28 @@ public static class SemanticAnalyzer
         var diagnostics = new List<Diagnostic>();
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
-        var structs = CollectStructs(program, diagnostics, out var accepted);
+        var structs = CollectStructs(program, diagnostics, out var accepted, out var types);
+        foreach (var declaration in program.Statements.OfType<InterfaceDeclaration>())
+        {
+            if (!types.TryGetValue(declaration.Name, out var type) || type.Interface is not { } info
+                || !ReferenceEquals(info.Declaration, declaration))
+                continue;
+            foreach (var method in declaration.Methods)
+            {
+                if (info.Methods.ContainsKey(method.Name))
+                {
+                    Report(diagnostics, DuplicateMember, $"'{declaration.Name}.{method.Name}' is already declared.", method.Span);
+                    continue;
+                }
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var parameter in method.Parameters)
+                    if (!names.Add(parameter.Name))
+                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
+                var parameters = method.Parameters.Select(p => ResolveType(p.Type, p.Span, diagnostics, types)).ToArray();
+                var result = method.ReturnType is null ? LumenType.Void : ResolveType(method.ReturnType, method.Span, diagnostics, types);
+                info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
+            }
+        }
         var hasMath = false;
         foreach (var import in program.Statements.OfType<ImportDeclaration>())
         {
@@ -72,8 +93,12 @@ public static class SemanticAnalyzer
                 hasMath = true;
         }
         if (hasMath)
+        {
             foreach (var declaration in program.Statements.OfType<StructDeclaration>().Where(s => s.Name == "sqrt"))
                 Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
+            foreach (var declaration in program.Statements.OfType<InterfaceDeclaration>().Where(s => s.Name == "sqrt"))
+                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
+        }
 
         // Pass 1: collect top-level functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>())
@@ -91,11 +116,11 @@ public static class SemanticAnalyzer
             }
 
             var parameterTypes = declaration.Parameters
-                .Select(p => ResolveType(p.Type, p.Span, diagnostics, structs))
+                .Select(p => ResolveType(p.Type, p.Span, diagnostics, types))
                 .ToArray();
             var returnType = declaration.ReturnType is null
                 ? LumenType.Void
-                : ResolveType(declaration.ReturnType, declaration.Span, diagnostics, structs);
+                : ResolveType(declaration.ReturnType, declaration.Span, diagnostics, types);
 
             var signature = new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType);
             signatures[declaration.Name] = signature;
@@ -125,11 +150,11 @@ public static class SemanticAnalyzer
                 }
 
                 var parameterTypes = function.Parameters
-                    .Select(p => ResolveType(p.Type, p.Span, diagnostics, structs))
+                    .Select(p => ResolveType(p.Type, p.Span, diagnostics, types))
                     .ToArray();
                 var returnType = isConstructor ? info.Type : function.ReturnType is null
                     ? LumenType.Void
-                    : ResolveType(function.ReturnType, function.Span, diagnostics, structs);
+                    : ResolveType(function.ReturnType, function.Span, diagnostics, types);
 
                 var qualified = $"{declaration.Name}.{function.Name}";
                 var signature = new Signature(
@@ -154,7 +179,7 @@ public static class SemanticAnalyzer
                 return signature with { ReturnType = LumenType.Error };
             }
 
-            var inference = new FunctionAnalyzer(signatures, structs, diagnostics, signature.Declaration,
+            var inference = new FunctionAnalyzer(signatures, structs, types, diagnostics, signature.Declaration,
                 LumenType.Void, hasMath, signature.IsConst, ResolveSignature);
             if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
             for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
@@ -170,17 +195,17 @@ public static class SemanticAnalyzer
         for (var i = 0; i < ordered.Count; i++)
             ResolveSignature(ordered[i]);
 
-        var main = new FunctionAnalyzer(signatures, structs, diagnostics, current: null, LumenType.Void, hasMath);
+        var main = new FunctionAnalyzer(signatures, structs, types, diagnostics, current: null, LumenType.Void, hasMath);
         var topLevel = new List<TypedStatement>();
         foreach (var statement in program.Statements)
-            if (statement is not (FunctionDeclaration or StructDeclaration or ImportDeclaration) && main.Statement(statement) is { } typed)
+            if (statement is not (FunctionDeclaration or StructDeclaration or InterfaceDeclaration or ImportDeclaration) && main.Statement(statement) is { } typed)
                 topLevel.Add(typed);
 
         var functions = new List<TypedFunction>();
         foreach (var signature in ordered)
         {
             var declaration = signature.Declaration;
-            var analyzer = new FunctionAnalyzer(signatures, structs, diagnostics, declaration,
+            var analyzer = new FunctionAnalyzer(signatures, structs, types, diagnostics, declaration,
                 signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst);
 
             var parameters = new List<TypedParameter>();
@@ -253,21 +278,38 @@ public static class SemanticAnalyzer
 
     // Declares struct names and their fields. Field types must be numeric (nested structs are not supported yet).
     private static Dictionary<string, StructInfo> CollectStructs(
-        ProgramSyntax program, List<Diagnostic> diagnostics, out HashSet<StructDeclaration> accepted)
+        ProgramSyntax program, List<Diagnostic> diagnostics, out HashSet<StructDeclaration> accepted,
+        out Dictionary<string, LumenType> types)
     {
         var structs = new Dictionary<string, StructInfo>(StringComparer.Ordinal);
+        types = new Dictionary<string, LumenType>(StringComparer.Ordinal);
         var declared = new List<(StructDeclaration Declaration, StructInfo Info)>();
-        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
+        foreach (var declaration in program.Statements)
         {
-            if (LumenType.TryParse(declaration.Name) is not null || structs.ContainsKey(declaration.Name))
+            var name = declaration switch
             {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                StructDeclaration s => s.Name,
+                InterfaceDeclaration i => i.Name,
+                _ => null
+            };
+            if (name is null) continue;
+            if (LumenType.TryParse(name) is not null || types.ContainsKey(name))
+            {
+                Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span);
                 continue;
             }
-
-            var info = new StructInfo(declaration.Name);
-            structs[declaration.Name] = info;
-            declared.Add((declaration, info));
+            if (declaration is StructDeclaration structure)
+            {
+                var info = new StructInfo(name);
+                structs.Add(name, info);
+                types.Add(name, info.Type);
+                declared.Add((structure, info));
+            }
+            else if (declaration is InterfaceDeclaration interfaceDeclaration)
+            {
+                var info = new InterfaceInfo(name) { Declaration = interfaceDeclaration };
+                types.Add(name, info.Type);
+            }
         }
 
         foreach (var (declaration, info) in declared)
@@ -280,10 +322,10 @@ public static class SemanticAnalyzer
                     continue;
                 }
 
-                var type = ResolveType(field.Type, field.Span, diagnostics, structs);
-                if (type.IsStruct)
+                var type = ResolveType(field.Type, field.Span, diagnostics, types);
+                if (type.IsStruct || type.IsInterface)
                 {
-                    Report(diagnostics, StructNotSupported, "Struct fields of struct type are not supported yet.", field.Span);
+                    Report(diagnostics, StructNotSupported, "Struct fields must have numeric types.", field.Span);
                     type = LumenType.Error;
                 }
 
@@ -296,12 +338,12 @@ public static class SemanticAnalyzer
     }
 
     private static LumenType ResolveType(
-        string name, TextSpan span, List<Diagnostic> diagnostics, Dictionary<string, StructInfo> structs)
+        string name, TextSpan span, List<Diagnostic> diagnostics, Dictionary<string, LumenType> types)
     {
         if (LumenType.TryParse(name) is { } type)
             return type;
-        if (structs.TryGetValue(name, out var info))
-            return info.Type;
+        if (types.TryGetValue(name, out type))
+            return type;
         Report(diagnostics, UnknownType, $"Unknown type '{name}'.", span);
         return LumenType.Error;
     }
@@ -312,6 +354,7 @@ public static class SemanticAnalyzer
     private sealed class FunctionAnalyzer(
         Dictionary<string, Signature> signatures,
         Dictionary<string, StructInfo> structs,
+        Dictionary<string, LumenType> types,
         List<Diagnostic> diagnostics,
         FunctionDeclaration? current,
         LumenType returnType,
@@ -362,6 +405,9 @@ public static class SemanticAnalyzer
                 case StructDeclaration nestedStruct:
                     Error(NestedFunction, "Structs can only be declared at the top level.", nestedStruct.Span);
                     return null;
+                case InterfaceDeclaration nestedInterface:
+                    Error(NestedFunction, "Interfaces can only be declared at the top level.", nestedInterface.Span);
+                    return null;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(statement), statement.GetType().Name, null);
             }
@@ -373,7 +419,7 @@ public static class SemanticAnalyzer
             LumenType? declared = null;
             if (let.Type is not null)
             {
-                declared = ResolveType(let.Type, let.Span, diagnostics, structs);
+                declared = ResolveType(let.Type, let.Span, diagnostics, types);
                 init = Coerce(Infer(let.Initializer, allowVoid: false), declared);
             }
             else
@@ -413,9 +459,9 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            if (assign.Operator is not null && target.Type.IsStruct)
+            if (assign.Operator is not null && (target.Type.IsStruct || target.Type.IsInterface))
             {
-                Error(StructNotSupported, "Compound assignment is not supported for structs.", assign.Span);
+                Error(StructNotSupported, "Compound assignment is not supported for structs or interfaces.", assign.Span);
                 return null;
             }
 
@@ -528,8 +574,8 @@ public static class SemanticAnalyzer
             {
                 case TypedError:
                     return operand;
-                case { Type.Kind: TypeKind.Struct }:
-                    Error(StructNotSupported, $"Cannot negate a value of struct type '{operand.Type}'.", unary.Span);
+                case { Type.Kind: TypeKind.Struct or TypeKind.Interface }:
+                    Error(StructNotSupported, $"Cannot negate a value of type '{operand.Type}'.", unary.Span);
                     return new TypedError(unary.Span);
                 // Minus applied to a literal is a negative literal, so that e.g. -128 fits in i8.
                 case TypedInt { Type.Kind: TypeKind.UntypedInt } i:
@@ -553,6 +599,12 @@ public static class SemanticAnalyzer
             var right = Infer(binary.Right, allowVoid: false);
             if (left is TypedError || right is TypedError)
                 return new TypedError(binary.Span);
+
+            if (left.Type.IsInterface || right.Type.IsInterface)
+            {
+                Error(StructNotSupported, "Operators are not supported for interface values.", binary.Span);
+                return new TypedError(binary.Span);
+            }
 
             if (left.Type.IsUntyped && !right.Type.IsUntyped)
                 left = Coerce(left, right.Type);
@@ -606,9 +658,9 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct)
+                if (argument.Type.IsStruct || argument.Type.IsInterface)
                 {
-                    Error(StructNotSupported, "Cannot print a struct value; print its fields.", call.Span);
+                    Error(StructNotSupported, "Cannot print a struct or interface value.", call.Span);
                     return new TypedError(call.Span);
                 }
 
@@ -710,6 +762,39 @@ public static class SemanticAnalyzer
             if (target is TypedError)
                 return target;
 
+            if (target.Type.Interface is { } interfaceInfo)
+            {
+                if (!interfaceInfo.Methods.TryGetValue(call.Method, out var interfaceMethod))
+                {
+                    Error(UnknownMethod, $"Type '{interfaceInfo.Name}' has no method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (target is not TypedName)
+                {
+                    Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
+                    return new TypedError(call.Span);
+                }
+                if (isConst && target is TypedName { Name: "self" } && !interfaceMethod.IsConst)
+                {
+                    Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count != interfaceMethod.ParameterTypes.Count)
+                {
+                    Error(WrongArgumentCount, $"'{call.Method}' takes exactly {interfaceMethod.ParameterTypes.Count} argument(s), got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var arguments = call.Arguments.Select((a, i) => Coerce(Infer(a, false), interfaceMethod.ParameterTypes[i])).ToArray();
+                if (interfaceMethod.ReturnType.Kind == TypeKind.Void && !allowVoid)
+                {
+                    Error(NoValue, $"'{call.Method}' does not produce a value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                return arguments.Any(a => a is TypedError)
+                    ? new TypedError(call.Span)
+                    : new TypedInterfaceCall(target, call.Method, arguments, interfaceMethod.ReturnType, call.Span);
+            }
+
             if (target.Type.Struct is not { } info)
             {
                 Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
@@ -781,11 +866,56 @@ public static class SemanticAnalyzer
             _ => expression,
         };
 
+        private bool Implements(LumenType source, InterfaceInfo target)
+        {
+            foreach (var required in target.Methods.Values)
+            {
+                IReadOnlyList<LumenType> parameters;
+                LumenType result;
+                bool constant;
+                if (source.Struct is { } structure)
+                {
+                    if (!structure.Methods.TryGetValue(required.Name, out var method) || method.IsStatic || method.Name == "construct")
+                        return false;
+                    var signature = signatures[$"{structure.Name}.{method.Name}"];
+                    signature = resolveSignature?.Invoke(signature) ?? signature;
+                    parameters = signature.ParameterTypes;
+                    result = signature.ReturnType;
+                    constant = method.IsConst;
+                }
+                else if (source.Interface is { } sourceInterface)
+                {
+                    if (!sourceInterface.Methods.TryGetValue(required.Name, out var method))
+                        return false;
+                    parameters = method.ParameterTypes;
+                    result = method.ReturnType;
+                    constant = method.IsConst;
+                }
+                else
+                    return false;
+
+                if (required.IsConst && !constant || result != required.ReturnType
+                    || !parameters.SequenceEqual(required.ParameterTypes))
+                    return false;
+            }
+            return source.IsStruct || source.IsInterface || source.IsInteger || source.IsFloat;
+        }
+
         // Makes expression have exactly the target type or reports why it cannot.
         private TypedExpression Coerce(TypedExpression expression, LumenType target)
         {
             if (expression is TypedError || target.Kind == TypeKind.Error)
                 return new TypedError(expression.Span);
+
+            if (target.Interface is { } interfaceInfo)
+            {
+                expression = Finalize(expression);
+                if (expression is TypedError) return expression;
+                if (Implements(expression.Type, interfaceInfo))
+                    return new TypedInterfaceConvert(expression, target, expression.Span);
+                Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);
+                return new TypedError(expression.Span);
+            }
 
             var compatible = expression.Type.Kind switch
             {

@@ -55,6 +55,13 @@ public sealed record FieldDeclaration(string Name, string Type, TextSpan Span) :
 
 public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false) : SyntaxNode(Span);
 
+public sealed record InterfaceMethodSignature(
+    string Name, IReadOnlyList<Parameter> Parameters, string? ReturnType,
+    bool IsPublic, bool IsConst, TextSpan Span) : SyntaxNode(Span);
+
+public sealed record InterfaceDeclaration(
+    string Name, IReadOnlyList<InterfaceMethodSignature> Methods, TextSpan Span) : Statement(Span);
+
 public sealed record StructDeclaration(
     string Name,
     IReadOnlyList<FieldDeclaration> Fields,

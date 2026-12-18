@@ -87,11 +87,11 @@ public static class IrLowerer
         private Register Value(TypedExpression expression)
         {
             var register = Expression(expression)!.Value;
-            if (expression is not TypedName || !expression.Type.IsStruct)
+            if (expression is not TypedName || !(expression.Type.IsStruct || expression.Type.IsInterface))
                 return register;
 
             var copy = NewRegister(null, expression.Type);
-            Emit(Opcode.CopyStruct, copy, register, default, 0, expression.Span);
+            Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, copy, register, default, 0, expression.Span);
             return copy;
         }
 
@@ -196,6 +196,20 @@ public static class IrLowerer
                     _instructions.Add(new Instruction(
                         Opcode.Call, destination, default, default, call.FunctionIndex + 1, call.Span, arguments));
                     return call.Type.Kind == TypeKind.Void ? null : destination;
+
+                case TypedInterfaceConvert convert:
+                    var source = Value(convert.Value);
+                    var boxed = NewRegister(null, convert.Type);
+                    Emit(Opcode.BoxInterface, boxed, source, default, 0, convert.Span);
+                    return boxed;
+
+                case TypedInterfaceCall interfaceCall:
+                    var receiver = Expression(interfaceCall.Receiver)!.Value;
+                    var interfaceArgs = interfaceCall.Arguments.Select(Value).ToArray();
+                    var interfaceDestination = NewRegister(null, interfaceCall.Type);
+                    _instructions.Add(new Instruction(Opcode.CallInterface, interfaceDestination, receiver, default, 0,
+                        interfaceCall.Span, interfaceArgs, interfaceCall.Method));
+                    return interfaceCall.Type.Kind == TypeKind.Void ? null : interfaceDestination;
 
                 case TypedField field:
                     var holder = Expression(field.Target)!.Value;

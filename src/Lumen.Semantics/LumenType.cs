@@ -4,6 +4,7 @@ public enum TypeKind
 {
     Void,
     Struct,
+    Interface,
     Int,
     Float,
 
@@ -39,9 +40,26 @@ public sealed class StructInfo
     public int FieldIndex(string name) => Fields.FindIndex(f => f.Name == name);
 }
 
+public sealed record InterfaceMethod(string Name, IReadOnlyList<LumenType> ParameterTypes, LumenType ReturnType, bool IsConst);
+
+public sealed class InterfaceInfo
+{
+    public InterfaceInfo(string name)
+    {
+        Name = name;
+        Type = new LumenType(name, TypeKind.Interface) { Interface = this };
+    }
+
+    public string Name { get; }
+    public LumenType Type { get; }
+    internal Lumen.Parser.Syntax.InterfaceDeclaration? Declaration { get; init; }
+    public Dictionary<string, InterfaceMethod> Methods { get; } = new(StringComparer.Ordinal);
+}
+
 public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Signed = false)
 {
     public StructInfo? Struct { get; init; }
+    public InterfaceInfo? Interface { get; init; }
 
     public static readonly LumenType I8 = new("i8", TypeKind.Int, 8, true);
     public static readonly LumenType I16 = new("i16", TypeKind.Int, 16, true);
@@ -61,6 +79,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64];
 
     public bool IsStruct => Kind == TypeKind.Struct;
+    public bool IsInterface => Kind == TypeKind.Interface;
     public bool IsInteger => Kind == TypeKind.Int;
     public bool IsFloat => Kind == TypeKind.Float;
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;

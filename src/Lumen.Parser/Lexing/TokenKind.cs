@@ -8,6 +8,7 @@ public enum TokenKind
     Const,
     Type,
     Struct,
+    Interface,
     Return,
     If,
     Else,

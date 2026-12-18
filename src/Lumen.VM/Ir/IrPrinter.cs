@@ -49,6 +49,9 @@ public static class IrPrinter
             Opcode.LoadField => $"{dst} = load r{i.A.Index}.{i.Constant}",
             Opcode.StoreField => $"store r{i.A.Index}.{i.Constant} = r{i.B.Index}",
             Opcode.CopyStruct => $"{dst} = copystruct r{i.A.Index}",
+            Opcode.BoxInterface => $"{dst} = boxinterface r{i.A.Index}",
+            Opcode.CopyInterface => $"{dst} = copyinterface r{i.A.Index}",
+            Opcode.CallInterface => $"{dst} = callinterface r{i.A.Index}.{i.Method}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

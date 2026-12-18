@@ -227,6 +227,43 @@ public static class LumenParser
             members.OfType<MethodMember>().Select(m => m.Method).ToArray(),
             Cover(SpanOf(type), SpanOf(close)));
 
+    private static readonly TokenListParser<TokenKind, InterfaceMethodSignature> InterfaceMethodParser =
+        from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
+        from constant in Token.EqualTo(TokenKind.Const).OptionalOrDefault()
+        from fn in Token.EqualTo(TokenKind.Fn)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        from result in (from colon in Token.EqualTo(TokenKind.Colon)
+                        from resultType in Token.EqualTo(TokenKind.Identifier)
+                        select resultType).OptionalOrDefault()
+        select new InterfaceMethodSignature(
+            name.ToStringValue(), parameters, result.HasValue ? result.ToStringValue() : null,
+            pub.HasValue, constant.HasValue,
+            Cover(pub.HasValue ? SpanOf(pub) : constant.HasValue ? SpanOf(constant) : SpanOf(fn),
+                result.HasValue ? SpanOf(result) : SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, InterfaceMethodSignature[]> InterfaceMemberList =
+        InterfaceMethodParser.Then(first =>
+                Token.EqualTo(TokenKind.NewLine).AtLeastOnce()
+                    .IgnoreThen(InterfaceMethodParser)
+                    .Try()
+                    .Many()
+                    .Select(rest => rest.Prepend(first).ToArray()))
+            .OptionalOrDefault(Array.Empty<InterfaceMethodSignature>());
+
+    private static readonly TokenListParser<TokenKind, Statement> InterfaceParser =
+        from type in Token.EqualTo(TokenKind.Type)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from kw in Token.EqualTo(TokenKind.Interface)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from methods in InterfaceMemberList
+        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new InterfaceDeclaration(name.ToStringValue(), methods, Cover(SpanOf(type), SpanOf(close)));
+
     // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
 
     private static readonly TokenListParser<TokenKind, BinaryOperator?> AssignOperator =
@@ -250,7 +287,7 @@ public static class LumenParser
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Function).Or(StructParser).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 

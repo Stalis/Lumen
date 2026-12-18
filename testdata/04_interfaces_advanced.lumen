@@ -1,0 +1,30 @@
+type Holdable interface {
+  const fn isHolding(): bool
+}
+
+type HasMaterial interface {
+  const fn material(): string
+}
+
+type Ball struct
+	implements Holdable {
+  // won't compile 
+}
+
+type Cube struct {
+// Can be Holdable
+  const fn isHolding(): bool {
+    return true
+  }
+}
+
+type RubberDuck struct implements Holdable, HasMaterial {
+// Both Holdable and HasMaterial
+  const fn material(): string {
+    return "rubber"
+  }
+
+  const fn isHolding(): bool {
+    return true
+  }
+}

@@ -17,7 +17,8 @@ public readonly record struct Instruction(
     Register B,
     long Constant,
     TextSpan Span,
-    IReadOnlyList<Register>? Args = null);
+    IReadOnlyList<Register>? Args = null,
+    string? Method = null);
 
 /// <summary>
 /// Linear IR of one function. Parameters occupy registers r0..r(ParameterCount-1). Each register has a fixed type;
