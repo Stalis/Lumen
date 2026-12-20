@@ -18,6 +18,7 @@ public static class IrInterpreter
     public const string CallDepthExceeded = "LUM2003";
     public const string IndexOutOfBounds = "LUM2004";
     public const string MemoryError = "LUM2005";
+    public const string MemoryLeak = "LUM2006";
 
     private const int MaxCallDepth = 1000;
     private const int MaxComptimeSteps = 1_000_000;
@@ -29,7 +30,16 @@ public static class IrInterpreter
 
     private sealed record InterfaceValue(LumenType Type, long Value);
 
-    private sealed record ErrorUnionValue(bool IsError, long Value, LumenType PayloadType);
+    private readonly record struct RefSlot(int ArenaIndex, int Offset);
+
+    private sealed class ErrorUnionValue(bool isError, long value, LumenType payloadType)
+    {
+        public bool IsError { get; } = isError;
+        public long Value { get; } = value;
+        public LumenType PayloadType { get; } = payloadType;
+        public bool Alive { get; set; } = true;
+        public bool PayloadMoved { get; set; }
+    }
 
     private sealed class ComptimeAbort : Exception;
 
@@ -46,15 +56,24 @@ public static class IrInterpreter
         public List<LumenType> Types { get; } = [.. program.Types];
         public List<long[]> Arena { get; } = [];
         public List<bool> Alive { get; } = [];
+        public HashSet<int> OwnedAllocations { get; } = [];
+        public List<RefSlot> Refs { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
     }
 
     public static InterpretResult Run(IrProgram program, TextWriter output)
     {
+        var runtime = new Runtime(program, output);
         try
         {
-            Execute(new Runtime(program, output), program.Main, [], 0);
+            Execute(runtime, program.Main, [], 0);
+            if (runtime.OwnedAllocations.Count > 0)
+                return new InterpretResult([new Diagnostic(
+                    MemoryLeak,
+                    $"Resource leak detected: {runtime.OwnedAllocations.Count} owning value(s) were not dropped.",
+                    DiagnosticSeverity.Error,
+                    default)]);
             return new InterpretResult([]);
         }
         catch (RuntimeFailure failure)
@@ -237,17 +256,47 @@ public static class IrInterpreter
                 break;
             }
             case Opcode.NewStruct:
-                registers[i.Dst.Index] = AllocArena(runtime, new long[i.Constant]);
+            {
+                var handle = AllocArena(runtime, new long[i.Constant]);
+                if (function.RegisterTypes[i.Dst.Index].NeedsDrop)
+                    runtime.OwnedAllocations.Add((int)handle);
+                registers[i.Dst.Index] = handle;
                 break;
+            }
             case Opcode.NewRef:
-                registers[i.Dst.Index] = AllocArena(runtime, [registers[i.A.Index]]);
+            {
+                var cell = AllocArena(runtime, [registers[i.A.Index]]);
+                runtime.Refs.Add(new RefSlot((int)cell, 0));
+                registers[i.Dst.Index] = runtime.Refs.Count - 1;
                 break;
+            }
+            case Opcode.NewFieldRef:
+            {
+                GetLive(runtime, registers[i.A.Index], i.Span);
+                runtime.Refs.Add(new RefSlot((int)registers[i.A.Index], (int)i.Constant));
+                registers[i.Dst.Index] = runtime.Refs.Count - 1;
+                break;
+            }
+            case Opcode.NewIndexRef:
+            {
+                var targetArray = GetLive(runtime, registers[i.A.Index], i.Span);
+                var elemIdx = CheckBounds(targetArray.Length, registers[i.B.Index], i.Span);
+                runtime.Refs.Add(new RefSlot((int)registers[i.A.Index], elemIdx));
+                registers[i.Dst.Index] = runtime.Refs.Count - 1;
+                break;
+            }
             case Opcode.LoadRef:
-                registers[i.Dst.Index] = GetLive(runtime, registers[i.A.Index], i.Span)[0];
+            {
+                var slot = runtime.Refs[(int)registers[i.A.Index]];
+                registers[i.Dst.Index] = GetLive(runtime, slot.ArenaIndex, i.Span)[slot.Offset];
                 break;
+            }
             case Opcode.StoreRef:
-                GetLive(runtime, registers[i.A.Index], i.Span)[0] = registers[i.B.Index];
+            {
+                var slot = runtime.Refs[(int)registers[i.A.Index]];
+                GetLive(runtime, slot.ArenaIndex, i.Span)[slot.Offset] = registers[i.B.Index];
                 break;
+            }
             case Opcode.LoadField:
                 registers[i.Dst.Index] = GetLive(runtime, registers[i.A.Index], i.Span)[i.Constant];
                 break;
@@ -258,8 +307,13 @@ public static class IrInterpreter
                 registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span);
                 break;
             case Opcode.NewArray:
-                registers[i.Dst.Index] = AllocArena(runtime, new long[i.Constant]);
+            {
+                var handle = AllocArena(runtime, new long[i.Constant]);
+                if (function.RegisterTypes[i.Dst.Index].NeedsDrop)
+                    runtime.OwnedAllocations.Add((int)handle);
+                registers[i.Dst.Index] = handle;
                 break;
+            }
             case Opcode.LoadIndex:
             {
                 var array = GetLive(runtime, registers[i.A.Index], i.Span);
@@ -297,7 +351,7 @@ public static class IrInterpreter
                 var euPayload = !originalEu.IsError && (originalEu.PayloadType.IsStruct || originalEu.PayloadType.IsArray)
                     ? DeepCopy(runtime, originalEu.Value, originalEu.PayloadType, i.Span)
                     : originalEu.Value;
-                runtime.ErrorUnions.Add(originalEu with { Value = euPayload });
+                runtime.ErrorUnions.Add(new ErrorUnionValue(originalEu.IsError, euPayload, originalEu.PayloadType));
                 registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
                 break;
             }
@@ -581,6 +635,7 @@ public static class IrInterpreter
             if (!runtime.Alive[handle])
                 throw Fail(MemoryError, "Double free detected.", span);
             runtime.Alive[handle] = false;
+            runtime.OwnedAllocations.Remove(handle);
         }
         else if (type.IsArray && type.ElementType is { } element)
         {
@@ -593,6 +648,7 @@ public static class IrInterpreter
             if (!runtime.Alive[handle])
                 throw Fail(MemoryError, "Double free detected.", span);
             runtime.Alive[handle] = false;
+            runtime.OwnedAllocations.Remove(handle);
         }
     }
 

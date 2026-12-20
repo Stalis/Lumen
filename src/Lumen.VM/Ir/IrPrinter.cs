@@ -77,6 +77,8 @@ public static class IrPrinter
             Opcode.NewRef => $"{dst} = newref r{i.A.Index}",
             Opcode.LoadRef => $"{dst} = loadref r{i.A.Index}",
             Opcode.StoreRef => $"storeref r{i.A.Index} = r{i.B.Index}",
+            Opcode.NewFieldRef => $"{dst} = newfieldref r{i.A.Index}.{i.Constant}",
+            Opcode.NewIndexRef => $"{dst} = newindexref r{i.A.Index}[r{i.B.Index}]",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

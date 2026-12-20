@@ -767,32 +767,58 @@ public static class SemanticAnalyzer
         bool isComptime = false,
         Action<int>? enqueueCompile = null)
     {
-        private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, bool IsMutable);
-        private sealed record BorrowOrigin(string TargetRoot, int TargetScopeDepth, bool IsMutable);
+        private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable);
+        private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
 
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _varDepth = new(StringComparer.Ordinal);
         private readonly Stack<List<string>> _blockLocals = new();
-        private readonly List<ActiveBorrow> _activeBorrows = [];
-        private readonly Dictionary<string, BorrowOrigin> _borrowOrigins = new(StringComparer.Ordinal);
+        private List<ActiveBorrow> _activeBorrows = [];
+        private Dictionary<string, BorrowOrigin> _borrowOrigins = new(StringComparer.Ordinal);
         private HashSet<string> _moved = new(StringComparer.Ordinal);
         private readonly Stack<HashSet<string>> _loopOuterVars = new();
         private bool _skipMovedCheck;
+        private bool _inPlaceExpr;
 
         private bool _hasSelf;
         private int _loopDepth;
 
         private int CurrentDepth => _blockLocals.Count;
 
-        private static string? RootNameOf(TypedExpression expr) => expr switch
+        private static bool PathsOverlap(string? a, string? b)
         {
-            TypedName n => n.Name,
-            TypedField f => RootNameOf(f.Target),
-            TypedIndex i => RootNameOf(i.Target),
-            TypedDeref d => RootNameOf(d.Operand),
-            TypedBorrow b => RootNameOf(b.Operand),
-            _ => null,
-        };
+            if (a is null || b is null || a == b)
+                return true;
+            return a.StartsWith(b + ".", StringComparison.Ordinal)
+                || a.StartsWith(b + "[", StringComparison.Ordinal)
+                || b.StartsWith(a + ".", StringComparison.Ordinal)
+                || b.StartsWith(a + "[", StringComparison.Ordinal);
+        }
+
+        private static (string Root, string? FieldPath)? PathOf(TypedExpression expr)
+        {
+            switch (expr)
+            {
+                case TypedName n:
+                    return (n.Name, null);
+                case TypedField f:
+                    if (PathOf(f.Target) is not { } fp) return null;
+                    return (fp.Root, $"{fp.FieldPath}.{f.Index}");
+                case TypedIndex i:
+                    if (PathOf(i.Target) is not { } ip) return null;
+                    return i.Index is TypedInt ci
+                        ? (ip.Root, $"{ip.FieldPath}[{ci.Value}]")
+                        : (ip.Root, ip.FieldPath);
+                case TypedDeref d:
+                    return PathOf(d.Operand);
+                case TypedBorrow b:
+                    return PathOf(b.Operand);
+                default:
+                    return null;
+            }
+        }
+
+        private static string? RootNameOf(TypedExpression expr) => PathOf(expr)?.Root;
 
         private bool IsThroughReadOnlyBorrow(TypedExpression expr) => expr switch
         {
@@ -803,23 +829,87 @@ public static class SemanticAnalyzer
             _ => false,
         };
 
-        private bool HasActiveBorrow(string root, bool? mutableOnly = null) =>
-            _activeBorrows.Any(b => b.TargetRoot == root && (mutableOnly is null || b.IsMutable == mutableOnly.Value));
+        private bool HasActiveBorrow(string root, string? fieldPath = null, bool? mutableOnly = null) =>
+            _activeBorrows.Any(b =>
+                b.TargetRoot == root
+                && PathsOverlap(b.FieldPath, fieldPath)
+                && (mutableOnly is null || b.IsMutable == mutableOnly.Value));
 
-        private BorrowOrigin? OriginOf(TypedExpression expr) => expr switch
+        private void CheckNotMutablyBorrowed(TypedExpression expr)
         {
-            TypedBorrow b when RootNameOf(b.Operand) is { } root =>
-                _borrowOrigins.TryGetValue(root, out var origin)
-                    ? new BorrowOrigin(origin.TargetRoot, origin.TargetScopeDepth, b.IsMutable)
-                    : new BorrowOrigin(root, _varDepth.TryGetValue(root, out var d) ? d : -1, b.IsMutable),
-            TypedName n when _borrowOrigins.TryGetValue(n.Name, out var origin) => origin,
-            _ => null,
-        };
+            if (_inPlaceExpr)
+                return;
+            if (PathOf(expr) is not { } path)
+                return;
+            if (HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
+                Error(BorrowViolation, $"Cannot read '{path.Root}' while it is mutably borrowed.", expr.Span);
+        }
+
+        private BorrowOrigin? OriginOf(TypedExpression expr)
+        {
+            if (expr is TypedBorrow b && PathOf(b.Operand) is { } bp)
+            {
+                if (_borrowOrigins.TryGetValue(bp.Root, out var baseOrigin))
+                    return new BorrowOrigin(baseOrigin.TargetRoot, $"{baseOrigin.FieldPath}{bp.FieldPath}", baseOrigin.TargetScopeDepth, b.IsMutable);
+                var depth = _varDepth.TryGetValue(bp.Root, out var d) ? d : -1;
+                return new BorrowOrigin(bp.Root, bp.FieldPath, depth, b.IsMutable);
+            }
+            if (expr is TypedName n && _borrowOrigins.TryGetValue(n.Name, out var origin))
+                return origin;
+            return null;
+        }
+
+        private void RecordBorrow(string borrowVar, TypedExpression init, BorrowOrigin origin)
+        {
+            _borrowOrigins[borrowVar] = origin;
+            if (origin.TargetScopeDepth >= 0)
+                _activeBorrows.Add(new ActiveBorrow(borrowVar, origin.TargetRoot, origin.FieldPath, origin.IsMutable));
+            // When reborrowing through a local/param borrow variable (e.g. &*r1 or &mut r1.f),
+            // also block conflicting direct access via r1 while borrowVar is active.
+            if (init is TypedBorrow b && PathOf(b.Operand) is { } direct && direct.Root != origin.TargetRoot)
+                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, b.IsMutable));
+        }
 
         private void RemoveBorrowsFor(string varName)
         {
             _activeBorrows.RemoveAll(b => b.BorrowVar == varName);
             _borrowOrigins.Remove(varName);
+        }
+
+        private static List<ActiveBorrow> MergeBorrows(List<ActiveBorrow> a, List<ActiveBorrow> b)
+        {
+            var merged = new List<ActiveBorrow>(a);
+            foreach (var item in b)
+                if (!merged.Contains(item))
+                    merged.Add(item);
+            return merged;
+        }
+
+        private static Dictionary<string, BorrowOrigin> MergeOrigins(Dictionary<string, BorrowOrigin> a, Dictionary<string, BorrowOrigin> b)
+        {
+            var merged = new Dictionary<string, BorrowOrigin>(a, StringComparer.Ordinal);
+            foreach (var (key, origin) in b)
+            {
+                if (!merged.TryGetValue(key, out var existing) || origin.TargetScopeDepth > existing.TargetScopeDepth)
+                    merged[key] = origin;
+            }
+            return merged;
+        }
+
+        private void ConsumeBorrow(string newVar, TypedExpression init)
+        {
+            if (init is TypedName src && init.Type is { IsBorrow: true, IsMutable: true } && src.Name != newVar)
+            {
+                if (_moved.Contains(src.Name))
+                    return;
+                // Moving a &mut borrow transfers exclusivity from src to newVar.
+                for (var idx = 0; idx < _activeBorrows.Count; idx++)
+                {
+                    if (_activeBorrows[idx].BorrowVar == src.Name)
+                        _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar };
+                }
+                _moved.Add(src.Name);
+            }
         }
 
         private void ConsumeValue(TypedExpression expr)
@@ -859,7 +949,7 @@ public static class SemanticAnalyzer
                 return false;
             _varDepth[name] = -1;
             if (type.IsBorrow)
-                _borrowOrigins[name] = new BorrowOrigin(name, -1, type.IsMutable);
+                _borrowOrigins[name] = new BorrowOrigin(name, null, -1, type.IsMutable);
             return true;
         }
 
@@ -963,15 +1053,16 @@ public static class SemanticAnalyzer
                 _varDepth[let.Name] = CurrentDepth;
                 _moved.Remove(let.Name);
                 ConsumeValue(init);
-                if (type.IsBorrow && OriginOf(init) is { } origin)
+                if (type.IsBorrow)
                 {
-                    if (origin.TargetScopeDepth > CurrentDepth)
-                        Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{origin.TargetRoot}'.", let.Span);
-                    else
+                    if (init is TypedName { Type: { IsBorrow: true, IsMutable: true } })
+                        ConsumeBorrow(let.Name, init);
+                    else if (OriginOf(init) is { } origin)
                     {
-                        _borrowOrigins[let.Name] = origin;
-                        if (origin.TargetScopeDepth >= 0)
-                            _activeBorrows.Add(new ActiveBorrow(let.Name, origin.TargetRoot, origin.IsMutable));
+                        if (origin.TargetScopeDepth > CurrentDepth)
+                            Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{origin.TargetRoot}'.", let.Span);
+                        else
+                            RecordBorrow(let.Name, init, origin);
                     }
                 }
                 if (_blockLocals.TryPeek(out var added))
@@ -987,16 +1078,22 @@ public static class SemanticAnalyzer
             var isPlainNameTarget = assign.Target is NameExpression && assign.Operator is null;
             TypedExpression target;
             var targetWasMoved = false;
-            if (isPlainNameTarget)
+            var savedInPlace = _inPlaceExpr;
+            _inPlaceExpr = true;
+            try
             {
-                _skipMovedCheck = true;
-                try { target = Infer(assign.Target, allowVoid: false); }
-                finally { _skipMovedCheck = false; }
-                if (target is TypedName tn)
-                    targetWasMoved = _moved.Contains(tn.Name);
+                if (isPlainNameTarget)
+                {
+                    _skipMovedCheck = true;
+                    try { target = Infer(assign.Target, allowVoid: false); }
+                    finally { _skipMovedCheck = false; }
+                    if (target is TypedName tn)
+                        targetWasMoved = _moved.Contains(tn.Name);
+                }
+                else
+                    target = Infer(assign.Target, allowVoid: false);
             }
-            else
-                target = Infer(assign.Target, allowVoid: false);
+            finally { _inPlaceExpr = savedInPlace; }
 
             var value = Infer(assign.Value, allowVoid: false);
             if (target is TypedError)
@@ -1020,15 +1117,15 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            if (target is TypedName targetLocal && HasActiveBorrow(targetLocal.Name))
+            if (target is TypedName targetLocal && !target.Type.IsBorrow && HasActiveBorrow(targetLocal.Name))
             {
                 Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span);
                 return null;
             }
 
-            if (target is TypedField or TypedIndex && RootNameOf(target) is { } mutatedRoot && !_scope.GetValueOrDefault(mutatedRoot)?.IsBorrow == true && HasActiveBorrow(mutatedRoot))
+            if (target is TypedField or TypedIndex or TypedDeref && PathOf(target) is { } mutatedPath && HasActiveBorrow(mutatedPath.Root, mutatedPath.FieldPath))
             {
-                Error(BorrowViolation, $"Cannot mutate '{mutatedRoot}' while it is borrowed.", assign.Target.Span);
+                Error(BorrowViolation, $"Cannot mutate '{mutatedPath.Root}' while it is borrowed.", assign.Target.Span);
                 return null;
             }
 
@@ -1065,9 +1162,10 @@ public static class SemanticAnalyzer
                         return null;
                     }
                     RemoveBorrowsFor(borrowTarget.Name);
-                    _borrowOrigins[borrowTarget.Name] = origin;
-                    if (origin.TargetScopeDepth >= 0)
-                        _activeBorrows.Add(new ActiveBorrow(borrowTarget.Name, origin.TargetRoot, origin.IsMutable));
+                    if (coerced is TypedName { Type: { IsBorrow: true, IsMutable: true } })
+                        ConsumeBorrow(borrowTarget.Name, coerced);
+                    else
+                        RecordBorrow(borrowTarget.Name, coerced, origin);
                 }
                 if (target is TypedName lhsName)
                 {
@@ -1119,31 +1217,52 @@ public static class SemanticAnalyzer
         private TypedStatement If(IfStatement ifStatement)
         {
             var condition = Coerce(Infer(ifStatement.Condition, allowVoid: false), LumenType.Bool);
-            var before = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var beforeMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var beforeBorrows = new List<ActiveBorrow>(_activeBorrows);
+            var beforeOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
+
             var thenBody = Block(ifStatement.ThenBody);
             var thenReturns = AlwaysReturns(ifStatement.ThenBody);
-            var afterThen = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var afterThenMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var afterThenBorrows = new List<ActiveBorrow>(_activeBorrows);
+            var afterThenOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
 
             List<TypedStatement>? elseBody = null;
             if (ifStatement.ElseBody is not null)
             {
-                _moved = new HashSet<string>(before, StringComparer.Ordinal);
+                _moved = new HashSet<string>(beforeMoved, StringComparer.Ordinal);
+                _activeBorrows = new List<ActiveBorrow>(beforeBorrows);
+                _borrowOrigins = new Dictionary<string, BorrowOrigin>(beforeOrigins, StringComparer.Ordinal);
                 elseBody = Block(ifStatement.ElseBody);
                 var elseReturns = AlwaysReturns(ifStatement.ElseBody);
                 if (thenReturns && !elseReturns)
                 {
-                    // Keep _moved from else branch.
+                    // Keep state from else branch.
                 }
                 else if (!thenReturns && elseReturns)
-                    _moved = afterThen;
+                {
+                    _moved = afterThenMoved;
+                    _activeBorrows = afterThenBorrows;
+                    _borrowOrigins = afterThenOrigins;
+                }
                 else
-                    _moved.UnionWith(afterThen);
+                {
+                    _moved.UnionWith(afterThenMoved);
+                    _activeBorrows = MergeBorrows(_activeBorrows, afterThenBorrows);
+                    _borrowOrigins = MergeOrigins(_borrowOrigins, afterThenOrigins);
+                }
             }
             else
             {
-                _moved = before;
+                _moved = beforeMoved;
+                _activeBorrows = beforeBorrows;
+                _borrowOrigins = beforeOrigins;
                 if (!thenReturns)
-                    _moved.UnionWith(afterThen);
+                {
+                    _moved.UnionWith(afterThenMoved);
+                    _activeBorrows = MergeBorrows(_activeBorrows, afterThenBorrows);
+                    _borrowOrigins = MergeOrigins(_borrowOrigins, afterThenOrigins);
+                }
             }
 
             return new TypedIf(condition, thenBody, elseBody, ifStatement.Span);
@@ -1201,6 +1320,8 @@ public static class SemanticAnalyzer
 
             var added = new List<string>();
             var before = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var beforeBorrows = new List<ActiveBorrow>(_activeBorrows);
+            var beforeOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
             _blockLocals.Push(added);
             try
             {
@@ -1219,9 +1340,17 @@ public static class SemanticAnalyzer
                     if (Statement(statement) is { } typed)
                         body.Add(typed);
                 if (AlwaysReturns(catchStatement.Body))
+                {
                     _moved = before;
+                    _activeBorrows = beforeBorrows;
+                    _borrowOrigins = beforeOrigins;
+                }
                 else
+                {
                     _moved.UnionWith(before);
+                    _activeBorrows = MergeBorrows(_activeBorrows, beforeBorrows);
+                    _borrowOrigins = MergeOrigins(_borrowOrigins, beforeOrigins);
+                }
                 return new TypedCatchStatement(target, catchStatement.ErrorName, body, catchStatement.Span);
             }
             finally
@@ -1333,6 +1462,9 @@ public static class SemanticAnalyzer
                         return new TypedError(name.Span);
                     }
 
+                    if (!_skipMovedCheck && !_inPlaceExpr && HasActiveBorrow(name.Name, null, mutableOnly: true))
+                        Error(BorrowViolation, $"Cannot read '{name.Name}' while it is mutably borrowed.", name.Span);
+
                     return type.Kind == TypeKind.Error
                         ? new TypedError(name.Span)
                         : new TypedName(name.Name, type, name.Span);
@@ -1409,7 +1541,11 @@ public static class SemanticAnalyzer
 
         private TypedExpression Borrow(BorrowExpression borrow)
         {
-            var operand = Infer(borrow.Operand, allowVoid: false);
+            var savedInPlace = _inPlaceExpr;
+            _inPlaceExpr = true;
+            TypedExpression operand;
+            try { operand = Infer(borrow.Operand, allowVoid: false); }
+            finally { _inPlaceExpr = savedInPlace; }
             if (operand is TypedError)
                 return operand;
             if (operand is not (TypedName or TypedField or TypedIndex or TypedDeref))
@@ -1422,29 +1558,26 @@ public static class SemanticAnalyzer
                 Error(BorrowError, "Nested borrow expressions are not supported.", borrow.Span);
                 return new TypedError(borrow.Span);
             }
-            if (operand is TypedField or TypedIndex && !operand.Type.IsStruct && !operand.Type.IsArray)
+            if (PathOf(operand) is { } path)
             {
-                Error(BorrowError, "Borrowing individual scalar fields or array elements is not yet supported in M4.", borrow.Span);
-                return new TypedError(borrow.Span);
-            }
-            var root = RootNameOf(operand);
-            if (borrow.IsMutable)
-            {
-                if (IsThroughReadOnlyBorrow(operand) || (isConst && IsOnSelf(operand)))
+                if (borrow.IsMutable)
                 {
-                    Error(BorrowViolation, "Cannot take a mutable borrow of a read-only value.", borrow.Span);
+                    if (IsThroughReadOnlyBorrow(operand) || (isConst && IsOnSelf(operand)))
+                    {
+                        Error(BorrowViolation, "Cannot take a mutable borrow of a read-only value.", borrow.Span);
+                        return new TypedError(borrow.Span);
+                    }
+                    if (HasActiveBorrow(path.Root, path.FieldPath))
+                    {
+                        Error(BorrowViolation, $"Cannot mutably borrow '{path.Root}' while it is already borrowed.", borrow.Span);
+                        return new TypedError(borrow.Span);
+                    }
+                }
+                else if (HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
+                {
+                    Error(BorrowViolation, $"Cannot borrow '{path.Root}' while it is mutably borrowed.", borrow.Span);
                     return new TypedError(borrow.Span);
                 }
-                if (root is not null && HasActiveBorrow(root))
-                {
-                    Error(BorrowViolation, $"Cannot mutably borrow '{root}' while it is already borrowed.", borrow.Span);
-                    return new TypedError(borrow.Span);
-                }
-            }
-            else if (root is not null && HasActiveBorrow(root, mutableOnly: true))
-            {
-                Error(BorrowViolation, $"Cannot borrow '{root}' while it is mutably borrowed.", borrow.Span);
-                return new TypedError(borrow.Span);
             }
 
             return new TypedBorrow(operand, borrow.IsMutable, LumenType.Borrow(operand.Type, borrow.IsMutable), borrow.Span);
@@ -1741,7 +1874,10 @@ public static class SemanticAnalyzer
                 {
                     if (!arguments[j].Type.IsBorrow) continue;
                     var originJ = OriginOf(arguments[j]);
-                    if (originJ is not null && originI.TargetRoot == originJ.TargetRoot && (originI.IsMutable || originJ.IsMutable))
+                    if (originJ is not null
+                        && originI.TargetRoot == originJ.TargetRoot
+                        && PathsOverlap(originI.FieldPath, originJ.FieldPath)
+                        && (originI.IsMutable || originJ.IsMutable))
                         Error(BorrowViolation, $"Conflicting borrows of '{originI.TargetRoot}' in the same call.", span);
                 }
             }
@@ -1761,7 +1897,11 @@ public static class SemanticAnalyzer
 
         private TypedExpression Member(MemberExpression member)
         {
-            var target = Infer(member.Target, allowVoid: false);
+            var savedInPlace = _inPlaceExpr;
+            _inPlaceExpr = true;
+            TypedExpression target;
+            try { target = Infer(member.Target, allowVoid: false); }
+            finally { _inPlaceExpr = savedInPlace; }
             if (target is TypedError)
                 return target;
 
@@ -1789,9 +1929,11 @@ public static class SemanticAnalyzer
             }
 
             var field = structType.Struct!.Fields[index];
-            return field.Type.Kind == TypeKind.Error
-                ? new TypedError(member.Span)
-                : new TypedField(target, index, field.Type, member.Span);
+            if (field.Type.Kind == TypeKind.Error)
+                return new TypedError(member.Span);
+            var fieldExpr = new TypedField(target, index, field.Type, member.Span);
+            CheckNotMutablyBorrowed(fieldExpr);
+            return fieldExpr;
         }
 
         private TypedExpression MethodCall(MethodCallExpression call, bool allowVoid)
@@ -1920,9 +2062,15 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (!method.IsConst && !target.Type.IsBorrow && RootNameOf(target) is { } receiverRoot && HasActiveBorrow(receiverRoot))
+            if (!method.IsConst && PathOf(target) is { } receiverPath && HasActiveBorrow(receiverPath.Root, receiverPath.FieldPath))
             {
-                Error(BorrowViolation, $"Cannot call a non-const method on '{receiverRoot}' while it is borrowed.", call.Span);
+                Error(BorrowViolation, $"Cannot call a non-const method on '{receiverPath.Root}' while it is borrowed.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (method.IsConst && !target.Type.IsBorrow && PathOf(target) is { } constReceiverPath && HasActiveBorrow(constReceiverPath.Root, constReceiverPath.FieldPath, mutableOnly: true))
+            {
+                Error(BorrowViolation, $"Cannot call a method on '{constReceiverPath.Root}' while it is mutably borrowed.", call.Span);
                 return new TypedError(call.Span);
             }
 
@@ -2019,7 +2167,11 @@ public static class SemanticAnalyzer
 
         private TypedExpression Index(IndexExpression expression)
         {
-            var target = Infer(expression.Target, allowVoid: false);
+            var savedInPlace = _inPlaceExpr;
+            _inPlaceExpr = true;
+            TypedExpression target;
+            try { target = Infer(expression.Target, allowVoid: false); }
+            finally { _inPlaceExpr = savedInPlace; }
             var index = Coerce(Infer(expression.Index, allowVoid: false), LumenType.Usize);
             if (target is TypedError || index is TypedError)
                 return new TypedError(expression.Span);
@@ -2031,7 +2183,9 @@ public static class SemanticAnalyzer
                 return new TypedError(expression.Span);
             }
 
-            return new TypedIndex(target, index, arrayType.ElementType!, expression.Span);
+            var indexExpr = new TypedIndex(target, index, arrayType.ElementType!, expression.Span);
+            CheckNotMutablyBorrowed(indexExpr);
+            return indexExpr;
         }
 
         private static bool IsOnSelf(TypedExpression expression) => expression switch

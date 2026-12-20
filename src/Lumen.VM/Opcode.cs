@@ -128,4 +128,10 @@ public enum Opcode
 
     /// <summary>1-slot arena cell A = B.</summary>
     StoreRef,
+
+    /// <summary>Dst = ref handle pointing to field Constant of struct A.</summary>
+    NewFieldRef,
+
+    /// <summary>Dst = ref handle pointing to element B of array A.</summary>
+    NewIndexRef,
 }
