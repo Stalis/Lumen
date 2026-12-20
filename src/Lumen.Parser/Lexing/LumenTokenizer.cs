@@ -52,11 +52,17 @@ public static class LumenTokenizer
 
             // Operators
             .Match(Span.EqualTo("=>"), TokenKind.FatArrow)
+            .Match(Span.EqualTo("=="), TokenKind.EqualsEquals)
+            .Match(Span.EqualTo("!="), TokenKind.BangEquals)
+            .Match(Span.EqualTo("<="), TokenKind.LessEquals)
+            .Match(Span.EqualTo(">="), TokenKind.GreaterEquals)
             .Match(Span.EqualTo("+="), TokenKind.PlusEquals)
             .Match(Span.EqualTo("-="), TokenKind.MinusEquals)
             .Match(Span.EqualTo("*="), TokenKind.StarEquals)
             .Match(Span.EqualTo("/="), TokenKind.SlashEquals)
             .Match(Character.EqualTo('='), TokenKind.Equals)
+            .Match(Character.EqualTo('<'), TokenKind.Less)
+            .Match(Character.EqualTo('>'), TokenKind.Greater)
             .Match(Character.EqualTo('+'), TokenKind.Plus)
             .Match(Character.EqualTo('-'), TokenKind.Minus)
             .Match(Character.EqualTo('*'), TokenKind.Star)

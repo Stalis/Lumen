@@ -138,6 +138,21 @@ public class LumenParserTests
     [Theory]
     [InlineData("1.")]
     [InlineData("let a: = 1")]
+    [InlineData("if true {\n}")]
+    [InlineData("if (true)")]
     public void MalformedNumbersAndAnnotations(string source) =>
         Assert.False(LumenParser.ParseProgram(source).Succeeded);
+
+    [Theory]
+    [InlineData("a < b", "(< a b)")]
+    [InlineData("a <= b", "(<= a b)")]
+    [InlineData("a > b", "(> a b)")]
+    [InlineData("a >= b", "(>= a b)")]
+    [InlineData("a == b", "(== a b)")]
+    [InlineData("a != b", "(!= a b)")]
+    [InlineData("a + 1 < b * 2 == true", "(== (< (+ a 1) (* b 2)) true)")]
+    [InlineData("if (a >= 1) {\n print(a)\n}", "(if (>= a 1) (block (call print a)))")]
+    [InlineData("if (a == 1) {\n print(1)\n} else {\n print(2)\n}", "(if (== a 1) (block (call print 1)) (else (call print 2)))")]
+    [InlineData("if (a == 1) {\n print(1)\n} else if (a == 2) {\n print(2)\n} else {\n print(3)\n}", "(if (== a 1) (block (call print 1)) (else (if (== a 2) (block (call print 2)) (else (call print 3)))))")]
+    public void ParsesComparisonsAndIfStatements(string source, string expected) => Assert.Equal(expected, Parse(source));
 }

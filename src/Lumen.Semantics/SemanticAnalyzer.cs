@@ -289,7 +289,7 @@ public static class SemanticAnalyzer
                 if (analyzer.Statement(statement) is { } typed)
                     body.Add(typed);
 
-            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && declaration.Body.LastOrDefault() is not ReturnStatement)
+            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !AlwaysReturns(declaration.Body))
                 Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span);
 
             if (signature.ConstructorType is { } resultType)
@@ -440,6 +440,16 @@ public static class SemanticAnalyzer
         return sb.ToString();
     }
 
+    private static bool AlwaysReturns(IReadOnlyList<Statement> statements) =>
+        statements.Count > 0 && AlwaysReturns(statements[^1]);
+
+    private static bool AlwaysReturns(Statement statement) => statement switch
+    {
+        ReturnStatement => true,
+        IfStatement { ElseBody: { } elseBody } i => AlwaysReturns(i.ThenBody) && AlwaysReturns(elseBody),
+        _ => false,
+    };
+
     private static void Report(List<Diagnostic> diagnostics, string code, string message, TextSpan span) =>
         diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span));
 
@@ -455,6 +465,7 @@ public static class SemanticAnalyzer
         Func<Signature, Signature>? resolveSignature = null)
     {
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
+        private readonly Stack<List<string>> _blockLocals = new();
 
         private bool _hasSelf;
 
@@ -489,6 +500,8 @@ public static class SemanticAnalyzer
                     return new TypedExpressionStatement(value, expr.Span);
                 case ReturnStatement ret:
                     return Return(ret);
+                case IfStatement ifStatement:
+                    return If(ifStatement);
                 case AssignStatement assign:
                     return Assign(assign);
                 case FunctionDeclaration nested:
@@ -526,6 +539,8 @@ public static class SemanticAnalyzer
                 // Declared even if the initializer failed, to avoid cascading unknown-name errors.
                 var type = declared ?? init.Type;
                 _scope[let.Name] = type;
+                if (_blockLocals.TryPeek(out var added))
+                    added.Add(let.Name);
                 return new TypedLet(let.Name, init, let.Span);
             }
 
@@ -590,6 +605,28 @@ public static class SemanticAnalyzer
             }
 
             return new TypedReturn(value is null ? null : Coerce(value, returnType), ret.Span);
+        }
+
+        private TypedStatement If(IfStatement ifStatement)
+        {
+            var condition = Coerce(Infer(ifStatement.Condition, allowVoid: false), LumenType.Bool);
+            var thenBody = Block(ifStatement.ThenBody);
+            var elseBody = ifStatement.ElseBody is null ? null : Block(ifStatement.ElseBody);
+            return new TypedIf(condition, thenBody, elseBody, ifStatement.Span);
+        }
+
+        private List<TypedStatement> Block(IReadOnlyList<Statement> statements)
+        {
+            var added = new List<string>();
+            _blockLocals.Push(added);
+            var typed = new List<TypedStatement>();
+            foreach (var statement in statements)
+                if (Statement(statement) is { } result)
+                    typed.Add(result);
+            _blockLocals.Pop();
+            foreach (var name in added)
+                _scope.Remove(name);
+            return typed;
         }
 
         // ---- Expressions ---------------------------------------------------------------------
@@ -720,6 +757,11 @@ public static class SemanticAnalyzer
                 left = Coerce(left, right.Type);
             else if (right.Type.IsUntyped && !left.Type.IsUntyped)
                 right = Coerce(right, left.Type);
+            else if (left.Type.IsUntyped && right.Type.IsUntyped && IsComparison(binary.Operator))
+            {
+                left = Finalize(left);
+                right = Finalize(right);
+            }
 
             if (left is TypedError || right is TypedError)
                 return new TypedError(binary.Span);
@@ -736,14 +778,33 @@ public static class SemanticAnalyzer
                 return new TypedError(binary.Span);
             }
 
+            if (IsEquality(binary.Operator))
+            {
+                if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsBool && !left.Type.IsString)
+                {
+                    Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for type '{left.Type}'.", binary.Span);
+                    return new TypedError(binary.Span);
+                }
+
+                return new TypedBinary(binary.Operator, left, right, LumenType.Bool, binary.Span);
+            }
+
             if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsUntyped)
             {
                 Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for type '{left.Type}'.", binary.Span);
                 return new TypedError(binary.Span);
             }
 
-            return new TypedBinary(binary.Operator, left, right, left.Type, binary.Span);
+            var resultType = IsRelational(binary.Operator) ? LumenType.Bool : left.Type;
+            return new TypedBinary(binary.Operator, left, right, resultType, binary.Span);
         }
+
+        private static bool IsEquality(BinaryOperator op) => op is BinaryOperator.Equal or BinaryOperator.NotEqual;
+
+        private static bool IsRelational(BinaryOperator op) =>
+            op is BinaryOperator.Less or BinaryOperator.LessEqual or BinaryOperator.Greater or BinaryOperator.GreaterEqual;
+
+        private static bool IsComparison(BinaryOperator op) => IsEquality(op) || IsRelational(op);
 
         private TypedExpression Call(CallExpression call, bool allowVoid)
         {

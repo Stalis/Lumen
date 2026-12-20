@@ -71,6 +71,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType U16 = new("u16", TypeKind.Int, 16);
     public static readonly LumenType U32 = new("u32", TypeKind.Int, 32);
     public static readonly LumenType U64 = new("u64", TypeKind.Int, 64);
+    public static readonly LumenType Usize = new("usize", TypeKind.Int, 64);
     public static readonly LumenType F32 = new("f32", TypeKind.Float, 32, true);
     public static readonly LumenType F64 = new("f64", TypeKind.Float, 64, true);
     public static readonly LumenType Bool = new("bool", TypeKind.Bool);
@@ -80,7 +81,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType UntypedFloat = new("float literal", TypeKind.UntypedFloat);
     public static readonly LumenType Error = new("<error>", TypeKind.Error);
 
-    private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Bool, String];
+    private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;

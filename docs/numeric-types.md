@@ -2,7 +2,7 @@
 
 Status: provisional implementation decisions, not a finalized language contract.
 
-Types: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64`. `usize` and casts are not implemented yet. `bool` (`true`, `false`) and `string` (double-quoted with `\\`, `\"`, `\n`, `\r`, `\t`, `\0` escapes) are supported as plain values with no arithmetic, negation, or compound assignment.
+Types: `i8 i16 i32 i64 u8 u16 u32 u64 usize f32 f64`. `usize` is a distinct 64-bit unsigned integer type (no implicit conversions with `u64` or other integer types). Casts are not implemented yet. `bool` (`true`, `false`) and `string` (double-quoted with `\\`, `\"`, `\n`, `\r`, `\t`, `\0` escapes) are supported as plain values with no arithmetic, negation, or compound assignment. Relational comparisons (`<`, `<=`, `>`, `>=`) accept numeric types; equality (`==`, `!=`) accepts numeric, `bool`, and `string` types. All comparisons produce `bool`. `if (cond) { ... }` (with optional `else` / `else if`) requires a `bool` condition and introduces a block scope for each branch.
 
 | Topic | Rule |
 | --- | --- |

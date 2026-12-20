@@ -23,6 +23,30 @@ public enum Opcode
     /// <summary>Dst = A / B (truncating)</summary>
     Div,
 
+    /// <summary>Dst (bool) = A == B</summary>
+    Eq,
+
+    /// <summary>Dst (bool) = A != B</summary>
+    Ne,
+
+    /// <summary>Dst (bool) = A &lt; B</summary>
+    Lt,
+
+    /// <summary>Dst (bool) = A &lt;= B</summary>
+    Le,
+
+    /// <summary>Dst (bool) = A &gt; B</summary>
+    Gt,
+
+    /// <summary>Dst (bool) = A &gt;= B</summary>
+    Ge,
+
+    /// <summary>Sets pc = Constant.</summary>
+    Jump,
+
+    /// <summary>If A == 0, sets pc = Constant.</summary>
+    JumpIfFalse,
+
     /// <summary>Dst = square root of A.</summary>
     Sqrt,
 

@@ -26,6 +26,12 @@ public sealed record TypedAssign(TypedExpression Target, BinaryOperator? Operato
 
 public sealed record TypedReturn(TypedExpression? Value, TextSpan Span) : TypedStatement(Span);
 
+public sealed record TypedIf(
+    TypedExpression Condition,
+    IReadOnlyList<TypedStatement> ThenBody,
+    IReadOnlyList<TypedStatement>? ElseBody,
+    TextSpan Span) : TypedStatement(Span);
+
 public sealed record TypedExpressionStatement(TypedExpression Expression, TextSpan Span) : TypedStatement(Span);
 
 public abstract record TypedExpression(LumenType Type, TextSpan Span);

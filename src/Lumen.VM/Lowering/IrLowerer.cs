@@ -47,6 +47,7 @@ public static class IrLowerer
         private readonly List<string?> _names = [];
         private readonly List<LumenType> _types = [];
         private readonly Dictionary<string, Register> _scope = new(StringComparer.Ordinal);
+        private readonly Stack<List<string>> _blockLocals = new();
 
         public Builder(
             string name,
@@ -74,7 +75,12 @@ public static class IrLowerer
                     var value = Value(let.Initializer);
                     var variable = NewRegister(let.Name, let.Initializer.Type);
                     _scope[let.Name] = variable;
+                    if (_blockLocals.TryPeek(out var added))
+                        added.Add(let.Name);
                     Emit(Opcode.Copy, variable, value, default, 0, let.Span);
+                    break;
+                case TypedIf ifStatement:
+                    If(ifStatement);
                     break;
                 case TypedAssign assign:
                     Assign(assign);
@@ -139,12 +145,50 @@ public static class IrLowerer
             }
         }
 
+        private void If(TypedIf ifStatement)
+        {
+            var condition = Expression(ifStatement.Condition)!.Value;
+            var jumpToElse = _instructions.Count;
+            Emit(Opcode.JumpIfFalse, default, condition, default, 0, ifStatement.Span);
+            Block(ifStatement.ThenBody);
+            if (ifStatement.ElseBody is { } elseBody)
+            {
+                var jumpToEnd = _instructions.Count;
+                Emit(Opcode.Jump, default, default, default, 0, ifStatement.Span);
+                Patch(jumpToElse, _instructions.Count);
+                Block(elseBody);
+                Patch(jumpToEnd, _instructions.Count);
+            }
+            else
+                Patch(jumpToElse, _instructions.Count);
+        }
+
+        private void Block(IReadOnlyList<TypedStatement> statements)
+        {
+            var added = new List<string>();
+            _blockLocals.Push(added);
+            foreach (var statement in statements)
+                Statement(statement);
+            _blockLocals.Pop();
+            foreach (var name in added)
+                _scope.Remove(name);
+        }
+
+        private void Patch(int index, int target) =>
+            _instructions[index] = _instructions[index] with { Constant = target };
+
         private static Opcode OpcodeOf(Parser.Syntax.BinaryOperator op) => op switch
         {
             Parser.Syntax.BinaryOperator.Add => Opcode.Add,
             Parser.Syntax.BinaryOperator.Subtract => Opcode.Sub,
             Parser.Syntax.BinaryOperator.Multiply => Opcode.Mul,
             Parser.Syntax.BinaryOperator.Divide => Opcode.Div,
+            Parser.Syntax.BinaryOperator.Equal => Opcode.Eq,
+            Parser.Syntax.BinaryOperator.NotEqual => Opcode.Ne,
+            Parser.Syntax.BinaryOperator.Less => Opcode.Lt,
+            Parser.Syntax.BinaryOperator.LessEqual => Opcode.Le,
+            Parser.Syntax.BinaryOperator.Greater => Opcode.Gt,
+            Parser.Syntax.BinaryOperator.GreaterEqual => Opcode.Ge,
             _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
         };
 
@@ -193,16 +237,7 @@ public static class IrLowerer
                     var left = Expression(binary.Left)!.Value;
                     var right = Expression(binary.Right)!.Value;
                     var result = NewRegister(null, binary.Type);
-                    Emit(
-                        binary.Operator switch
-                        {
-                            Parser.Syntax.BinaryOperator.Add => Opcode.Add,
-                            Parser.Syntax.BinaryOperator.Subtract => Opcode.Sub,
-                            Parser.Syntax.BinaryOperator.Multiply => Opcode.Mul,
-                            Parser.Syntax.BinaryOperator.Divide => Opcode.Div,
-                            _ => throw new ArgumentOutOfRangeException(nameof(expression), binary.Operator, null),
-                        },
-                        result, left, right, 0, binary.Span);
+                    Emit(OpcodeOf(binary.Operator), result, left, right, 0, binary.Span);
                     return result;
 
                 case TypedSqrt sqrt:

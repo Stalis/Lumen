@@ -199,4 +199,32 @@ public class InterpreterTests
         Assert.Equal("3.0\n255\n", output);
         Assert.Equal(IrInterpreter.Overflow, Assert.Single(diagnostics).Code);
     }
+
+    [Fact]
+    public void EvaluatesComparisonsUsizeAndIfElse()
+    {
+        const string source =
+            "let big: usize = 18446744073709551615\n" +
+            "print(big > 10)\n" +
+            "print(1 < 2)\n" +
+            "print(2 <= 2)\n" +
+            "print(2 >= 3)\n" +
+            "print(\"hi\" == \"hi\")\n" +
+            "print(true != false)\n" +
+            "let z = 0.0\n" +
+            "let nan = z / z\n" +
+            "print(nan == nan)\n" +
+            "print(nan != nan)\n" +
+            "fn classify(x: i32): i32 {\n" +
+            " if (x < 0) {\n return -1\n } else if (x == 0) {\n return 0\n } else {\n return 1\n }\n" +
+            "}\n" +
+            "print(classify(-5))\n" +
+            "print(classify(0))\n" +
+            "print(classify(7))";
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("true\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n-1\n0\n1\n", output);
+    }
 }

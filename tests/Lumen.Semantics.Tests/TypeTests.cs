@@ -106,4 +106,35 @@ public class TypeTests
         Assert.Equal(-128, literal.Value);
         Assert.Equal(LumenType.I8, literal.Type);
     }
+
+    [Fact]
+    public void UsizeIsDistinctUnsigned64BitType()
+    {
+        Assert.Equal("usize", LetType("let a: usize = 10").Name);
+        Assert.Empty(Analyze.Codes("let a: usize = 18446744073709551615\nlet b = a >= 0"));
+        Assert.Contains(SemanticAnalyzer.LiteralOutOfRange, Analyze.Codes("let a: usize = -1"));
+        Assert.Contains(SemanticAnalyzer.NegateUnsigned, Analyze.Codes("let a: usize = 1\nlet b = -a"));
+        Assert.Contains(SemanticAnalyzer.TypeMismatch, Analyze.Codes("let a: u64 = 1\nlet b: usize = a"));
+        Assert.Contains(SemanticAnalyzer.OperandMismatch, Analyze.Codes("let a: usize = 1\nlet b: i32 = 1\nlet c = a >= b"));
+    }
+
+    [Theory]
+    [InlineData("let ok = 1 < 2")]
+    [InlineData("let ok = 1.0 <= 2.0")]
+    [InlineData("let ok = true == false")]
+    [InlineData("let ok = \"a\" != \"b\"")]
+    [InlineData("let a: usize = 3\nlet ok = a >= 2")]
+    [InlineData("fn f(x: i32): i32 {\n if (x > 0) {\n return 1\n } else {\n return 0\n }\n}")]
+    [InlineData("if (true) {\n let x = 1\n print(x)\n} else {\n let x = 2\n print(x)\n}\nlet x = 3\nprint(x)")]
+    public void ValidComparisonsAndIfStatements(string source) => Assert.Empty(Analyze.Codes(source));
+
+    [Theory]
+    [InlineData("let ok = 1 < 2.0", SemanticAnalyzer.OperandMismatch)]
+    [InlineData("let ok = true < false", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let ok = \"a\" >= \"b\"", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("if (1) {\n print(1)\n}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(x: i32): i32 {\n if (x > 0) {\n return 1\n }\n}", SemanticAnalyzer.MissingReturn)]
+    [InlineData("if (true) {\n let x = 1\n}\nprint(x)", SemanticAnalyzer.UnknownName)]
+    public void InvalidComparisonsAndIfStatements(string source, string code) =>
+        Assert.Contains(code, Analyze.Codes(source));
 }

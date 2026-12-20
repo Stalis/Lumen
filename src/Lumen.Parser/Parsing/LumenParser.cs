@@ -98,7 +98,22 @@ public static class LumenParser
             Multiplicative,
             MakeBinary);
 
-    private static TokenListParser<TokenKind, Expression> Expr => Additive;
+    private static readonly TokenListParser<TokenKind, Expression> Relational =
+        Parse.Chain(
+            Token.EqualTo(TokenKind.Less)
+                 .Or(Token.EqualTo(TokenKind.LessEquals))
+                 .Or(Token.EqualTo(TokenKind.Greater))
+                 .Or(Token.EqualTo(TokenKind.GreaterEquals)),
+            Additive,
+            MakeBinary);
+
+    private static readonly TokenListParser<TokenKind, Expression> Equality =
+        Parse.Chain(
+            Token.EqualTo(TokenKind.EqualsEquals).Or(Token.EqualTo(TokenKind.BangEquals)),
+            Relational,
+            MakeBinary);
+
+    private static TokenListParser<TokenKind, Expression> Expr => Equality;
 
     // ---- Statements --------------------------------------------------------------------------
 
@@ -126,6 +141,32 @@ public static class LumenParser
         from value in Expr.Select(e => (Expression?)e).OptionalOrDefault()
         select (Statement)new ReturnStatement(
             value, value is null ? SpanOf(returnToken) : Cover(SpanOf(returnToken), value.Span));
+
+    private sealed record ElseBlock(IReadOnlyList<Statement> Statements, TextSpan End);
+
+    private static readonly TokenListParser<TokenKind, ElseBlock> ElseClause =
+        Token.EqualTo(TokenKind.Else)
+             .IgnoreThen(
+                 Parse.Ref(() => If!).Select(s => new ElseBlock([s], s.Span))
+                      .Or(from open in Token.EqualTo(TokenKind.LeftBrace)
+                          from body in Parse.Ref(() => BlockBody!)
+                          from close in Token.EqualTo(TokenKind.RightBrace)
+                          select new ElseBlock(body, SpanOf(close))));
+
+    private static readonly TokenListParser<TokenKind, Statement> If =
+        from ifToken in Token.EqualTo(TokenKind.If)
+        from openParen in Token.EqualTo(TokenKind.LeftParen)
+        from condition in Expr
+        from closeParen in Token.EqualTo(TokenKind.RightParen)
+        from openBrace in Token.EqualTo(TokenKind.LeftBrace)
+        from thenBody in Parse.Ref(() => BlockBody!)
+        from closeBrace in Token.EqualTo(TokenKind.RightBrace)
+        from elseBlock in ElseClause.Select(e => (ElseBlock?)e).OptionalOrDefault()
+        select (Statement)new IfStatement(
+            condition,
+            thenBody,
+            elseBlock?.Statements,
+            Cover(SpanOf(ifToken), elseBlock?.End ?? SpanOf(closeBrace)));
 
     private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
         from name in Token.EqualTo(TokenKind.Identifier)
@@ -309,7 +350,7 @@ public static class LumenParser
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -382,6 +423,12 @@ public static class LumenParser
         {
             if (statement is ImportDeclaration && !topLevel)
                 return statement;
+            if (statement is IfStatement ifStatement)
+            {
+                var nested = FindInvalidDeclaration(ifStatement.ThenBody, false)
+                    ?? (ifStatement.ElseBody is { } elseBody ? FindInvalidDeclaration(elseBody, false) : null);
+                if (nested is not null) return nested;
+            }
             if (statement is FunctionDeclaration function)
             {
                 if (function.Initializers is { Count: > 0 })
@@ -420,6 +467,12 @@ public static class LumenParser
                 TokenKind.Minus => BinaryOperator.Subtract,
                 TokenKind.Star => BinaryOperator.Multiply,
                 TokenKind.Slash => BinaryOperator.Divide,
+                TokenKind.EqualsEquals => BinaryOperator.Equal,
+                TokenKind.BangEquals => BinaryOperator.NotEqual,
+                TokenKind.Less => BinaryOperator.Less,
+                TokenKind.LessEquals => BinaryOperator.LessEqual,
+                TokenKind.Greater => BinaryOperator.Greater,
+                TokenKind.GreaterEquals => BinaryOperator.GreaterEqual,
                 _ => throw new InvalidOperationException($"Not a binary operator: {op.Kind}"),
             },
             left,

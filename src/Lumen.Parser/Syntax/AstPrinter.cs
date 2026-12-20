@@ -13,6 +13,9 @@ public static class AstPrinter
         ExpressionStatement s => Print(s.Expression),
         ImportDeclaration s => $"(import {s.Module}:{s.Name})",
         ReturnStatement s => s.Value is null ? "(return)" : $"(return {Print(s.Value)})",
+        IfStatement s =>
+            $"(if {Print(s.Condition)} (block{string.Concat(s.ThenBody.Select(b => " " + Print(b)))})"
+            + (s.ElseBody is null ? "" : $" (else{string.Concat(s.ElseBody.Select(b => " " + Print(b)))})") + ")",
         FunctionDeclaration s =>
             $"(fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{p.Type}"))}) {s.ReturnType ?? "void"}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
@@ -55,6 +58,12 @@ public static class AstPrinter
         BinaryOperator.Subtract => "-",
         BinaryOperator.Multiply => "*",
         BinaryOperator.Divide => "/",
+        BinaryOperator.Equal => "==",
+        BinaryOperator.NotEqual => "!=",
+        BinaryOperator.Less => "<",
+        BinaryOperator.LessEqual => "<=",
+        BinaryOperator.Greater => ">",
+        BinaryOperator.GreaterEqual => ">=",
         _ => throw new ArgumentOutOfRangeException(nameof(op)),
     };
 }

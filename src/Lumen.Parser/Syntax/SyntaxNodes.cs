@@ -33,7 +33,19 @@ public enum UnaryOperator { Negate }
 
 public sealed record UnaryExpression(UnaryOperator Operator, Expression Operand, TextSpan Span) : Expression(Span);
 
-public enum BinaryOperator { Add, Subtract, Multiply, Divide }
+public enum BinaryOperator
+{
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
 
 public sealed record BinaryExpression(BinaryOperator Operator, Expression Left, Expression Right, TextSpan Span)
     : Expression(Span);
@@ -55,6 +67,12 @@ public sealed record FunctionDeclaration(
 public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record ReturnStatement(Expression? Value, TextSpan Span) : Statement(Span);
+
+public sealed record IfStatement(
+    Expression Condition,
+    IReadOnlyList<Statement> ThenBody,
+    IReadOnlyList<Statement>? ElseBody,
+    TextSpan Span) : Statement(Span);
 
 public sealed record FieldDeclaration(string Name, string Type, TextSpan Span) : SyntaxNode(Span);
 

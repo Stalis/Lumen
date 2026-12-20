@@ -54,14 +54,22 @@ public static class IrInterpreter
         var registers = new long[function.RegisterCount];
         args.CopyTo(registers, 0);
 
-        foreach (var i in function.Instructions)
+        for (var pc = 0; pc < function.Instructions.Count; pc++)
         {
+            var i = function.Instructions[pc];
             try
             {
                 switch (i.Opcode)
                 {
                     case Opcode.Ret: return registers[i.A.Index];
                     case Opcode.RetVoid: return 0;
+                    case Opcode.Jump:
+                        pc = (int)i.Constant - 1;
+                        break;
+                    case Opcode.JumpIfFalse:
+                        if (registers[i.A.Index] == 0)
+                            pc = (int)i.Constant - 1;
+                        break;
                     case Opcode.Call:
                         if (depth + 1 >= MaxCallDepth)
                             throw Fail(CallDepthExceeded, "Maximum call depth exceeded.", i.Span);
@@ -119,6 +127,14 @@ public static class IrInterpreter
             case Opcode.Mul:
             case Opcode.Div:
                 registers[i.Dst.Index] = Arithmetic(i, registers, function.RegisterTypes[i.Dst.Index]);
+                break;
+            case Opcode.Eq:
+            case Opcode.Ne:
+            case Opcode.Lt:
+            case Opcode.Le:
+            case Opcode.Gt:
+            case Opcode.Ge:
+                registers[i.Dst.Index] = Compare(i, registers, function.RegisterTypes[i.A.Index], runtime.Program.Strings);
                 break;
             case Opcode.Sqrt:
                 registers[i.Dst.Index] = Values.FromDouble(
@@ -198,6 +214,51 @@ public static class IrInterpreter
         if (result < type.MinValue || result > type.MaxValue)
             throw new OverflowException();
         return Values.FromInteger(result, type);
+    }
+
+    private static long Compare(Instruction i, long[] registers, LumenType type, IReadOnlyList<string> strings)
+    {
+        bool result;
+        if (type.IsBool)
+        {
+            var a = registers[i.A.Index] != 0;
+            var b = registers[i.B.Index] != 0;
+            result = i.Opcode == Opcode.Eq ? a == b : a != b;
+        }
+        else if (type.IsString)
+        {
+            var equal = string.Equals(strings[(int)registers[i.A.Index]], strings[(int)registers[i.B.Index]], StringComparison.Ordinal);
+            result = i.Opcode == Opcode.Eq ? equal : !equal;
+        }
+        else if (type.IsFloat)
+        {
+            var a = Values.ToDouble(registers[i.A.Index]);
+            var b = Values.ToDouble(registers[i.B.Index]);
+            result = i.Opcode switch
+            {
+                Opcode.Eq => a == b,
+                Opcode.Ne => a != b,
+                Opcode.Lt => a < b,
+                Opcode.Le => a <= b,
+                Opcode.Gt => a > b,
+                _ => a >= b,
+            };
+        }
+        else
+        {
+            var a = Values.ToInteger(registers[i.A.Index], type);
+            var b = Values.ToInteger(registers[i.B.Index], type);
+            result = i.Opcode switch
+            {
+                Opcode.Eq => a == b,
+                Opcode.Ne => a != b,
+                Opcode.Lt => a < b,
+                Opcode.Le => a <= b,
+                Opcode.Gt => a > b,
+                _ => a >= b,
+            };
+        }
+        return result ? 1L : 0L;
     }
 
     private static RuntimeFailure Fail(string code, string message, TextSpan span) =>

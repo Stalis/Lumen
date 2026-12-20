@@ -30,6 +30,12 @@ public enum TokenKind
 
     // Operators
     Equals,
+    EqualsEquals,
+    BangEquals,
+    Less,
+    LessEquals,
+    Greater,
+    GreaterEquals,
     FatArrow,
     Plus,
     Minus,
