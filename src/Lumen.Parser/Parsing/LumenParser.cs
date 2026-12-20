@@ -263,6 +263,57 @@ public static class LumenParser
             elseBlock?.Statements,
             Cover(SpanOf(ifToken), elseBlock?.End ?? SpanOf(closeBrace)));
 
+    private sealed record LoopHeader(Statement? Init, Expression? Condition, Statement? Step);
+
+    private static readonly TokenListParser<TokenKind, Statement> LoopHeaderStatement =
+        Let.Or(Parse.Ref(() => Assignment!).Try()).Or(ExprStatement);
+
+    private static readonly TokenListParser<TokenKind, Statement?> OptionalLoopHeaderStatement =
+        LoopHeaderStatement.Select(s => (Statement?)s).OptionalOrDefault();
+
+    private static readonly TokenListParser<TokenKind, Expression?> OptionalExpr =
+        Expr.Select(e => (Expression?)e).OptionalOrDefault();
+
+    private static readonly TokenListParser<TokenKind, LoopHeader> ThreeClauseHeader =
+        from init in OptionalLoopHeaderStatement
+        from semi1 in Token.EqualTo(TokenKind.Semicolon)
+        from cond in OptionalExpr
+        from semi2 in Token.EqualTo(TokenKind.Semicolon)
+        from step in OptionalLoopHeaderStatement
+        select new LoopHeader(init, cond, step);
+
+    private static readonly TokenListParser<TokenKind, LoopHeader> ForHeader =
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from header in ThreeClauseHeader.Try()
+            .Or(Expr.Select(c => new LoopHeader(null, c, null)))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        select header;
+
+    private static readonly TokenListParser<TokenKind, Statement> ForLoop =
+        from kw in Token.EqualTo(TokenKind.For)
+        from header in ForHeader.Select(h => (LoopHeader?)h).OptionalOrDefault()
+        from openBrace in Token.EqualTo(TokenKind.LeftBrace)
+        from body in Parse.Ref(() => BlockBody!)
+        from closeBrace in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new LoopStatement(
+            header?.Condition, body, Cover(SpanOf(kw), SpanOf(closeBrace)), header?.Init, header?.Step);
+
+    private static readonly TokenListParser<TokenKind, Statement> WhileLoop =
+        from kw in Token.EqualTo(TokenKind.While)
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from condition in Expr
+        from close in Token.EqualTo(TokenKind.RightParen)
+        from openBrace in Token.EqualTo(TokenKind.LeftBrace)
+        from body in Parse.Ref(() => BlockBody!)
+        from closeBrace in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new LoopStatement(condition, body, Cover(SpanOf(kw), SpanOf(closeBrace)));
+
+    private static readonly TokenListParser<TokenKind, Statement> Break =
+        Token.EqualTo(TokenKind.Break).Select(t => (Statement)new BreakStatement(SpanOf(t)));
+
+    private static readonly TokenListParser<TokenKind, Statement> Continue =
+        Token.EqualTo(TokenKind.Continue).Select(t => (Statement)new ContinueStatement(SpanOf(t)));
+
     private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
         from name in Token.EqualTo(TokenKind.Identifier)
         from colon in Token.EqualTo(TokenKind.Colon)
@@ -501,7 +552,7 @@ public static class LumenParser
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -578,6 +629,11 @@ public static class LumenParser
             {
                 var nested = FindInvalidDeclaration(ifStatement.ThenBody, false)
                     ?? (ifStatement.ElseBody is { } elseBody ? FindInvalidDeclaration(elseBody, false) : null);
+                if (nested is not null) return nested;
+            }
+            if (statement is LoopStatement loopStatement)
+            {
+                var nested = FindInvalidDeclaration(loopStatement.Body, false);
                 if (nested is not null) return nested;
             }
             if (statement is FunctionDeclaration function)

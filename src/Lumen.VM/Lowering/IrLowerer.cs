@@ -67,6 +67,7 @@ public static class IrLowerer
         private readonly List<LumenType> _types = [];
         private readonly Dictionary<string, Register> _scope = new(StringComparer.Ordinal);
         private readonly Stack<List<string>> _blockLocals = new();
+        private readonly Stack<(List<int> Breaks, List<int> Continues)> _loopFrames = new();
 
         public Builder(
             string name,
@@ -106,6 +107,17 @@ public static class IrLowerer
                     break;
                 case TypedIf ifStatement:
                     If(ifStatement);
+                    break;
+                case TypedLoop loopStatement:
+                    Loop(loopStatement);
+                    break;
+                case TypedBreak brk:
+                    _loopFrames.Peek().Breaks.Add(_instructions.Count);
+                    Emit(Opcode.Jump, default, default, default, 0, brk.Span);
+                    break;
+                case TypedContinue cont:
+                    _loopFrames.Peek().Continues.Add(_instructions.Count);
+                    Emit(Opcode.Jump, default, default, default, 0, cont.Span);
                     break;
                 case TypedAssign assign:
                     Assign(assign);
@@ -214,6 +226,47 @@ public static class IrLowerer
             }
             else
                 Patch(jumpToElse, _instructions.Count);
+        }
+
+        private void Loop(TypedLoop loop)
+        {
+            var outerAdded = new List<string>();
+            _blockLocals.Push(outerAdded);
+            if (loop.Init is not null)
+                Statement(loop.Init);
+
+            var condLabel = _instructions.Count;
+            int? exitJump = null;
+            if (loop.Condition is not null)
+            {
+                var condition = Expression(loop.Condition)!.Value;
+                exitJump = _instructions.Count;
+                Emit(Opcode.JumpIfFalse, default, condition, default, 0, loop.Span);
+            }
+
+            var frame = (Breaks: new List<int>(), Continues: new List<int>());
+            _loopFrames.Push(frame);
+            Block(loop.Body);
+            _loopFrames.Pop();
+
+            var stepLabel = _instructions.Count;
+            foreach (var jump in frame.Continues)
+                Patch(jump, stepLabel);
+
+            if (loop.Step is not null)
+                Statement(loop.Step);
+
+            Emit(Opcode.Jump, default, default, default, condLabel, loop.Span);
+
+            var endLabel = _instructions.Count;
+            if (exitJump is { } condExit)
+                Patch(condExit, endLabel);
+            foreach (var jump in frame.Breaks)
+                Patch(jump, endLabel);
+
+            _blockLocals.Pop();
+            foreach (var name in outerAdded)
+                _scope.Remove(name);
         }
 
         private void Block(IReadOnlyList<TypedStatement> statements)

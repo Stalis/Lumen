@@ -33,6 +33,17 @@ public sealed record TypedIf(
     IReadOnlyList<TypedStatement>? ElseBody,
     TextSpan Span) : TypedStatement(Span);
 
+public sealed record TypedLoop(
+    TypedStatement? Init,
+    TypedExpression? Condition,
+    TypedStatement? Step,
+    IReadOnlyList<TypedStatement> Body,
+    TextSpan Span) : TypedStatement(Span);
+
+public sealed record TypedBreak(TextSpan Span) : TypedStatement(Span);
+
+public sealed record TypedContinue(TextSpan Span) : TypedStatement(Span);
+
 public sealed record TypedExpressionStatement(TypedExpression Expression, TextSpan Span) : TypedStatement(Span);
 
 public abstract record TypedExpression(LumenType Type, TextSpan Span);

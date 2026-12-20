@@ -6,6 +6,8 @@ Types: `i8 i16 i32 i64 u8 u16 u32 u64 usize f32 f64`. `usize` is a distinct 64-b
 
 Error unions (`!T` and `!void`, non-nested) represent either a value of type `T` (or success for `!void`) or an error message constructed with `error("...")`. Functions returning `!void` implicitly return success if execution reaches the end of the body. Provisional: `print` formats error unions as `error(<message>)`, `ok` (for `!void`), or the formatted payload for printable `T`.
 
+Loops unify `while (cond) { ... }`, `for (cond) { ... }`, `for (init; cond; step) { ... }` (each header clause optional), and `for { ... }` into a single `LoopStatement` supporting `break` and `continue` (`continue` runs `step` before re-evaluating `cond`). All loop forms work identically at runtime and during `comptime` evaluation (guarded by a step limit `LUM1051` in `comptime`).
+
 | Topic | Rule |
 | --- | --- |
 | Literals | Integer and float literals are untyped until context gives a type (`let` annotation, the other operand of a binary operator, a parameter, a return type). If nothing constrains them they default to `i32` / `f64`. A literal outside the range of its type is error `LUM1005`. |

@@ -170,4 +170,12 @@ public class LumenParserTests
     [InlineData("fn f(): !void {\n return\n}", "(fn f () !void (return))")]
     [InlineData("let r: !u8 = 5", "(let r:!u8 5)")]
     public void ParsesErrorUnionTypes(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("while (i < 5) {\n i += 1\n}", "(loop (< i 5) (block (+= i 1)))")]
+    [InlineData("for (i < 5) {\n i += 1\n}", "(loop (< i 5) (block (+= i 1)))")]
+    [InlineData("for {\n break\n}", "(loop (block (break)))")]
+    [InlineData("for (let i = 0; i < 5; i += 1) {\n continue\n}", "(loop (init (let i 0)) (cond (< i 5)) (step (+= i 1)) (block (continue)))")]
+    [InlineData("for (; i < 5; i += 1) {\n print(i)\n}", "(loop (cond (< i 5)) (step (+= i 1)) (block (call print i)))")]
+    public void ParsesUnifiedLoops(string source, string expected) => Assert.Equal(expected, Parse(source));
 }

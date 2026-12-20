@@ -19,6 +19,7 @@ public static class IrInterpreter
     public const string IndexOutOfBounds = "LUM2004";
 
     private const int MaxCallDepth = 1000;
+    private const int MaxComptimeSteps = 1_000_000;
 
     private sealed class RuntimeFailure(Diagnostic diagnostic) : Exception(diagnostic.Message)
     {
@@ -39,6 +40,7 @@ public static class IrInterpreter
         public IrProgram Program { get; } = program;
         public TextWriter Output { get; } = output;
         public IComptimeHost? ComptimeHost { get; } = comptimeHost;
+        public int Steps { get; set; }
         public List<string> Strings { get; } = [.. program.Strings];
         public List<LumenType> Types { get; } = [.. program.Types];
         public List<long[]> Arena { get; } = [];
@@ -95,6 +97,8 @@ public static class IrInterpreter
         for (var pc = 0; pc < function.Instructions.Count; pc++)
         {
             var i = function.Instructions[pc];
+            if (runtime.ComptimeHost is not null && ++runtime.Steps > MaxComptimeSteps)
+                throw Fail(SemanticAnalyzer.ComptimeDepthExceeded, "Comptime execution step limit exceeded.", i.Span);
             try
             {
                 switch (i.Opcode)

@@ -137,4 +137,16 @@ public class TypeTests
     [InlineData("if (true) {\n let x = 1\n}\nprint(x)", SemanticAnalyzer.UnknownName)]
     public void InvalidComparisonsAndIfStatements(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
+
+    [Theory]
+    [InlineData("while (1) {}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("for (1) {}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("for (let i = 0; i < 3; i += 1) {}\nprint(i)", SemanticAnalyzer.UnknownName)]
+    [InlineData("for (true) {\n let x = 1\n}\nprint(x)", SemanticAnalyzer.UnknownName)]
+    [InlineData("break", SemanticAnalyzer.ControlFlowOutsideLoop)]
+    [InlineData("continue", SemanticAnalyzer.ControlFlowOutsideLoop)]
+    [InlineData("fn f() {\n if (true) {\n break\n }\n}", SemanticAnalyzer.ControlFlowOutsideLoop)]
+    [InlineData("comptime fn Spin(): usize {\n for {\n }\n return 0\n}\nconst X = Spin()", SemanticAnalyzer.ComptimeDepthExceeded)]
+    public void RejectsInvalidLoopsAndControlFlow(string source, string code) =>
+        Assert.Contains(code, Analyze.Codes(source));
 }

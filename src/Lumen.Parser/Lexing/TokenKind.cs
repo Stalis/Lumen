@@ -14,6 +14,9 @@ public enum TokenKind
     If,
     Else,
     For,
+    While,
+    Break,
+    Continue,
     Static,
     Import,
     Pub,
@@ -57,6 +60,7 @@ public enum TokenKind
     LeftBracket,
     RightBracket,
     Colon,
+    Semicolon,
     Dot,
 
     // Structural

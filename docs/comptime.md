@@ -19,7 +19,7 @@ comptime fn MyType(T: type): type {
 ```
 
 - `comptime fn` and compile-time `const` expressions execute on the **same IR lowerer and reference interpreter** (`IrComptimeExecutor`) as runtime code — no separate AST evaluator is maintained.
-- Pure functions, structs, fields, methods, constructors, fixed-size arrays, error unions, and `if`/`else` all work at compile time.
+- Pure functions, structs, fields, methods, constructors, fixed-size arrays, error unions, `if`/`else`, and unified `for`/`while` loops all work at compile time.
 - `type` is a compile-time metatype (`LUM1020` if used in runtime variables, fields, or non-comptime functions).
 - Compile-time values may be `type`, integers (including `usize`), floats, `bool`, `string`, structs, arrays, and error unions.
 - Anonymous `struct { ... }` (with optional `implements ...`) and `interface { ... }` expressions construct new nominal types when executed inside a `comptime fn` (via `MakeType`, capturing live comptime locals).

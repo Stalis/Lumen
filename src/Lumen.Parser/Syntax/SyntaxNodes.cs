@@ -91,6 +91,18 @@ public sealed record IfStatement(
     IReadOnlyList<Statement>? ElseBody,
     TextSpan Span) : Statement(Span);
 
+/// <summary>Unified loop backing both 'for' (condition, 3-clause, infinite) and 'while'.</summary>
+public sealed record LoopStatement(
+    Expression? Condition,
+    IReadOnlyList<Statement> Body,
+    TextSpan Span,
+    Statement? Init = null,
+    Statement? Step = null) : Statement(Span);
+
+public sealed record BreakStatement(TextSpan Span) : Statement(Span);
+
+public sealed record ContinueStatement(TextSpan Span) : Statement(Span);
+
 public sealed record FieldDeclaration(string Name, TypeSyntax Type, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false) : SyntaxNode(Span);

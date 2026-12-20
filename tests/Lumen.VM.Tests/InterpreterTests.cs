@@ -227,4 +227,59 @@ public class InterpreterTests
         Assert.Empty(diagnostics);
         Assert.Equal("true\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n-1\n0\n1\n", output);
     }
+
+    [Fact]
+    public void EvaluatesUnifiedLoopsBreakContinueAndComptimeFactorial()
+    {
+        const string source = """
+            comptime fn Factorial(n: usize): usize {
+                let acc: usize = 1
+                for (let i: usize = 2; i <= n; i += 1) {
+                    acc *= i
+                }
+                return acc
+            }
+
+            const Fact5 = Factorial(5)
+            print(Fact5)
+
+            let w = 0
+            while (w < 3) {
+                w += 1
+            }
+            print(w)
+
+            let f = 0
+            for (f < 4) {
+                f += 2
+            }
+            print(f)
+
+            let sum = 0
+            for (let i = 0; i < 6; i += 1) {
+                if (i == 2) {
+                    continue
+                }
+                if (i == 5) {
+                    break
+                }
+                sum += i
+            }
+            print(sum)
+
+            let n = 0
+            for {
+                n += 1
+                if (n == 3) {
+                    break
+                }
+            }
+            print(n)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("120\n3\n4\n8\n3\n", output);
+    }
 }

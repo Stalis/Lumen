@@ -17,6 +17,14 @@ public static class AstPrinter
         IfStatement s =>
             $"(if {Print(s.Condition)} (block{string.Concat(s.ThenBody.Select(b => " " + Print(b)))})"
             + (s.ElseBody is null ? "" : $" (else{string.Concat(s.ElseBody.Select(b => " " + Print(b)))})") + ")",
+        LoopStatement s =>
+            s.Init is null && s.Step is null
+                ? s.Condition is null
+                    ? $"(loop (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))"
+                    : $"(loop {Print(s.Condition)} (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))"
+                : $"(loop{(s.Init is null ? "" : $" (init {Print(s.Init)})")}{(s.Condition is null ? "" : $" (cond {Print(s.Condition)})")}{(s.Step is null ? "" : $" (step {Print(s.Step)})")} (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))",
+        BreakStatement => "(break)",
+        ContinueStatement => "(continue)",
         FunctionDeclaration s =>
             $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))

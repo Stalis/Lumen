@@ -28,6 +28,7 @@ public static class SemanticAnalyzer
     public const string ReturnOutsideFunction = "LUM1011";
     public const string NestedFunction = "LUM1012";
     public const string ReturnValueMismatch = "LUM1013";
+    public const string ControlFlowOutsideLoop = "LUM1014";
     public const string UnknownField = "LUM1030";
     public const string UnknownMethod = "LUM1031";
     public const string WrongFieldCount = "LUM1032";
@@ -729,6 +730,7 @@ public static class SemanticAnalyzer
         private readonly Stack<List<string>> _blockLocals = new();
 
         private bool _hasSelf;
+        private int _loopDepth;
 
         public bool DeclareParameter(string name, LumenType type) => _scope.TryAdd(name, type);
 
@@ -765,6 +767,22 @@ public static class SemanticAnalyzer
                     return Return(ret);
                 case IfStatement ifStatement:
                     return If(ifStatement);
+                case LoopStatement loopStatement:
+                    return Loop(loopStatement);
+                case BreakStatement brk:
+                    if (_loopDepth == 0)
+                    {
+                        Error(ControlFlowOutsideLoop, "'break' is only allowed inside a loop.", brk.Span);
+                        return null;
+                    }
+                    return new TypedBreak(brk.Span);
+                case ContinueStatement cont:
+                    if (_loopDepth == 0)
+                    {
+                        Error(ControlFlowOutsideLoop, "'continue' is only allowed inside a loop.", cont.Span);
+                        return null;
+                    }
+                    return new TypedContinue(cont.Span);
                 case AssignStatement assign:
                     return Assign(assign);
                 case FunctionDeclaration nested:
@@ -879,6 +897,37 @@ public static class SemanticAnalyzer
             var thenBody = Block(ifStatement.ThenBody);
             var elseBody = ifStatement.ElseBody is null ? null : Block(ifStatement.ElseBody);
             return new TypedIf(condition, thenBody, elseBody, ifStatement.Span);
+        }
+
+        private TypedStatement Loop(LoopStatement loop)
+        {
+            var outerAdded = new List<string>();
+            _blockLocals.Push(outerAdded);
+            try
+            {
+                var init = loop.Init is null ? null : Statement(loop.Init);
+                var condition = loop.Condition is null
+                    ? null
+                    : Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+                _loopDepth++;
+                List<TypedStatement> body;
+                try
+                {
+                    body = Block(loop.Body);
+                }
+                finally
+                {
+                    _loopDepth--;
+                }
+                var step = loop.Step is null ? null : Statement(loop.Step);
+                return new TypedLoop(init, condition, step, body, loop.Span);
+            }
+            finally
+            {
+                _blockLocals.Pop();
+                foreach (var name in outerAdded)
+                    _scope.Remove(name);
+            }
         }
 
         private List<TypedStatement> Block(IReadOnlyList<Statement> statements)

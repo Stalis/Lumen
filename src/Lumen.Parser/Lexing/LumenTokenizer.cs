@@ -21,6 +21,9 @@ public static class LumenTokenizer
             ["if"] = TokenKind.If,
             ["else"] = TokenKind.Else,
             ["for"] = TokenKind.For,
+            ["while"] = TokenKind.While,
+            ["break"] = TokenKind.Break,
+            ["continue"] = TokenKind.Continue,
             ["static"] = TokenKind.Static,
             ["import"] = TokenKind.Import,
             ["pub"] = TokenKind.Pub,
@@ -79,6 +82,7 @@ public static class LumenTokenizer
             .Match(Character.EqualTo('['), TokenKind.LeftBracket)
             .Match(Character.EqualTo(']'), TokenKind.RightBracket)
             .Match(Character.EqualTo(':'), TokenKind.Colon)
+            .Match(Character.EqualTo(';'), TokenKind.Semicolon)
             .Match(Character.EqualTo('.'), TokenKind.Dot)
 
             .Build();
