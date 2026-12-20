@@ -249,6 +249,27 @@ internal sealed class ComptimeContext(
         }
     }
 
+    void IComptimeHost.EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached)
+    {
+        var canonical = arguments.Count == 0
+            ? name
+            : $"{name}<{string.Join(", ", arguments.Select(a => a.FormatKey()))}>";
+        if (_cache.TryGetValue(canonical, out cached))
+            return;
+        cached = null;
+        _currentCallNames.Push(canonical);
+    }
+
+    void IComptimeHost.ExitCall() => _currentCallNames.Pop();
+
+    void IComptimeHost.CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value)
+    {
+        var canonical = arguments.Count == 0
+            ? name
+            : $"{name}<{string.Join(", ", arguments.Select(a => a.FormatKey()))}>";
+        _cache[canonical] = value;
+    }
+
     LumenType? IComptimeHost.CreateType(
         int typeExprId,
         IReadOnlyList<string> capturedNames,

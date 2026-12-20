@@ -32,7 +32,7 @@ public static class IrLowerer
                 indexMap[i] = -1;
         }
 
-        var main = new Builder("main", program, parameters: [], strings, stringIndices, types, typeIndices, indexMap);
+        var main = new Builder("main", program, parameters: [], strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
         functions.Add(main.Build());
@@ -42,7 +42,7 @@ public static class IrLowerer
             var function = program.Functions[i];
             if (!includeComptime && function.IsComptime)
                 continue;
-            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices, types, typeIndices, indexMap);
+            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.Emit(Opcode.RetVoid, default, default, default, 0, function.Span);
@@ -57,6 +57,7 @@ public static class IrLowerer
         private readonly string _name;
         private readonly TypedProgram _program;
         private readonly int _parameterCount;
+        private readonly bool _isComptime;
         private readonly List<string> _strings;
         private readonly Dictionary<string, int> _stringIndices;
         private readonly List<LumenType> _typesList;
@@ -77,11 +78,13 @@ public static class IrLowerer
             Dictionary<string, int> stringIndices,
             List<LumenType> typesList,
             Dictionary<LumenType, int> typeIndices,
-            int[] indexMap)
+            int[] indexMap,
+            bool isComptime)
         {
             _name = name;
             _program = program;
             _parameterCount = parameters.Count;
+            _isComptime = isComptime;
             _strings = strings;
             _stringIndices = stringIndices;
             _typesList = typesList;
@@ -91,7 +94,7 @@ public static class IrLowerer
                 _scope[parameter.Name] = NewRegister(parameter.Name, parameter.Type);
         }
 
-        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types);
+        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime);
 
         public void Statement(TypedStatement statement)
         {
@@ -511,6 +514,15 @@ public static class IrLowerer
                         Opcode.MakeType, createdTypeReg, default, default, makeType.TypeExprId,
                         makeType.Span, capturedArgs, CapturedNames: makeType.CapturedNames));
                     return createdTypeReg;
+
+                case TypedTypeQuery typeQuery:
+                    var typeTarget = Expression(typeQuery.Target)!.Value;
+                    var queryArgs = typeQuery.Arguments.Select(Value).ToArray();
+                    var queryDst = NewRegister(null, typeQuery.Type);
+                    _instructions.Add(new Instruction(
+                        Opcode.TypeQuery, queryDst, typeTarget, default, 0,
+                        typeQuery.Span, queryArgs, typeQuery.Member));
+                    return queryDst;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);

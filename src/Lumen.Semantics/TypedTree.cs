@@ -124,4 +124,11 @@ public sealed record TypedMakeType(
     IReadOnlyList<TypedExpression> CapturedValues,
     TextSpan Span) : TypedExpression(LumenType.MetaType, Span);
 
+public sealed record TypedTypeQuery(
+    TypedExpression Target,
+    string Member,
+    IReadOnlyList<TypedExpression> Arguments,
+    LumenType Type,
+    TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedError(TextSpan Span) : TypedExpression(LumenType.Error, Span);

@@ -31,7 +31,8 @@ public sealed record IrFunction(
     int ParameterCount,
     IReadOnlyList<Instruction> Instructions,
     IReadOnlyList<string?> RegisterNames,
-    IReadOnlyList<LumenType> RegisterTypes)
+    IReadOnlyList<LumenType> RegisterTypes,
+    bool IsComptime = false)
 {
     public int RegisterCount => RegisterNames.Count;
 }

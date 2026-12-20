@@ -46,3 +46,12 @@ comptime fn Producer(T: type): type { return interface { ... } }
 - Array lengths accept compile-time expressions such as `[Length]T` and `[Double(2)]i32`.
 - Top-level `const` bindings evaluate compile-time values and type aliases (e.g. `const Size = 4`, `const Bytes = [4]u8`, `const IntSpan = Span(i32, 4)`).
 - Generic `const` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.
+
+## `type` metadata (provisional)
+
+Inside `comptime` contexts, values of type `type` expose read-only metadata properties and methods (validated at semantic analysis, executed via `TypeQuery` on the shared interpreter):
+
+- Properties: `.name` (`string`), `.isStruct`, `.isInterface`, `.isArray`, `.isInteger`, `.isFloat`, `.isBool`, `.isString`, `.isErrorUnion` (`bool`), `.fieldCount`, `.methodCount`, `.arrayLength` (`usize`).
+- Methods: `.fieldName(i: usize): string`, `.fieldType(i: usize): type`, `.methodName(i: usize): string`, `.methodIsConst(i: usize): bool`, `.methodIsStatic(i: usize): bool`, `.elementType(): type`, `.payloadType(): type`.
+- Queries can be chained recursively (e.g. `Span(i32, 4).fieldType(0).elementType().name`).
+- Out-of-bounds indices trap with `LUM2004`; `.elementType()` on non-arrays and `.payloadType()` on non-error-unions fail with `LUM1050`.

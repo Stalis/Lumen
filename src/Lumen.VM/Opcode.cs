@@ -113,4 +113,7 @@ public enum Opcode
 
     /// <summary>Dst (type) = host.CreateType(Constant, CapturedNames, Args).</summary>
     MakeType,
+
+    /// <summary>Dst = metadata property or method call Method on type A with Args.</summary>
+    TypeQuery,
 }

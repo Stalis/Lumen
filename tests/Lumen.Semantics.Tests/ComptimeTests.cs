@@ -181,4 +181,14 @@ public class ComptimeTests
         Assert.Equal("[6]i32", ((TypedLet)program.TopLevel[0]).Initializer.Type.Name);
         Assert.Equal("[6]i32", ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct!.Fields[0].Type.Name);
     }
+
+    [Theory]
+    [InlineData("comptime fn Bad(T: type): string { return T.bogus }\nconst X = Bad(i32)", SemanticAnalyzer.UnknownField)]
+    [InlineData("comptime fn Bad(T: type): string { return T.missing() }\nconst X = Bad(i32)", SemanticAnalyzer.UnknownMethod)]
+    [InlineData("comptime fn Bad(T: type): string { return T.fieldName() }\nconst X = Bad(i32)", SemanticAnalyzer.WrongArgumentCount)]
+    [InlineData("comptime fn Bad(T: type): string { return T.fieldName(\"x\") }\nconst X = Bad(i32)", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("comptime fn Bad(T: type): type { return T.elementType() }\nconst X = Bad(i32)", SemanticAnalyzer.ComptimeError)]
+    [InlineData("comptime fn Bad(T: type): type { return T.payloadType() }\nconst X = Bad(i32)", SemanticAnalyzer.ComptimeError)]
+    public void RejectsInvalidTypeMetadataQueries(string source, string code) =>
+        Assert.Contains(code, Analyze.Codes(source));
 }

@@ -142,4 +142,72 @@ public class ComptimeTests
         Assert.Empty(diagnostics);
         Assert.Equal("6\n10\n60\n", output);
     }
+
+    [Fact]
+    public void ComptimeTypeMetadataIntrospectsFieldsMethodsArraysAndGenerics()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var source = File.ReadAllText(path) + """
+
+            const Point = struct {
+                x: i32
+                y: f32
+
+                static fn origin(): Point => Point{0, 0.0}
+                const fn getX(): i32 => x
+            }
+
+            const Segment = struct {
+                start: Point
+                end: Point
+            }
+
+            comptime fn FindFieldIndex(T: type, target: string): !usize {
+                for (let i: usize = 0; i < T.fieldCount; i += 1) {
+                    if (T.fieldName(i) == target) {
+                        return i
+                    }
+                }
+                return error("Field not found")
+            }
+
+            comptime fn HasConstMethod(T: type, target: string): bool {
+                for (let i: usize = 0; i < T.methodCount; i += 1) {
+                    if (T.methodName(i) == target) {
+                        return T.methodIsConst(i)
+                    }
+                }
+                return false
+            }
+
+            const SpanName = Span(i32, 4).name
+            const SpanElemName = Span(i32, 4).fieldType(0).elementType().name
+            const SpanArrLen = Span(i32, 4).fieldType(0).arrayLength
+            const NestedFieldName = Segment.fieldType(0).fieldName(1)
+            const NestedFieldType = Segment.fieldType(0).fieldType(1).name
+            const FoundY = FindFieldIndex(Point, "y")
+            const MissingZ = FindFieldIndex(Point, "z")
+            const OriginStatic = Point.methodIsStatic(0)
+            const GetXConst = HasConstMethod(Point, "getX")
+            const IsPointStruct = Point.isStruct
+            const PayloadName = Span(i32, 4).fieldType(0).elementType().isInteger
+
+            print(SpanName)
+            print(SpanElemName)
+            print(SpanArrLen)
+            print(NestedFieldName)
+            print(NestedFieldType)
+            print(FoundY)
+            print(MissingZ)
+            print(OriginStatic)
+            print(GetXConst)
+            print(IsPointStruct)
+            print(PayloadName)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("Span<i32, 4>\ni32\n4\ny\nf32\n1\nerror(Field not found)\ntrue\ntrue\ntrue\ntrue\n", output);
+    }
 }

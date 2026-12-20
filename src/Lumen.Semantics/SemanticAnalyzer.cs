@@ -1442,6 +1442,21 @@ public static class SemanticAnalyzer
             if (target is TypedError)
                 return target;
 
+            if (target.Type.IsMetaType)
+            {
+                if (!isComptime)
+                {
+                    Error(ComptimeError, "Type metadata can only be accessed during comptime evaluation.", member.Span);
+                    return new TypedError(member.Span);
+                }
+                if (!TypeMetadata.TryGetProperty(member.Member, out var propertyType))
+                {
+                    Error(UnknownField, $"Type 'type' has no metadata property '{member.Member}'.", member.Span);
+                    return new TypedError(member.Span);
+                }
+                return new TypedTypeQuery(target, member.Member, [], propertyType, member.Span);
+            }
+
             var index = target.Type.Struct?.FieldIndex(member.Member) ?? -1;
             if (index < 0)
             {
@@ -1458,9 +1473,11 @@ public static class SemanticAnalyzer
         private TypedExpression MethodCall(MethodCallExpression call, bool allowVoid)
         {
             // 'Type.method(...)' where Type is not shadowed by a variable is a static call.
+            // In comptime, fall through to type metadata if the struct does not define the method itself.
             if (call.Target is NameExpression typeName
                 && !_scope.ContainsKey(typeName.Name)
-                && structs.TryGetValue(typeName.Name, out var staticInfo))
+                && structs.TryGetValue(typeName.Name, out var staticInfo)
+                && !(isComptime && !staticInfo.Methods.ContainsKey(call.Method) && TypeMetadata.TryGetMethod(call.Method, out _, out _)))
             {
                 if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
                 {
@@ -1484,6 +1501,31 @@ public static class SemanticAnalyzer
             var target = Infer(call.Target, allowVoid: false);
             if (target is TypedError)
                 return target;
+
+            if (target.Type.IsMetaType)
+            {
+                if (!isComptime)
+                {
+                    Error(ComptimeError, "Type metadata can only be accessed during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (!TypeMetadata.TryGetMethod(call.Method, out var paramTypes, out var queryReturnType))
+                {
+                    Error(UnknownMethod, $"Type 'type' has no metadata method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count != paramTypes.Length)
+                {
+                    Error(WrongArgumentCount, $"'{call.Method}' takes exactly {paramTypes.Length} argument(s), got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var queryArgs = call.Arguments
+                    .Select((a, idx) => Coerce(Infer(a, allowVoid: false), paramTypes[idx]))
+                    .ToArray();
+                return queryArgs.Any(a => a is TypedError)
+                    ? new TypedError(call.Span)
+                    : new TypedTypeQuery(target, call.Method, queryArgs, queryReturnType, call.Span);
+            }
 
             if (target.Type.Interface is { } interfaceInfo)
             {

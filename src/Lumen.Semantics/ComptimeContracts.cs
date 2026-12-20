@@ -56,6 +56,13 @@ public interface IComptimeHost
         IReadOnlyList<string> capturedNames,
         IReadOnlyList<ComptimeValue> capturedValues,
         TextSpan span);
+
+    /// <summary>Enters a canonical comptime call scope so generated types receive readable, cached names.</summary>
+    void EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached);
+
+    void ExitCall();
+
+    void CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value);
 }
 
 public interface IComptimeExecutor

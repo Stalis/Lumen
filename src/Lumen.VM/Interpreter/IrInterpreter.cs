@@ -118,7 +118,7 @@ public static class IrInterpreter
                                 runtime.ComptimeHost is null ? CallDepthExceeded : SemanticAnalyzer.ComptimeDepthExceeded,
                                 runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
                                 i.Span);
-                        registers[i.Dst.Index] = ExecuteCall(runtime, i, registers, depth + 1);
+                        registers[i.Dst.Index] = ExecuteCall(runtime, function, i, registers, depth + 1);
                         break;
                     case Opcode.CallInterface:
                         if (depth + 1 >= MaxCallDepth)
@@ -146,10 +146,32 @@ public static class IrInterpreter
         return 0;
     }
 
-    private static long ExecuteCall(Runtime runtime, Instruction i, long[] registers, int nextDepth)
+    private static long ExecuteCall(Runtime runtime, IrFunction caller, Instruction i, long[] registers, int nextDepth)
     {
+        var callee = runtime.Program.Functions[(int)i.Constant];
         var callArgs = (i.Args ?? []).Select(a => registers[a.Index]).ToArray();
-        return Execute(runtime, runtime.Program.Functions[(int)i.Constant], callArgs, nextDepth);
+        if (runtime.ComptimeHost is null || !callee.IsComptime || callee.Name.StartsWith('$'))
+            return Execute(runtime, callee, callArgs, nextDepth);
+
+        var decodedArgs = new ComptimeValue[callArgs.Length];
+        for (var idx = 0; idx < callArgs.Length; idx++)
+            decodedArgs[idx] = Decode(runtime, callArgs[idx], callee.RegisterTypes[idx]);
+
+        runtime.ComptimeHost.EnterCall(callee.Name, decodedArgs, out var cached);
+        if (cached is not null)
+            return Encode(runtime, cached);
+        try
+        {
+            var rawResult = Execute(runtime, callee, callArgs, nextDepth);
+            var returnType = caller.RegisterTypes[i.Dst.Index];
+            if (returnType.Kind != TypeKind.Void)
+                runtime.ComptimeHost.CacheResult(callee.Name, decodedArgs, Decode(runtime, rawResult, returnType));
+            return rawResult;
+        }
+        finally
+        {
+            runtime.ComptimeHost.ExitCall();
+        }
     }
 
     private static long ExecuteInterfaceCall(Runtime runtime, Instruction i, long[] registers, int nextDepth)
@@ -311,6 +333,14 @@ public static class IrInterpreter
                 registers[i.Dst.Index] = runtime.Types.Count - 1;
                 break;
             }
+            case Opcode.TypeQuery:
+            {
+                if (runtime.ComptimeHost is null)
+                    throw Fail(SemanticAnalyzer.ComptimeError, "Type metadata can only be accessed during comptime evaluation.", i.Span);
+                var queried = runtime.Types[(int)registers[i.A.Index]];
+                registers[i.Dst.Index] = ExecuteTypeQuery(runtime, queried, i, registers);
+                break;
+            }
             default:
                 throw new InvalidOperationException($"Unknown opcode {i.Opcode}.");
         }
@@ -353,6 +383,81 @@ public static class IrInterpreter
             throw new OverflowException();
         return Values.FromInteger(result, type);
     }
+
+    private static long ExecuteTypeQuery(Runtime runtime, LumenType type, Instruction i, long[] registers)
+    {
+        static long Bool(bool value) => value ? 1L : 0L;
+        static long Usize(int value) => Values.FromInteger(value, LumenType.Usize);
+
+        switch (i.Method)
+        {
+            case "name": return InternString(runtime, type.Name);
+            case "isStruct": return Bool(type.IsStruct);
+            case "isInterface": return Bool(type.IsInterface);
+            case "isArray": return Bool(type.IsArray);
+            case "isInteger": return Bool(type.IsInteger);
+            case "isFloat": return Bool(type.IsFloat);
+            case "isBool": return Bool(type.IsBool);
+            case "isString": return Bool(type.IsString);
+            case "isErrorUnion": return Bool(type.IsErrorUnion);
+            case "fieldCount": return Usize(type.Struct?.Fields.Count ?? 0);
+            case "methodCount":
+                return Usize(type.Struct?.Methods.Count ?? type.Interface?.Methods.Count ?? 0);
+            case "arrayLength": return Usize(type.IsArray ? type.ArrayLength : 0);
+            case "fieldName":
+            {
+                var fields = type.Struct?.Fields ?? [];
+                var index = CheckBounds(fields.Count, registers[i.Args![0].Index], i.Span);
+                return InternString(runtime, fields[index].Name);
+            }
+            case "fieldType":
+            {
+                var fields = type.Struct?.Fields ?? [];
+                var index = CheckBounds(fields.Count, registers[i.Args![0].Index], i.Span);
+                return InternType(runtime, fields[index].Type);
+            }
+            case "methodName":
+            {
+                var names = MethodNames(type);
+                var index = CheckBounds(names.Count, registers[i.Args![0].Index], i.Span);
+                return InternString(runtime, names[index]);
+            }
+            case "methodIsConst":
+            {
+                var index = CheckBounds(MethodCount(type), registers[i.Args![0].Index], i.Span);
+                var isConst = type.Struct is { } s
+                    ? s.Methods.Values.ElementAt(index).IsConst
+                    : type.Interface!.Methods.Values.ElementAt(index).IsConst;
+                return Bool(isConst);
+            }
+            case "methodIsStatic":
+            {
+                var index = CheckBounds(MethodCount(type), registers[i.Args![0].Index], i.Span);
+                var isStatic = type.Struct is { } s && s.Methods.Values.ElementAt(index).IsStatic;
+                return Bool(isStatic);
+            }
+            case "elementType":
+                if (!type.IsArray || type.ElementType is null)
+                    throw Fail(SemanticAnalyzer.ComptimeError, $"Type '{type}' is not an array.", i.Span);
+                return InternType(runtime, type.ElementType);
+            case "payloadType":
+                if (!type.IsErrorUnion || type.PayloadType is null)
+                    throw Fail(SemanticAnalyzer.ComptimeError, $"Type '{type}' is not an error union.", i.Span);
+                return InternType(runtime, type.PayloadType);
+            default:
+                throw new InvalidOperationException($"Unknown type metadata query '{i.Method}'.");
+        }
+    }
+
+    private static int MethodCount(LumenType type) =>
+        type.Struct?.Methods.Count ?? type.Interface?.Methods.Count ?? 0;
+
+    private static IReadOnlyList<string> MethodNames(LumenType type) =>
+        type.Struct is { } s
+            ? s.Methods.Keys.ToArray()
+            : type.Interface is { } iface
+                ? iface.Methods.Keys.ToArray()
+                : [];
 
     private static long Encode(Runtime runtime, ComptimeValue value) => value switch
     {
