@@ -53,6 +53,9 @@ public enum Opcode
     /// <summary>Writes A and a newline to the output (built-in <c>print</c>).</summary>
     Print,
 
+    /// <summary>Traps with LUM2007 if bool register A is false; B holds optional message string when Constant == 1.</summary>
+    Assert,
+
     /// <summary>Dst = Functions[Constant](Args...)</summary>
     Call,
 

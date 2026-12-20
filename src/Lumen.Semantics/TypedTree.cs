@@ -8,7 +8,10 @@ public sealed record TypedProgram(
     IReadOnlyList<TypedFunction> Functions,
     IReadOnlyList<TypedStatement> TopLevel,
     int EntryFunctionIndex = -1,
-    IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null);
+    IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null,
+    IReadOnlyList<TypedTest>? Tests = null);
+
+public sealed record TypedTest(string Name, int FunctionIndex, TextSpan Span);
 
 public sealed record TypedParameter(string Name, LumenType Type);
 
@@ -114,6 +117,8 @@ public sealed record TypedIndex(TypedExpression Target, TypedExpression Index, L
 public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);
+
+public sealed record TypedAssert(TypedExpression Condition, TypedExpression? Message, TextSpan Span) : TypedExpression(LumenType.Void, Span);
 
 public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 

@@ -36,6 +36,18 @@ public static class ModuleLoader
         public bool Linked { get; set; }
     }
 
+    public static bool IsTestFile(string path) =>
+        path.EndsWith(".test.lumen", StringComparison.Ordinal);
+
+    public static string TestFilePathFor(string sourcePath)
+    {
+        if (IsTestFile(sourcePath))
+            return sourcePath;
+        if (sourcePath.EndsWith(".lumen", StringComparison.Ordinal))
+            return sourcePath[..^".lumen".Length] + ".test.lumen";
+        return sourcePath + ".test.lumen";
+    }
+
     public static ModuleLoadResult Load(SourceText entry, Func<string, string?>? readFile = null)
     {
         readFile ??= path => File.Exists(path) ? File.ReadAllText(path) : null;
@@ -97,12 +109,35 @@ public static class ModuleLoader
                 var module = new LoadedModule(nextId++, path, source, syntax);
                 modules[path] = module;
 
+                var isTestFile = IsTestFile(path);
+
                 // Collect own top-level declarations (and exports marked with 'pub').
                 foreach (var stmt in syntax.Statements)
                 {
                     switch (stmt)
                     {
+                        case TestDeclaration test when !isTestFile:
+                            var suggested = Path.GetFileName(TestFilePathFor(path));
+                            diagnostics.Add(new Diagnostic(
+                                SemanticAnalyzer.TestError,
+                                "'test' blocks are only allowed in '*.test.lumen' files.",
+                                DiagnosticSeverity.Error,
+                                test.Span,
+                                Hint: $"move this test to '{suggested}'",
+                                FilePath: path));
+                            break;
                         case FunctionDeclaration fn:
+                            if (isTestFile && fn.Name == "main")
+                            {
+                                diagnostics.Add(new Diagnostic(
+                                    SemanticAnalyzer.TestError,
+                                    "'fn main()' is not allowed in '*.test.lumen' files.",
+                                    DiagnosticSeverity.Error,
+                                    fn.Span,
+                                    Hint: "replace 'main' with 'test \"name\" { ... }'",
+                                    FilePath: path));
+                                break;
+                            }
                             var mangledFn = module.Prefix + fn.Name;
                             module.OwnSymbols.TryAdd(fn.Name, mangledFn);
                             if (fn.IsPublic)
@@ -124,6 +159,16 @@ public static class ModuleLoader
                 foreach (var imp in syntax.Statements.OfType<ModuleImportDeclaration>())
                 {
                     var resolvedPath = ResolveImportPath(path, imp.Path);
+                    if (IsTestFile(resolvedPath))
+                    {
+                        diagnostics.Add(new Diagnostic(
+                            SemanticAnalyzer.InvalidImport,
+                            $"Test files ('*.test.lumen') cannot be imported: '{imp.Path}'.",
+                            DiagnosticSeverity.Error,
+                            imp.Span,
+                            FilePath: path));
+                        continue;
+                    }
                     var target = LoadModule(resolvedPath, imp.Span, path);
                     if (target is null)
                         continue;
@@ -432,6 +477,8 @@ public static class ModuleLoader
                     catchLocals.Add(errName);
                 return cs with { Target = target, Body = RewriteBlock(cs.Body, module, catchLocals) };
             }
+            case TestDeclaration test:
+                return test with { Body = RewriteBlock(test.Body, module, new HashSet<string>(locals, StringComparer.Ordinal)) };
             case ExpressionStatement es:
                 return es with { Expression = RewriteExpr(es.Expression, module, locals) };
             default:
@@ -627,6 +674,9 @@ public static class ModuleLoader
             case CatchStatement cs:
                 CollectExprRefs(cs.Target, visit);
                 foreach (var s in cs.Body) CollectMangledRefs(s, visit);
+                break;
+            case TestDeclaration test:
+                foreach (var s in test.Body) CollectMangledRefs(s, visit);
                 break;
             case ExpressionStatement es:
                 CollectExprRefs(es.Expression, visit);

@@ -39,16 +39,20 @@ public sealed record IrFunction(
     public int RegisterCount => RegisterNames.Count;
 }
 
+public sealed record IrTest(string Name, int FunctionIndex, TextSpan Span);
+
 /// <summary>All functions of a program; index 0 is the implicit <c>main</c> holding the top-level statements.</summary>
 public sealed record IrProgram(
     IReadOnlyList<IrFunction> Functions,
     IReadOnlyList<string>? StringConstants = null,
     IReadOnlyList<LumenType>? TypeConstants = null,
     IReadOnlyDictionary<LumenType, int>? Destructors = null,
-    bool EntryReturnsErrorUnion = false)
+    bool EntryReturnsErrorUnion = false,
+    IReadOnlyList<IrTest>? Tests = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IReadOnlyList<LumenType> Types => TypeConstants ?? [];
+    public IReadOnlyList<IrTest> TestEntries => Tests ?? [];
     public IrFunction Main => Functions[0];
     public IReadOnlyList<Instruction> Instructions => Main.Instructions;
     public IReadOnlyList<string?> RegisterNames => Main.RegisterNames;

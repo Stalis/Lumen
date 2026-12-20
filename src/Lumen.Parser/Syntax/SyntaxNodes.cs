@@ -116,6 +116,12 @@ public sealed record FunctionDeclaration(
     bool IsComptime = false,
     bool IsPublic = false) : Statement(Span);
 
+/// <summary>Top-level unit test block: 'test "name" { ... }'. Allowed only in '*.test.lumen' files.</summary>
+public sealed record TestDeclaration(
+    string Name,
+    IReadOnlyList<Statement> Body,
+    TextSpan Span) : Statement(Span);
+
 public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record ReturnStatement(Expression? Value, TextSpan Span) : Statement(Span);

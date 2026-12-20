@@ -52,8 +52,10 @@ public static class SemanticAnalyzer
     public const string CannotMove = "LUM1062";
     public const string BorrowError = "LUM1063";
     public const string BorrowViolation = "LUM1064";
+    public const string TestError = "LUM1070";
 
     private const string PrintName = "print";
+    private const string AssertName = "assert";
     private const string ErrorName = "error";
 
     /// <summary>ParameterTypes excludes the receiver; SelfType is set for instance methods.</summary>
@@ -119,7 +121,7 @@ public static class SemanticAnalyzer
         // Collect comptime functions before resolving fields and signatures so type positions can call them.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => f.IsComptime))
         {
-            if (declaration.Name == PrintName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
+            if (declaration.Name == PrintName || declaration.Name == AssertName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -537,7 +539,7 @@ public static class SemanticAnalyzer
         // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
         {
-            if (declaration.Name == PrintName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
+            if (declaration.Name == PrintName || declaration.Name == AssertName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -557,6 +559,32 @@ public static class SemanticAnalyzer
                 : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
 
             AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
+        }
+
+        // Collect top-level unit tests ('test "name" { ... }') as implicit '() -> !void' functions.
+        var tests = new List<(string Name, int SigIndex, TextSpan Span)>();
+        var testNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var test in program.Statements.OfType<TestDeclaration>())
+        {
+            if (!testNames.Add(test.Name))
+            {
+                Report(diagnostics, TestError, $"Duplicate test name '{test.Name}'.", test.Span);
+                continue;
+            }
+            var testFnName = $"$test_{tests.Count}";
+            var synthetic = new FunctionDeclaration(
+                testFnName,
+                [],
+                new ErrorUnionTypeSyntax(new NamedTypeSyntax("void", test.Span), test.Span),
+                test.Body,
+                test.Span);
+            var sigIdx = AddSignature(new Signature(
+                ordered.Count,
+                testFnName,
+                synthetic,
+                [],
+                LumenType.ErrorUnion(LumenType.Void)));
+            tests.Add((test.Name, sigIdx, test.Span));
         }
 
         // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
@@ -608,7 +636,7 @@ public static class SemanticAnalyzer
 
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
         var topLevelStatements = program.Statements
-            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration))
+            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration))
             .ToList();
         var topLevel = main.AnalyzeStatements(topLevelStatements);
 
@@ -647,18 +675,30 @@ public static class SemanticAnalyzer
         var entryFunctionIndex = -1;
         if (signatures.TryGetValue("main", out var mainSig))
         {
-            if (mainSig.ParameterTypes.Count != 0)
-                Report(diagnostics, TypeMismatch, "'main' must not take any parameters.", mainSig.Declaration.Span);
-            var validMainReturn = mainSig.ReturnType.Kind == TypeKind.Void
-                || (mainSig.ReturnType.IsErrorUnion && mainSig.ReturnType.PayloadType!.Kind == TypeKind.Void);
-            if (!validMainReturn)
-                Report(diagnostics, TypeMismatch, "'main' must return 'void' or '!void'.", mainSig.Declaration.Span);
-            entryFunctionIndex = mainSig.Index;
+            if (tests.Count > 0)
+            {
+                Report(diagnostics, TestError, "'fn main()' is not allowed in '*.test.lumen' files.", mainSig.Declaration.Span,
+                    hint: "replace 'main' with 'test \"name\" { ... }'");
+            }
+            else
+            {
+                if (mainSig.ParameterTypes.Count != 0)
+                    Report(diagnostics, TypeMismatch, "'main' must not take any parameters.", mainSig.Declaration.Span);
+                var validMainReturn = mainSig.ReturnType.Kind == TypeKind.Void
+                    || (mainSig.ReturnType.IsErrorUnion && mainSig.ReturnType.PayloadType!.Kind == TypeKind.Void);
+                if (!validMainReturn)
+                    Report(diagnostics, TypeMismatch, "'main' must return 'void' or '!void'.", mainSig.Declaration.Span);
+                entryFunctionIndex = mainSig.Index;
+            }
         }
+
+        var typedTests = tests.Count == 0
+            ? null
+            : tests.Select(t => new TypedTest(t.Name, t.SigIndex, t.Span)).ToArray();
 
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)
-            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, ownershipDecisions), []);
+            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, ownershipDecisions, typedTests), []);
     }
 
     // Declares top-level const struct, interface, and error set names before resolving fields, methods, or comptime calls.
@@ -682,7 +722,7 @@ public static class SemanticAnalyzer
         foreach (var declaration in program.Statements.OfType<ConstStatement>())
         {
             var name = declaration.Name;
-            if (name is PrintName or ErrorName)
+            if (name is PrintName or AssertName or ErrorName)
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -1166,7 +1206,7 @@ public static class SemanticAnalyzer
             else
                 init = Finalize(Infer(let.Initializer, allowVoid: false));
 
-            if (let.Name == PrintName || let.Name == ErrorName || hasMath && let.Name == "sqrt")
+            if (let.Name == PrintName || let.Name == AssertName || let.Name == ErrorName || hasMath && let.Name == "sqrt")
                 Error(BuiltinNameReserved, $"'{let.Name}' is a built-in and cannot be declared.", let.Span);
             else if (_scope.ContainsKey(let.Name))
                 Error(DuplicateName, $"'{let.Name}' is already declared.", let.Span);
@@ -1473,7 +1513,7 @@ public static class SemanticAnalyzer
                 if (catchStatement.ErrorName is { } errorName)
                 {
                     var errType = target.Type.ErrorSet?.Type ?? LumenType.ErrorValue;
-                    if (errorName == PrintName || errorName == ErrorName || hasMath && errorName == "sqrt")
+                    if (errorName == PrintName || errorName == AssertName || errorName == ErrorName || hasMath && errorName == "sqrt")
                         Error(BuiltinNameReserved, $"'{errorName}' is a built-in and cannot be declared.", catchStatement.Span);
                     else if (!_scope.TryAdd(errorName, errType))
                         Error(DuplicateName, $"'{errorName}' is already declared.", catchStatement.Span);
@@ -1999,6 +2039,42 @@ public static class SemanticAnalyzer
                 }
 
                 return argument is TypedError ? argument : new TypedPrint(argument, call.Span);
+            }
+
+            if (call.Callee == AssertName)
+            {
+                if (isComptime)
+                {
+                    Error(ComptimeError, "'assert' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count is < 1 or > 2)
+                {
+                    Error(WrongArgumentCount, $"'{AssertName}' takes 1 or 2 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                var condition = Finalize(Infer(call.Arguments[0], allowVoid: false));
+                if (condition is not TypedError && !condition.Type.IsBool)
+                    Error(TypeMismatch, $"'{AssertName}' condition must be 'bool', got '{condition.Type}'.", call.Arguments[0].Span);
+
+                TypedExpression? message = null;
+                if (call.Arguments.Count == 2)
+                {
+                    message = Finalize(Infer(call.Arguments[1], allowVoid: false));
+                    if (message is not TypedError && !message.Type.IsString)
+                        Error(TypeMismatch, $"'{AssertName}' message must be 'string', got '{message.Type}'.", call.Arguments[1].Span);
+                }
+
+                if (!allowVoid)
+                {
+                    Error(NoValue, $"'{AssertName}' does not produce a value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                return condition is TypedError || message is TypedError
+                    ? new TypedError(call.Span)
+                    : new TypedAssert(condition, message, call.Span);
             }
 
             if (comptime.IsComptimeFunction(call.Callee))

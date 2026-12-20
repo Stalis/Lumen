@@ -725,8 +725,16 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightBrace)
         select (Statement)new CatchStatement(target, errorName, body, Cover(target.Span, SpanOf(close)));
 
+    private static readonly TokenListParser<TokenKind, Statement> TestParser =
+        from kw in Token.EqualToValue(TokenKind.Identifier, "test")
+        from name in Token.EqualTo(TokenKind.StringLiteral)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from body in Parse.Ref(() => BlockBody!)
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new TestDeclaration(UnquoteSimple(name.ToStringValue()), body, Cover(SpanOf(kw), SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
+        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -782,7 +790,10 @@ public static class LumenParser
         var invalid = FindInvalidDeclaration(statements, true);
         if (invalid is not null)
             return new ParseResult(null, [new Diagnostic(
-                SyntaxErrorCode, "Imports must be top-level and initializer lists require a construct method.",
+                SyntaxErrorCode,
+                invalid is TestDeclaration
+                    ? "'test' declarations must be top-level."
+                    : "Imports must be top-level and initializer lists require a construct method.",
                 DiagnosticSeverity.Error, invalid.Span)]);
 
         var span = statements.Length == 0
@@ -799,6 +810,13 @@ public static class LumenParser
         {
             if (statement is ImportDeclaration or ModuleImportDeclaration && !topLevel)
                 return statement;
+            if (statement is TestDeclaration test)
+            {
+                if (!topLevel)
+                    return statement;
+                var nested = FindInvalidDeclaration(test.Body, false);
+                if (nested is not null) return nested;
+            }
             if (statement is IfStatement ifStatement)
             {
                 var nested = FindInvalidDeclaration(ifStatement.ThenBody, false)

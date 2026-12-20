@@ -54,6 +54,7 @@ public static class IrPrinter
             Opcode.Jump => $"jmp {i.Constant}",
             Opcode.JumpIfFalse => $"jmpf r{i.A.Index}, {i.Constant}",
             Opcode.Print => $"print r{i.A.Index}",
+            Opcode.Assert => i.Constant == 1 ? $"assert r{i.A.Index}, r{i.B.Index}" : $"assert r{i.A.Index}",
             Opcode.Call =>
                 $"{dst} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
             Opcode.Ret => $"ret r{i.A.Index}",

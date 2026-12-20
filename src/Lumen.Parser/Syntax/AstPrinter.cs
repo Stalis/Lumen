@@ -33,6 +33,8 @@ public static class AstPrinter
             $"({(s.IsPublic ? "pub " : "")}{(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{(p.IsMove ? "move " : "")}{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
+        TestDeclaration s =>
+            $"(test \"{s.Name}\"{string.Concat(s.Body.Select(b => " " + Print(b)))})",
         InterfaceMethodSignature m =>
             $"({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}fn {m.Name} ({string.Join(" ", m.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(m.ReturnType is null ? "void" : FormatType(m.ReturnType))})",
         AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",

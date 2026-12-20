@@ -10,6 +10,8 @@ public sealed record InterpretResult(IReadOnlyList<Diagnostic> Diagnostics, stri
     public bool Succeeded => Diagnostics.Count == 0 && UnhandledError is null;
 }
 
+public sealed record TestRunResult(string Name, TextSpan Span, InterpretResult Result, string Output);
+
 /// <summary>Reference interpreter for the linear IR. Integers trap on overflow at their type width (provisional).</summary>
 public static class IrInterpreter
 {
@@ -19,6 +21,7 @@ public static class IrInterpreter
     public const string IndexOutOfBounds = "LUM2004";
     public const string MemoryError = "LUM2005";
     public const string MemoryLeak = "LUM2006";
+    public const string AssertionFailed = "LUM2007";
 
     private const int MaxCallDepth = 1000;
     private const int MaxComptimeSteps = 1_000_000;
@@ -106,6 +109,42 @@ public static class IrInterpreter
         {
             return new InterpretResult([failure.Diagnostic]);
         }
+    }
+
+    /// <summary>Executes every <c>test "..."</c> block in an isolated runtime with leak detection.</summary>
+    public static IReadOnlyList<TestRunResult> RunTests(IrProgram program)
+    {
+        var results = new List<TestRunResult>(program.TestEntries.Count);
+        foreach (var test in program.TestEntries)
+        {
+            using var output = new StringWriter();
+            var runtime = new Runtime(program, output);
+            InterpretResult result;
+            try
+            {
+                var entryResult = Execute(runtime, program.Functions[test.FunctionIndex], [], 0);
+                string? unhandledError = null;
+                var eu = runtime.ErrorUnions[(int)entryResult];
+                if (eu.IsError)
+                    unhandledError = runtime.Strings[(int)eu.Value];
+                eu.Alive = false;
+
+                var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+                result = leaked > 0
+                    ? new InterpretResult([new Diagnostic(
+                        MemoryLeak,
+                        $"Resource leak detected: {leaked} owning value(s) were not dropped.",
+                        DiagnosticSeverity.Error,
+                        test.Span)], unhandledError)
+                    : new InterpretResult([], unhandledError);
+            }
+            catch (RuntimeFailure failure)
+            {
+                result = new InterpretResult([failure.Diagnostic]);
+            }
+            results.Add(new TestRunResult(test.Name, test.Span, result, output.ToString()));
+        }
+        return results;
     }
 
     internal static ComptimeExecutionResult ExecuteComptime(
@@ -281,6 +320,17 @@ public static class IrInterpreter
                     text = Values.Format(registers[i.A.Index], valueType, runtime.Strings);
                 runtime.Output.Write(text);
                 runtime.Output.Write('\n');
+                break;
+            }
+            case Opcode.Assert:
+            {
+                if (registers[i.A.Index] == 0)
+                {
+                    var message = i.Constant == 1
+                        ? $"Assertion failed: {runtime.Strings[(int)registers[i.B.Index]]}"
+                        : "Assertion failed.";
+                    throw Fail(AssertionFailed, message, i.Span);
+                }
                 break;
             }
             case Opcode.NewStruct:

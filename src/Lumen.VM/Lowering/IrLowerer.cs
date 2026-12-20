@@ -75,7 +75,10 @@ public static class IrLowerer
         }
 
         var destructors = CollectDestructors(program, indexMap);
-        return new IrProgram(functions, strings, types, destructors, entryReturnsErrorUnion);
+        var tests = program.Tests is { Count: > 0 } typedTests
+            ? typedTests.Select(t => new IrTest(t.Name, indexMap[t.FunctionIndex], t.Span)).ToArray()
+            : null;
+        return new IrProgram(functions, strings, types, destructors, entryReturnsErrorUnion, tests);
     }
 
     private static Dictionary<LumenType, int> CollectDestructors(TypedProgram program, int[] indexMap)
@@ -125,6 +128,7 @@ public static class IrLowerer
                 case TypedIndex ix: VisitExpression(ix.Target); VisitExpression(ix.Index); break;
                 case TypedSqrt s: VisitExpression(s.Argument); break;
                 case TypedPrint p: VisitExpression(p.Argument); break;
+                case TypedAssert a: VisitExpression(a.Condition); VisitExpression(a.Message); break;
                 case TypedErrorValue ev: VisitExpression(ev.Message); break;
                 case TypedWrapOk wo: VisitExpression(wo.Value); break;
                 case TypedTry t: VisitExpression(t.Operand); break;
@@ -211,6 +215,7 @@ public static class IrLowerer
                 case TypedIndex ix: VisitExpr(ix.Target); VisitExpr(ix.Index); break;
                 case TypedSqrt s: VisitExpr(s.Argument); break;
                 case TypedPrint p: VisitExpr(p.Argument); break;
+                case TypedAssert a: VisitExpr(a.Condition); VisitExpr(a.Message); break;
                 case TypedErrorValue ev: VisitExpr(ev.Message); break;
                 case TypedWrapOk wo: VisitExpr(wo.Value); break;
                 case TypedTry t: VisitExpr(t.Operand); break;
@@ -885,6 +890,15 @@ public static class IrLowerer
                 case TypedPrint print:
                     Emit(Opcode.Print, default, Expression(print.Argument)!.Value, default, 0, print.Span);
                     return null;
+
+                case TypedAssert assert:
+                {
+                    var cond = Expression(assert.Condition)!.Value;
+                    var hasMsg = assert.Message is not null;
+                    var msg = hasMsg ? Expression(assert.Message!)!.Value : default;
+                    Emit(Opcode.Assert, default, cond, msg, hasMsg ? 1 : 0, assert.Span);
+                    return null;
+                }
 
                 case TypedCall call:
                     var argNotes = new List<string>();
