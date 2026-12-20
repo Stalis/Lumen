@@ -218,15 +218,16 @@ public class TestCommand : Command<TestSettings>
 
             foreach (var r in results)
             {
+                var label = r.IsWhitebox ? $"[magenta][[whitebox]][/] {Markup.Escape(r.Name)}" : Markup.Escape(r.Name);
                 if (r.Result.Succeeded)
                 {
                     passed++;
-                    AnsiConsole.MarkupLine($"  [green]PASS[/]  {Markup.Escape(r.Name)}");
+                    AnsiConsole.MarkupLine($"  [green]PASS[/]  {label}");
                 }
                 else
                 {
                     failed++;
-                    AnsiConsole.MarkupLine($"  [red]FAIL[/]  {Markup.Escape(r.Name)}");
+                    AnsiConsole.MarkupLine($"  [red]FAIL[/]  {label}");
                     if (r.Result.UnhandledError is { } err)
                         AnsiConsole.MarkupLine($"        [red]unhandled error:[/] {Markup.Escape(err)}");
                     if (r.Result.Diagnostics.Count > 0)

@@ -10,7 +10,7 @@ public sealed record InterpretResult(IReadOnlyList<Diagnostic> Diagnostics, stri
     public bool Succeeded => Diagnostics.Count == 0 && UnhandledError is null;
 }
 
-public sealed record TestRunResult(string Name, TextSpan Span, InterpretResult Result, string Output);
+public sealed record TestRunResult(string Name, TextSpan Span, InterpretResult Result, string Output, bool IsWhitebox = false);
 
 /// <summary>Reference interpreter for the linear IR. Integers trap on overflow at their type width (provisional).</summary>
 public static class IrInterpreter
@@ -142,7 +142,7 @@ public static class IrInterpreter
             {
                 result = new InterpretResult([failure.Diagnostic]);
             }
-            results.Add(new TestRunResult(test.Name, test.Span, result, output.ToString()));
+            results.Add(new TestRunResult(test.Name, test.Span, result, output.ToString(), test.IsWhitebox));
         }
         return results;
     }

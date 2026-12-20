@@ -76,7 +76,7 @@ public static class IrLowerer
 
         var destructors = CollectDestructors(program, indexMap);
         var tests = program.Tests is { Count: > 0 } typedTests
-            ? typedTests.Select(t => new IrTest(t.Name, indexMap[t.FunctionIndex], t.Span)).ToArray()
+            ? typedTests.Select(t => new IrTest(t.Name, indexMap[t.FunctionIndex], t.Span, t.IsWhitebox)).ToArray()
             : null;
         return new IrProgram(functions, strings, types, destructors, entryReturnsErrorUnion, tests);
     }

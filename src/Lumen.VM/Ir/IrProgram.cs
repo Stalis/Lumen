@@ -39,7 +39,7 @@ public sealed record IrFunction(
     public int RegisterCount => RegisterNames.Count;
 }
 
-public sealed record IrTest(string Name, int FunctionIndex, TextSpan Span);
+public sealed record IrTest(string Name, int FunctionIndex, TextSpan Span, bool IsWhitebox = false);
 
 /// <summary>All functions of a program; index 0 is the implicit <c>main</c> holding the top-level statements.</summary>
 public sealed record IrProgram(

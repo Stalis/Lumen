@@ -34,6 +34,8 @@ public static class ModuleLoader
         public Dictionary<string, LoadedModule> ImportedNamespaces { get; } = new(StringComparer.Ordinal);
         public bool HasStdMath { get; set; }
         public bool Linked { get; set; }
+        public LoadedModule? Companion { get; set; }
+        public LoadedModule? WhiteboxCompanion { get; set; }
     }
 
     public static bool IsTestFile(string path) =>
@@ -47,6 +49,11 @@ public static class ModuleLoader
             return sourcePath[..^".lumen".Length] + ".test.lumen";
         return sourcePath + ".test.lumen";
     }
+
+    public static string CompanionPathFor(string testPath) =>
+        IsTestFile(testPath)
+            ? testPath[..^".test.lumen".Length] + ".lumen"
+            : testPath;
 
     public static ModuleLoadResult Load(SourceText entry, Func<string, string?>? readFile = null)
     {
@@ -124,6 +131,16 @@ public static class ModuleLoader
                                 DiagnosticSeverity.Error,
                                 test.Span,
                                 Hint: $"move this test to '{suggested}'",
+                                FilePath: path));
+                            break;
+                        case WhiteboxBlockDeclaration wb when !isTestFile:
+                            var wbSuggested = Path.GetFileName(TestFilePathFor(path));
+                            diagnostics.Add(new Diagnostic(
+                                SemanticAnalyzer.TestError,
+                                "'whitebox' blocks are only allowed in '*.test.lumen' files.",
+                                DiagnosticSeverity.Error,
+                                wb.Span,
+                                Hint: $"move this whitebox block to '{wbSuggested}'",
                                 FilePath: path));
                             break;
                         case FunctionDeclaration fn:
@@ -229,6 +246,26 @@ public static class ModuleLoader
                                     FilePath: path));
                             }
                         }
+                    }
+                }
+
+                // Load companion module when a test file contains 'whitebox { ... }'.
+                var whiteboxes = syntax.Statements.OfType<WhiteboxBlockDeclaration>().ToList();
+                if (isTestFile && whiteboxes.Count > 0)
+                {
+                    var companionPath = CompanionPathFor(path);
+                    if (!modules.ContainsKey(companionPath) && !sources.ContainsKey(companionPath) && readFile(companionPath) is null)
+                    {
+                        diagnostics.Add(new Diagnostic(
+                            SemanticAnalyzer.TestError,
+                            $"Companion module '{Path.GetFileName(companionPath)}' not found for 'whitebox' block.",
+                            DiagnosticSeverity.Error,
+                            whiteboxes[0].Span,
+                            FilePath: path));
+                    }
+                    else
+                    {
+                        module.Companion = LoadModule(companionPath, whiteboxes[0].Span, path);
                     }
                 }
 
@@ -354,6 +391,15 @@ public static class ModuleLoader
         return string.Join('/', stack);
     }
 
+    private static bool TryLookupMember(LoadedModule target, string member, LoadedModule? whiteboxCompanion, out string mangled)
+    {
+        if (target.Exports.TryGetValue(member, out mangled!))
+            return true;
+        if (ReferenceEquals(target, whiteboxCompanion) && target.OwnSymbols.TryGetValue(member, out mangled!))
+            return true;
+        return false;
+    }
+
     private static string ResolveSymbol(string name, LoadedModule module, HashSet<string> locals)
     {
         if (locals.Contains(name))
@@ -362,6 +408,8 @@ public static class ModuleLoader
             return own;
         if (module.ImportedSymbols.TryGetValue(name, out var imported))
             return imported;
+        if (module.WhiteboxCompanion is { } companion && companion.OwnSymbols.TryGetValue(name, out var priv))
+            return priv;
         return name;
     }
 
@@ -374,7 +422,7 @@ public static class ModuleLoader
             var member = name[(dot + 1)..];
             if (!locals.Contains(ns)
                 && module.ImportedNamespaces.TryGetValue(ns, out var target)
-                && target.Exports.TryGetValue(member, out var exported))
+                && TryLookupMember(target, member, module.WhiteboxCompanion, out var exported))
                 return exported;
             return name;
         }
@@ -479,6 +527,22 @@ public static class ModuleLoader
             }
             case TestDeclaration test:
                 return test with { Body = RewriteBlock(test.Body, module, new HashSet<string>(locals, StringComparer.Ordinal)) };
+            case WhiteboxBlockDeclaration wb:
+            {
+                var prev = module.WhiteboxCompanion;
+                module.WhiteboxCompanion = module.Companion;
+                try
+                {
+                    return wb with
+                    {
+                        Tests = wb.Tests.Select(t => (TestDeclaration)RewriteStatement(t, module, new HashSet<string>(locals, StringComparer.Ordinal))).ToArray(),
+                    };
+                }
+                finally
+                {
+                    module.WhiteboxCompanion = prev;
+                }
+            }
             case ExpressionStatement es:
                 return es with { Expression = RewriteExpr(es.Expression, module, locals) };
             default:
@@ -502,14 +566,14 @@ public static class ModuleLoader
                 if (m.Target is NameExpression nsName
                     && !locals.Contains(nsName.Name)
                     && module.ImportedNamespaces.TryGetValue(nsName.Name, out var targetMod)
-                    && targetMod.Exports.TryGetValue(m.Member, out var exportedMember))
+                    && TryLookupMember(targetMod, m.Member, module.WhiteboxCompanion, out var exportedMember))
                     return new NameExpression(exportedMember, m.Span);
                 return m with { Target = RewriteExpr(m.Target, module, locals) };
             case MethodCallExpression mc:
                 if (mc.Target is NameExpression nsCall
                     && !locals.Contains(nsCall.Name)
                     && module.ImportedNamespaces.TryGetValue(nsCall.Name, out var callMod)
-                    && callMod.Exports.TryGetValue(mc.Method, out var exportedFn))
+                    && TryLookupMember(callMod, mc.Method, module.WhiteboxCompanion, out var exportedFn))
                     return new CallExpression(exportedFn, mc.Arguments.Select(a => RewriteExpr(a, module, locals)).ToArray(), mc.Span);
                 return mc with
                 {
@@ -677,6 +741,10 @@ public static class ModuleLoader
                 break;
             case TestDeclaration test:
                 foreach (var s in test.Body) CollectMangledRefs(s, visit);
+                break;
+            case WhiteboxBlockDeclaration wb:
+                foreach (var wbTest in wb.Tests)
+                    CollectMangledRefs(wbTest, visit);
                 break;
             case ExpressionStatement es:
                 CollectExprRefs(es.Expression, visit);

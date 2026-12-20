@@ -122,6 +122,11 @@ public sealed record TestDeclaration(
     IReadOnlyList<Statement> Body,
     TextSpan Span) : Statement(Span);
 
+/// <summary>Top-level 'whitebox { test "..." { ... } }' block granting access to companion module private symbols.</summary>
+public sealed record WhiteboxBlockDeclaration(
+    IReadOnlyList<TestDeclaration> Tests,
+    TextSpan Span) : Statement(Span);
+
 public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record ReturnStatement(Expression? Value, TextSpan Span) : Statement(Span);

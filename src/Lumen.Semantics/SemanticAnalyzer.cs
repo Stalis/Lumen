@@ -561,15 +561,15 @@ public static class SemanticAnalyzer
             AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
         }
 
-        // Collect top-level unit tests ('test "name" { ... }') as implicit '() -> !void' functions.
-        var tests = new List<(string Name, int SigIndex, TextSpan Span)>();
+        // Collect top-level unit tests ('test "name" { ... }') and 'whitebox { ... }' tests as implicit '() -> !void' functions.
+        var tests = new List<(string Name, int SigIndex, TextSpan Span, bool IsWhitebox)>();
         var testNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var test in program.Statements.OfType<TestDeclaration>())
+        void RegisterTest(TestDeclaration test, bool isWhitebox)
         {
             if (!testNames.Add(test.Name))
             {
                 Report(diagnostics, TestError, $"Duplicate test name '{test.Name}'.", test.Span);
-                continue;
+                return;
             }
             var testFnName = $"$test_{tests.Count}";
             var synthetic = new FunctionDeclaration(
@@ -584,7 +584,16 @@ public static class SemanticAnalyzer
                 synthetic,
                 [],
                 LumenType.ErrorUnion(LumenType.Void)));
-            tests.Add((test.Name, sigIdx, test.Span));
+            tests.Add((test.Name, sigIdx, test.Span, isWhitebox));
+        }
+
+        foreach (var stmt in program.Statements)
+        {
+            if (stmt is TestDeclaration test)
+                RegisterTest(test, isWhitebox: false);
+            else if (stmt is WhiteboxBlockDeclaration wb)
+                foreach (var wbTest in wb.Tests)
+                    RegisterTest(wbTest, isWhitebox: true);
         }
 
         // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
@@ -636,7 +645,7 @@ public static class SemanticAnalyzer
 
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
         var topLevelStatements = program.Statements
-            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration))
+            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration or WhiteboxBlockDeclaration))
             .ToList();
         var topLevel = main.AnalyzeStatements(topLevelStatements);
 
@@ -694,7 +703,7 @@ public static class SemanticAnalyzer
 
         var typedTests = tests.Count == 0
             ? null
-            : tests.Select(t => new TypedTest(t.Name, t.SigIndex, t.Span)).ToArray();
+            : tests.Select(t => new TypedTest(t.Name, t.SigIndex, t.Span, t.IsWhitebox)).ToArray();
 
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)

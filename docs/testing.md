@@ -39,7 +39,33 @@ test "adds two vectors" {
 - Each test runs in its own isolated `Runtime` with automatic leak detection (`LUM2006`), so a failing assertion, unhandled `try` error, or leaked resource fails only that test and never stops the remaining suite.
 - Output written via `print(...)` inside a test is captured and shown only when the test fails.
 
-## 3. Running Tests
+## 3. Whitebox Tests
+
+Tests inside `*.test.lumen` only see `pub` exports by default. To explicitly test private symbols (helpers, internal structs, error sets) of the companion module, wrap those tests in a top-level `whitebox { ... }` block:
+
+```lumen
+import { Vector3 } from "./Vector3"
+
+test "public API" {
+    let a = Vector3{1, 2, 3}
+    assert(a.x == 1)
+}
+
+whitebox {
+    test "private clamp helper" {
+        assert(clamp(10, 0, 5) == 5)
+    }
+}
+```
+
+- `whitebox { ... }` is allowed **only** at top level in `*.test.lumen` files (`LUM1070` otherwise, `LUM0002` when nested) and may only contain `test` declarations.
+- It grants access **only** to private symbols of the companion module (`Vector3.test.lumen` → `Vector3.lumen`), never to other imported modules.
+- Outside `whitebox { ... }`, private symbols remain inaccessible.
+- If the companion module uses a namespace import (`import V from "./Vector3"`), both unqualified (`clamp(...)`) and qualified (`V.clamp(...)`) access work inside `whitebox`.
+- If the companion module does not exist, `ModuleLoader` reports `LUM1070`.
+- `whitebox` tests are labeled `[whitebox]` in `lumen test` output.
+
+## 4. Running Tests
 
 ```sh
 lumen test                    # recursively finds all *.test.lumen files

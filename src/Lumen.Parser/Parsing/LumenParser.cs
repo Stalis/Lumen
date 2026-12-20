@@ -733,8 +733,22 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightBrace)
         select (Statement)new TestDeclaration(UnquoteSimple(name.ToStringValue()), body, Cover(SpanOf(kw), SpanOf(close)));
 
+    private static readonly TokenListParser<TokenKind, Statement> WhiteboxParser =
+        from kw in Token.EqualToValue(TokenKind.Identifier, "whitebox")
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from tests in TestParser.Select(t => (TestDeclaration)t).Try().Then(first =>
+            Token.EqualTo(TokenKind.NewLine).AtLeastOnce()
+                 .IgnoreThen(TestParser.Select(t => (TestDeclaration)t).Try())
+                 .Many()
+                 .Select(rest => rest.Prepend(first).ToArray()))
+            .OptionalOrDefault(Array.Empty<TestDeclaration>())
+        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new WhiteboxBlockDeclaration(tests, Cover(SpanOf(kw), SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
+        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(WhiteboxParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -791,9 +805,12 @@ public static class LumenParser
         if (invalid is not null)
             return new ParseResult(null, [new Diagnostic(
                 SyntaxErrorCode,
-                invalid is TestDeclaration
-                    ? "'test' declarations must be top-level."
-                    : "Imports must be top-level and initializer lists require a construct method.",
+                invalid switch
+                {
+                    TestDeclaration => "'test' declarations must be top-level.",
+                    WhiteboxBlockDeclaration => "'whitebox' blocks must be top-level.",
+                    _ => "Imports must be top-level and initializer lists require a construct method.",
+                },
                 DiagnosticSeverity.Error, invalid.Span)]);
 
         var span = statements.Length == 0
@@ -816,6 +833,16 @@ public static class LumenParser
                     return statement;
                 var nested = FindInvalidDeclaration(test.Body, false);
                 if (nested is not null) return nested;
+            }
+            if (statement is WhiteboxBlockDeclaration whitebox)
+            {
+                if (!topLevel)
+                    return statement;
+                foreach (var wbTest in whitebox.Tests)
+                {
+                    var nested = FindInvalidDeclaration(wbTest.Body, false);
+                    if (nested is not null) return nested;
+                }
             }
             if (statement is IfStatement ifStatement)
             {

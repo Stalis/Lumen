@@ -279,4 +279,199 @@ public class TestFrameworkTests
                 """).Diagnostics,
             d => d.Code == SemanticAnalyzer.ComptimeError);
     }
+
+    [Fact]
+    public void WhiteboxBlockAccessesCompanionPrivatesBothQualifiedAndUnqualified()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["other.lumen"] = """
+                fn otherSecret(): i32 => 99
+                pub fn otherPub(): i32 => otherSecret()
+                """,
+            ["Vector3.lumen"] = """
+                fn doubleIt(x: i32): i32 => x * 2
+
+                fn clamp(x: i32, lo: i32, hi: i32): i32 {
+                    if (x < lo) {
+                        return lo
+                    }
+                    if (x > hi) {
+                        return hi
+                    }
+                    return x
+                }
+
+                const InternalBox = struct {
+                    value: i32
+
+                    fn doubled(): i32 {
+                        return doubleIt(self.value)
+                    }
+                }
+
+                pub const Vector3 = struct {
+                    x: i32
+                }
+                """,
+            ["Vector3.test.lumen"] = """
+                import V from "./Vector3"
+                import { otherPub } from "./other"
+
+                test "public api only" {
+                    let v = V.Vector3{10}
+                    assert(v.x == 10)
+                    assert(otherPub() == 99)
+                }
+
+                whitebox {
+                    test "unqualified private helper" {
+                        assert(clamp(12, 0, 5) == 5)
+                        assert(clamp(-3, 0, 5) == 0)
+                    }
+
+                    test "qualified private symbol and internal struct" {
+                        assert(V.clamp(3, 0, 5) == 3)
+                        let b = V.InternalBox{21}
+                        assert(b.doubled() == 42)
+                    }
+                }
+                """,
+        };
+
+        var results = RunTestModules("Vector3.test.lumen", files);
+        Assert.Equal(3, results.Count);
+
+        Assert.True(results[0].Result.Succeeded);
+        Assert.False(results[0].IsWhitebox);
+
+        Assert.True(results[1].Result.Succeeded);
+        Assert.True(results[1].IsWhitebox);
+
+        Assert.True(results[2].Result.Succeeded);
+        Assert.True(results[2].IsWhitebox);
+    }
+
+    [Fact]
+    public void WhiteboxLoadsCompanionWithoutImportAndStaysStrictlyScoped()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["math.lumen"] = """
+                fn secret(): i32 => 42
+                """,
+            ["math.test.lumen"] = """
+                whitebox {
+                    test "auto loads companion" {
+                        assert(secret() == 42)
+                    }
+                }
+                """,
+        };
+
+        var results = RunTestModules("math.test.lumen", files);
+        var single = Assert.Single(results);
+        Assert.True(single.Result.Succeeded);
+        Assert.True(single.IsWhitebox);
+
+        // Private companion symbol is NOT visible in a regular test outside whitebox.
+        var leakOutside = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["math.lumen"] = "fn secret(): i32 => 42",
+            ["math.test.lumen"] = """
+                import {} from "./math"
+
+                test "cannot see private outside whitebox" {
+                    assert(secret() == 42)
+                }
+                """,
+        };
+        var outsideLoaded = ModuleLoader.Load(
+            new SourceText("math.test.lumen", leakOutside["math.test.lumen"]),
+            path => leakOutside.TryGetValue(path, out var content) ? content : null);
+        Assert.True(outsideLoaded.Succeeded);
+        var outsideAnalyzed = SemanticAnalyzer.Analyze(outsideLoaded.Program!, IrComptimeExecutor.Instance);
+        Assert.False(outsideAnalyzed.Succeeded);
+        Assert.Contains(outsideAnalyzed.Diagnostics, d => d.Code == SemanticAnalyzer.UnknownFunction);
+
+        // Private symbol from another (non-companion) module is NOT visible even inside whitebox.
+        var leakOther = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["other.lumen"] = "fn otherSecret(): i32 => 7",
+            ["math.lumen"] = "fn secret(): i32 => 42",
+            ["math.test.lumen"] = """
+                import Other from "./other"
+
+                whitebox {
+                    test "cannot see other module private" {
+                        assert(Other.otherSecret() == 7)
+                    }
+                }
+                """,
+        };
+        var otherLoaded = ModuleLoader.Load(
+            new SourceText("math.test.lumen", leakOther["math.test.lumen"]),
+            path => leakOther.TryGetValue(path, out var content) ? content : null);
+        Assert.True(otherLoaded.Succeeded);
+        var otherAnalyzed = SemanticAnalyzer.Analyze(otherLoaded.Program!, IrComptimeExecutor.Instance);
+        Assert.False(otherAnalyzed.Succeeded);
+        Assert.Contains(otherAnalyzed.Diagnostics, d => d.Code is SemanticAnalyzer.UnknownName or SemanticAnalyzer.UnknownFunction);
+    }
+
+    [Fact]
+    public void RejectsInvalidWhiteboxPlacementAndKeepsIdentifierContextual()
+    {
+        var (output, diagnostics) = Pipeline.Run("""
+            let whitebox = 123
+            print(whitebox)
+            """);
+        Assert.Empty(diagnostics);
+        Assert.Equal("123\n", output);
+
+        var printed = LumenParser.ParseProgram("""
+            whitebox {
+                test "inside" {
+                    assert(true)
+                }
+            }
+            """);
+        Assert.True(printed.Succeeded);
+        Assert.Equal("(whitebox (test \"inside\" (call assert true)))", AstPrinter.Print(printed.Program!));
+
+        var nested = LumenParser.ParseProgram("""
+            fn helper() {
+                whitebox {
+                    test "bad" {
+                        assert(true)
+                    }
+                }
+            }
+            """);
+        Assert.False(nested.Succeeded);
+        Assert.Equal(LumenParser.SyntaxErrorCode, nested.Diagnostics[0].Code);
+
+        var inRegularFile = ModuleLoader.Load(
+            new SourceText("Vector3.lumen", """
+                whitebox {
+                    test "bad" {
+                        assert(true)
+                    }
+                }
+                """),
+            _ => null);
+        Assert.False(inRegularFile.Succeeded);
+        Assert.Contains(inRegularFile.Diagnostics, d => d.Code == SemanticAnalyzer.TestError && (d.Hint?.Contains("Vector3.test.lumen") ?? false));
+
+        var missingCompanion = ModuleLoader.Load(
+            new SourceText("Ghost.test.lumen", """
+                whitebox {
+                    test "missing" {
+                        assert(true)
+                    }
+                }
+                """),
+            _ => null);
+        Assert.False(missingCompanion.Succeeded);
+        Assert.Contains(missingCompanion.Diagnostics, d => d.Code == SemanticAnalyzer.TestError);
+    }
 }

@@ -35,6 +35,8 @@ public static class AstPrinter
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
         TestDeclaration s =>
             $"(test \"{s.Name}\"{string.Concat(s.Body.Select(b => " " + Print(b)))})",
+        WhiteboxBlockDeclaration s =>
+            $"(whitebox{string.Concat(s.Tests.Select(t => " " + Print(t)))})",
         InterfaceMethodSignature m =>
             $"({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}fn {m.Name} ({string.Join(" ", m.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(m.ReturnType is null ? "void" : FormatType(m.ReturnType))})",
         AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",

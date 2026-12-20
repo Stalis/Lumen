@@ -11,7 +11,7 @@ public sealed record TypedProgram(
     IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null,
     IReadOnlyList<TypedTest>? Tests = null);
 
-public sealed record TypedTest(string Name, int FunctionIndex, TextSpan Span);
+public sealed record TypedTest(string Name, int FunctionIndex, TextSpan Span, bool IsWhitebox = false);
 
 public sealed record TypedParameter(string Name, LumenType Type);
 
