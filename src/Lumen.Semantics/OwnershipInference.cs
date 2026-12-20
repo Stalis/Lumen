@@ -96,7 +96,7 @@ internal static class OwnershipInference
                     isExplicit[i][p] = true;
                     reasons[i][p] = "move annotation";
                 }
-                else if (paramType.NeedsDrop)
+                else if (paramType.NeedsDrop && !paramType.IsRc)
                 {
                     modes[i][p] = OwnershipMode.Borrow;
                     isInferred[i][p] = true;
@@ -105,7 +105,7 @@ internal static class OwnershipInference
                 else
                 {
                     modes[i][p] = OwnershipMode.Owned;
-                    reasons[i][p] = "value copy (POD)";
+                    reasons[i][p] = paramType.IsRc ? "reference-counted handle" : "value copy (POD)";
                 }
             }
         }
@@ -228,6 +228,12 @@ internal static class OwnershipInference
                             break;
                         case DerefExpression d:
                             ScanExpr(d.Operand, consume: false);
+                            break;
+                        case SharedExpression sh:
+                            ScanExpr(sh.Operand, consume: true);
+                            break;
+                        case WeakExpression wk:
+                            ScanExpr(wk.Operand, consume: false);
                             break;
                         case UnaryExpression u:
                             ScanExpr(u.Operand, consume: false);
@@ -520,6 +526,12 @@ internal static class NllLiveness
                 break;
             case DerefExpression d:
                 CollectExpr(d.Operand, vars);
+                break;
+            case SharedExpression sh:
+                CollectExpr(sh.Operand, vars);
+                break;
+            case WeakExpression wk:
+                CollectExpr(wk.Operand, vars);
                 break;
             case UnaryExpression u:
                 CollectExpr(u.Operand, vars);

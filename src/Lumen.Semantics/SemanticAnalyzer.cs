@@ -747,6 +747,8 @@ public static class SemanticAnalyzer
 
     private static bool HasCyclicLayout(LumenType current, StructInfo root, HashSet<StructInfo> visited)
     {
+        if (current.IsRc)
+            return false;
         if (current.Struct is { } s)
         {
             if (ReferenceEquals(s, root))
@@ -1006,7 +1008,7 @@ public static class SemanticAnalyzer
 
         private void ConsumeValue(TypedExpression expr)
         {
-            if (!expr.Type.NeedsDrop)
+            if (!expr.Type.NeedsDrop || expr.Type.IsRc)
                 return;
             if (expr is TypedName name)
             {
@@ -1197,7 +1199,7 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            if (target is TypedDeref deref && !deref.Operand.Type.IsMutable)
+            if (target is TypedDeref deref && !deref.Operand.Type.IsShared && !deref.Operand.Type.IsMutable)
             {
                 Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span);
                 return null;
@@ -1570,6 +1572,12 @@ public static class SemanticAnalyzer
                 case DerefExpression deref:
                     return Deref(deref);
 
+                case SharedExpression sharedExpr:
+                    return NewShared(sharedExpr);
+
+                case WeakExpression weakExpr:
+                    return MakeWeak(weakExpr);
+
                 case TryExpression tryExpr:
                     return Try(tryExpr, allowVoid);
 
@@ -1687,12 +1695,39 @@ public static class SemanticAnalyzer
             var operand = Infer(deref.Operand, allowVoid: false);
             if (operand is TypedError)
                 return operand;
-            if (!operand.Type.IsBorrow)
+            if (!operand.Type.IsBorrow && !operand.Type.IsShared)
             {
                 Error(TypeMismatch, $"Cannot dereference non-borrow type '{operand.Type}'.", deref.Operand.Span);
                 return new TypedError(deref.Span);
             }
             return new TypedDeref(operand, operand.Type.InnerType!, deref.Span);
+        }
+
+        private TypedExpression NewShared(SharedExpression sharedExpr)
+        {
+            var value = Finalize(Infer(sharedExpr.Operand, allowVoid: false));
+            if (value is TypedError)
+                return value;
+            if (value.Type.Kind is TypeKind.Void || value.Type.IsBorrow || value.Type.IsRc || value.Type.IsInterface || value.Type.IsErrorUnion)
+            {
+                Error(StructNotSupported, $"Cannot wrap '{value.Type}' in 'shared'.", sharedExpr.Operand.Span);
+                return new TypedError(sharedExpr.Span);
+            }
+            ConsumeValue(value);
+            return new TypedNewShared(value, LumenType.Shared(value.Type), sharedExpr.Span);
+        }
+
+        private TypedExpression MakeWeak(WeakExpression weakExpr)
+        {
+            var source = Infer(weakExpr.Operand, allowVoid: false);
+            if (source is TypedError)
+                return source;
+            if (!source.Type.IsShared)
+            {
+                Error(TypeMismatch, $"'weak' requires a 'shared' value, got '{source.Type}'.", weakExpr.Operand.Span);
+                return new TypedError(weakExpr.Span);
+            }
+            return new TypedMakeWeak(source, LumenType.Weak(source.Type.InnerType!), weakExpr.Span);
         }
 
         private TypedExpression Try(TryExpression tryExpr, bool allowVoid)
@@ -1894,9 +1929,9 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow)
+                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc)
                 {
-                    Error(StructNotSupported, "Cannot print a struct, interface, or borrow value.", call.Span);
+                    Error(StructNotSupported, "Cannot print a struct, interface, borrow, or reference-counted handle.", call.Span);
                     return new TypedError(call.Span);
                 }
                 if (argument.Type.IsArray
@@ -2079,7 +2114,7 @@ public static class SemanticAnalyzer
                 return new TypedTypeQuery(target, member.Member, [], propertyType, member.Span);
             }
 
-            var structType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            var structType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
             var index = structType.Struct?.FieldIndex(member.Member) ?? -1;
             if (index < 0)
             {
@@ -2190,7 +2225,22 @@ public static class SemanticAnalyzer
                     : new TypedInterfaceCall(target, call.Method, arguments, interfaceMethod.ReturnType, call.Span);
             }
 
-            var targetStructType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            if (target.Type.IsWeak)
+            {
+                if (call.Method != "upgrade")
+                {
+                    Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count != 0)
+                {
+                    Error(WrongArgumentCount, "'upgrade' takes 0 arguments.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                return new TypedUpgradeWeak(target, LumenType.ErrorUnion(LumenType.Shared(target.Type.InnerType!)), call.Span);
+            }
+
+            var targetStructType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
             if (targetStructType.Struct is not { } info)
             {
                 Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
@@ -2241,7 +2291,7 @@ public static class SemanticAnalyzer
 
             // Non-const receivers are passed by reference and must be addressable places.
             // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-            if (!target.Type.IsBorrow && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
+            if (!target.Type.IsBorrow && !target.Type.IsShared && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
             {
                 Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
                 return new TypedError(call.Span);
@@ -2335,7 +2385,7 @@ public static class SemanticAnalyzer
             if (target is TypedError || index is TypedError)
                 return new TypedError(expression.Span);
 
-            var arrayType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            var arrayType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
             if (!arrayType.IsArray)
             {
                 Error(TypeMismatch, $"Cannot index value of type '{target.Type}'.", expression.Target.Span);

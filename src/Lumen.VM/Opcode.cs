@@ -134,4 +134,19 @@ public enum Opcode
 
     /// <summary>Dst = ref handle pointing to element B of array A.</summary>
     NewIndexRef,
+
+    /// <summary>Dst (shared T) = new control block (strong=1, weak=0) wrapping A.</summary>
+    NewShared,
+
+    /// <summary>Dst (weak T) = weak handle to control block A (weak+=1).</summary>
+    MakeWeak,
+
+    /// <summary>Increments strong (if shared) or weak (if weak) count of A; Dst = A.</summary>
+    Retain,
+
+    /// <summary>Dst = inner handle of shared control block A (checks strong &gt; 0 and alive).</summary>
+    UnwrapShared,
+
+    /// <summary>Dst (!shared T) = Ok(A) with strong+=1 if strong &gt; 0, else Err(WeakError.Expired).</summary>
+    UpgradeWeak,
 }

@@ -61,6 +61,8 @@ public static class AstPrinter
         UnaryExpression e => $"({Symbol(e.Operator)} {Print(e.Operand)})",
         BorrowExpression e => $"({(e.IsMutable ? "&mut" : "&")} {Print(e.Operand)})",
         DerefExpression e => $"(* {Print(e.Operand)})",
+        SharedExpression e => $"(shared {Print(e.Operand)})",
+        WeakExpression e => $"(weak {Print(e.Operand)})",
         TryExpression e => $"(try {Print(e.Operand)})",
         CatchExpression e => $"(catch {Print(e.Target)} {Print(e.Fallback)})",
         CatchStatement s => $"(catch {Print(s.Target)}{(s.ErrorName is null ? "" : $" ({s.ErrorName})")} (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))",
@@ -77,6 +79,7 @@ public static class AstPrinter
         ArrayTypeSyntax a => $"[{Print(a.Length)}]{FormatType(a.Element)}",
         ErrorUnionTypeSyntax e => $"{e.ErrorSetName}!{FormatType(e.Payload)}",
         BorrowTypeSyntax b => $"{(b.IsMutable ? "&mut " : "&")}{FormatType(b.Target)}",
+        RcTypeSyntax r => $"{(r.IsWeak ? "weak " : "shared ")}{FormatType(r.Target)}",
         CallTypeSyntax c => $"{c.Callee}({string.Join(" ", c.Arguments.Select(Print))})",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type.GetType().Name, null),
     };

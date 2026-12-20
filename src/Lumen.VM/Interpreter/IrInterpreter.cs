@@ -32,6 +32,17 @@ public static class IrInterpreter
 
     private readonly record struct RefSlot(int ArenaIndex, int Offset);
 
+    private sealed class SharedControlBlock(long value, LumenType innerType, bool isBoxedScalar)
+    {
+        public long Value { get; } = value;
+        public LumenType InnerType { get; } = innerType;
+        public bool IsBoxedScalar { get; } = isBoxedScalar;
+        public int StrongCount { get; set; } = 1;
+        public int WeakCount { get; set; }
+        public bool PayloadDropped { get; set; }
+        public bool Alive { get; set; } = true;
+    }
+
     private sealed class ErrorUnionValue(bool isError, long value, LumenType payloadType)
     {
         public bool IsError { get; } = isError;
@@ -57,6 +68,8 @@ public static class IrInterpreter
         public List<long[]> Arena { get; } = [];
         public List<bool> Alive { get; } = [];
         public HashSet<int> OwnedAllocations { get; } = [];
+        public HashSet<int> OwnedSharedBlocks { get; } = [];
+        public List<SharedControlBlock> SharedBlocks { get; } = [];
         public List<RefSlot> Refs { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
@@ -80,10 +93,11 @@ public static class IrInterpreter
                 }
                 eu.Alive = false;
             }
-            if (runtime.OwnedAllocations.Count > 0)
+            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+            if (leaked > 0)
                 return new InterpretResult([new Diagnostic(
                     MemoryLeak,
-                    $"Resource leak detected: {runtime.OwnedAllocations.Count} owning value(s) were not dropped.",
+                    $"Resource leak detected: {leaked} owning value(s) were not dropped.",
                     DiagnosticSeverity.Error,
                     default)]);
             return new InterpretResult([], unhandledError);
@@ -305,6 +319,30 @@ public static class IrInterpreter
                 registers[i.Dst.Index] = GetLive(runtime, slot.ArenaIndex, i.Span)[slot.Offset];
                 break;
             }
+            case Opcode.NewShared:
+                registers[i.Dst.Index] = ExecuteNewShared(runtime, function, i, registers);
+                break;
+            case Opcode.MakeWeak:
+            {
+                var cbHandle = (int)registers[i.A.Index];
+                GetLiveShared(runtime, cbHandle, i.Span).WeakCount++;
+                registers[i.Dst.Index] = cbHandle;
+                break;
+            }
+            case Opcode.Retain:
+                registers[i.Dst.Index] = ExecuteRetain(runtime, function, i, registers);
+                break;
+            case Opcode.UnwrapShared:
+            {
+                var cb = GetLiveShared(runtime, (int)registers[i.A.Index], i.Span);
+                if (cb.StrongCount <= 0 || cb.PayloadDropped)
+                    throw Fail(MemoryError, "Use after free on shared value.", i.Span);
+                registers[i.Dst.Index] = cb.Value;
+                break;
+            }
+            case Opcode.UpgradeWeak:
+                registers[i.Dst.Index] = ExecuteUpgradeWeak(runtime, function, i, registers);
+                break;
             case Opcode.StoreRef:
             {
                 var slot = runtime.Refs[(int)registers[i.A.Index]];
@@ -635,9 +673,102 @@ public static class IrInterpreter
         return runtime.Arena[index];
     }
 
+    private static long ExecuteNewShared(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    {
+        var innerType = function.RegisterTypes[i.Dst.Index].InnerType!;
+        long value = registers[i.A.Index];
+        var isBoxedScalar = !innerType.IsStruct && !innerType.IsArray;
+        if (isBoxedScalar)
+        {
+            var cell = AllocArena(runtime, [value]);
+            runtime.Refs.Add(new RefSlot((int)cell, 0));
+            value = runtime.Refs.Count - 1;
+        }
+        runtime.SharedBlocks.Add(new SharedControlBlock(value, innerType, isBoxedScalar));
+        var cbHandle = runtime.SharedBlocks.Count - 1;
+        runtime.OwnedSharedBlocks.Add(cbHandle);
+        return cbHandle;
+    }
+
+    private static long ExecuteRetain(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    {
+        var cbHandle = (int)registers[i.A.Index];
+        var cb = GetLiveShared(runtime, cbHandle, i.Span);
+        if (function.RegisterTypes[i.Dst.Index].IsWeak)
+            cb.WeakCount++;
+        else
+        {
+            if (cb.StrongCount <= 0 || cb.PayloadDropped)
+                throw Fail(MemoryError, "Cannot retain an expired shared value.", i.Span);
+            cb.StrongCount++;
+        }
+        return cbHandle;
+    }
+
+    private static long ExecuteUpgradeWeak(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    {
+        var cbHandle = (int)registers[i.A.Index];
+        var cb = GetLiveShared(runtime, cbHandle, i.Span);
+        var payloadType = function.RegisterTypes[i.Dst.Index].PayloadType!;
+        if (cb.StrongCount > 0 && !cb.PayloadDropped)
+        {
+            cb.StrongCount++;
+            runtime.ErrorUnions.Add(new ErrorUnionValue(false, cbHandle, payloadType));
+        }
+        else
+        {
+            var expiredIdx = InternString(runtime, "WeakError.Expired");
+            runtime.ErrorUnions.Add(new ErrorUnionValue(true, expiredIdx, payloadType));
+        }
+        return runtime.ErrorUnions.Count - 1;
+    }
+
+    private static SharedControlBlock GetLiveShared(Runtime runtime, int handle, TextSpan span)
+    {
+        if (handle < 0 || handle >= runtime.SharedBlocks.Count || !runtime.SharedBlocks[handle].Alive)
+            throw Fail(MemoryError, "Use after free or double free on shared/weak value.", span);
+        return runtime.SharedBlocks[handle];
+    }
+
     private static void DropValue(Runtime runtime, long raw, LumenType type, TextSpan span, int depth)
     {
         var handle = (int)raw;
+        if (type.IsShared)
+        {
+            var cb = GetLiveShared(runtime, handle, span);
+            if (cb.StrongCount <= 0)
+                throw Fail(MemoryError, "Double free detected on shared value.", span);
+            cb.StrongCount--;
+            if (cb.StrongCount == 0 && !cb.PayloadDropped)
+            {
+                cb.PayloadDropped = true;
+                if (cb.InnerType.NeedsDrop)
+                    DropValue(runtime, cb.Value, cb.InnerType, span, depth);
+                else if (cb.IsBoxedScalar)
+                    runtime.Alive[runtime.Refs[(int)cb.Value].ArenaIndex] = false;
+                else if (cb.InnerType.IsStruct || cb.InnerType.IsArray)
+                    runtime.Alive[(int)cb.Value] = false;
+            }
+            if (cb.StrongCount == 0 && cb.WeakCount == 0)
+            {
+                cb.Alive = false;
+                runtime.OwnedSharedBlocks.Remove(handle);
+            }
+            return;
+        }
+        if (type.IsWeak)
+        {
+            var cb = GetLiveShared(runtime, handle, span);
+            if (cb.WeakCount <= 0)
+                throw Fail(MemoryError, "Double free detected on weak value.", span);
+            cb.WeakCount--;
+            if (cb.StrongCount == 0 && cb.WeakCount == 0)
+            {
+                cb.Alive = false;
+                runtime.OwnedSharedBlocks.Remove(handle);
+            }
+            return;
+        }
         if (type.Struct is { } info)
         {
             var data = GetLive(runtime, raw, span);

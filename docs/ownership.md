@@ -109,5 +109,15 @@ Rules:
 
 - `Opcode.Drop`: destroys a live value according to its register type (invokes `deinit` if present, then drops fields/elements/error-union payloads in reverse order, and marks the logical allocation as freed).
 - `Opcode.NewRef`, `Opcode.NewFieldRef`, `Opcode.NewIndexRef`, `Opcode.LoadRef`, `Opcode.StoreRef`: reference-slot table entries used for borrowed scalars, struct fields, and array elements without changing plain unborrowed scalar registers.
-- `IrInterpreter` tracks liveness (`Alive`) and owning allocations (`OwnedAllocations`) for every arena entry. Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` with undropped owning allocations fails with `LUM2006`, independent of the .NET GC.
+- `IrInterpreter` tracks liveness (`Alive`), owning allocations (`OwnedAllocations`), and shared control blocks (`OwnedSharedBlocks`). Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` with undropped owning allocations or unfreed shared control blocks fails with `LUM2006`, independent of the .NET GC.
 - `comptime` executes on the same IR and interpreter, so `Drop` and move rules behave identically at compile time.
+
+## 6. Shared and Weak Reference Counting (M5c, provisional)
+
+- `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` moves owning `expr` or copies POD values).
+- Copying, assigning, passing, or returning `shared T` retains (`strongCount += 1`) instead of moving or deep-copying.
+- Auto-dereference applies to fields, array indexing, and instance methods on `shared T`; `*s` reads/writes the wrapped value (including `shared i32`).
+- `weak T` (`weak s`) creates a non-owning weak handle (`weakCount += 1`). `w.upgrade()` returns `!shared T` (`WeakError.Expired` once `strongCount` reaches `0`).
+- Dropping the last strong reference runs `deinit()` and frees the payload immediately (before `deinit()` returns, `weak.upgrade()` already yields `WeakError.Expired`). The control block itself is freed when both `strongCount` and `weakCount` reach `0`.
+- **No tracing GC / explicit cycle policy:** ownership inference never silently introduces `shared` or `weak`. Reference counting alone cannot reclaim strong cycles; any unfreed cycle is reported honestly by the reference interpreter as `LUM2006`. Use `weak T` to break cycles.
+- Opcodes: `NewShared`, `MakeWeak`, `Retain`, `UnwrapShared`, `UpgradeWeak` (release reuses `Opcode.Drop`).

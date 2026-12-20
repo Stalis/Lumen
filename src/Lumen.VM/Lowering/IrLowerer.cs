@@ -98,6 +98,14 @@ public static class IrLowerer
             {
                 VisitType(elem);
             }
+            else if (type.IsRc && type.InnerType is { } inner)
+            {
+                VisitType(inner);
+            }
+            else if (type.IsErrorUnion && type.PayloadType is { } payload)
+            {
+                VisitType(payload);
+            }
         }
 
         void VisitExpression(TypedExpression? expr)
@@ -125,6 +133,9 @@ public static class IrLowerer
                 case TypedTypeQuery tq: VisitExpression(tq.Target); foreach (var a in tq.Arguments) VisitExpression(a); break;
                 case TypedBorrow br: VisitExpression(br.Operand); break;
                 case TypedDeref dr: VisitExpression(dr.Operand); break;
+                case TypedNewShared ns: VisitExpression(ns.Value); break;
+                case TypedMakeWeak mw: VisitExpression(mw.Source); break;
+                case TypedUpgradeWeak uw: VisitExpression(uw.WeakRef); break;
             }
         }
 
@@ -186,6 +197,9 @@ public static class IrLowerer
                     break;
                 case TypedBorrow b: VisitExpr(b.Operand); break;
                 case TypedDeref d: VisitExpr(d.Operand); break;
+                case TypedNewShared ns: VisitExpr(ns.Value); break;
+                case TypedMakeWeak mw: VisitExpr(mw.Source); break;
+                case TypedUpgradeWeak uw: VisitExpr(uw.WeakRef); break;
                 case TypedUnary u: VisitExpr(u.Operand); break;
                 case TypedBinary b: VisitExpr(b.Left); VisitExpr(b.Right); break;
                 case TypedCall c: foreach (var a in c.Arguments) VisitExpr(a); break;
@@ -478,6 +492,18 @@ public static class IrLowerer
         private Register Value(TypedExpression expression)
         {
             var register = Expression(expression)!.Value;
+            if (expression.Type.IsRc)
+            {
+                if (expression is TypedName or TypedField or TypedIndex)
+                {
+                    var retained = NewRegister(null, expression.Type);
+                    Emit(Opcode.Retain, retained, register, default, 0, expression.Span,
+                        expression.Type.IsWeak ? "retain weak" : "retain strong");
+                    return retained;
+                }
+                ConsumeTemp(register);
+                return register;
+            }
             if (expression.Type.NeedsDrop)
             {
                 if (expression is TypedName movedName && _entries.TryGetValue(movedName.Name, out var entry) && entry.LiveFlag is { } flag)
@@ -545,7 +571,7 @@ public static class IrLowerer
                     break;
 
                 case TypedDeref deref:
-                    var targetCell = Expression(deref.Operand)!.Value;
+                    var targetCell = UnwrapIfShared(deref.Operand);
                     var derefValue = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } derefOp)
                     {
@@ -559,7 +585,7 @@ public static class IrLowerer
                     break;
 
                 case TypedField field:
-                    var obj = Expression(field.Target)!.Value;
+                    var obj = UnwrapIfShared(field.Target);
                     var operand = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } fieldOp)
                     {
@@ -580,7 +606,7 @@ public static class IrLowerer
                     break;
 
                 case TypedIndex index:
-                    var arr = Expression(index.Target)!.Value;
+                    var arr = UnwrapIfShared(index.Target);
                     var idx = Expression(index.Index)!.Value;
                     var elem = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } indexOp)
@@ -722,6 +748,16 @@ public static class IrLowerer
             _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
         };
 
+        private Register UnwrapIfShared(TypedExpression expr)
+        {
+            var reg = Expression(expr)!.Value;
+            if (!expr.Type.IsShared)
+                return reg;
+            var inner = NewRegister(null, expr.Type.InnerType!);
+            Emit(Opcode.UnwrapShared, inner, reg, default, 0, expr.Span, "unwrap shared handle");
+            return inner;
+        }
+
         // Returns null for expressions without a value (print, calls of void functions).
         private Register? Expression(TypedExpression expression)
         {
@@ -779,7 +815,7 @@ public static class IrLowerer
                         return borrowedCell;
                     if (borrow.Operand is TypedField borrowedField && !borrowedField.Type.IsStruct && !borrowedField.Type.IsArray)
                     {
-                        var fieldHolder = Expression(borrowedField.Target)!.Value;
+                        var fieldHolder = UnwrapIfShared(borrowedField.Target);
                         var fieldRef = NewRegister(null, borrow.Type);
                         Emit(Opcode.NewFieldRef, fieldRef, fieldHolder, default, borrowedField.Index, borrow.Span,
                             borrow.IsMutable ? "mutable borrow of scalar field" : "read-only borrow of scalar field");
@@ -787,7 +823,7 @@ public static class IrLowerer
                     }
                     if (borrow.Operand is TypedIndex borrowedIndex && !borrowedIndex.Type.IsStruct && !borrowedIndex.Type.IsArray)
                     {
-                        var indexHolder = Expression(borrowedIndex.Target)!.Value;
+                        var indexHolder = UnwrapIfShared(borrowedIndex.Target);
                         var indexValue = Expression(borrowedIndex.Index)!.Value;
                         var indexRef = NewRegister(null, borrow.Type);
                         Emit(Opcode.NewIndexRef, indexRef, indexHolder, indexValue, 0, borrow.Span,
@@ -799,12 +835,33 @@ public static class IrLowerer
                     return Expression(borrow.Operand)!.Value;
 
                 case TypedDeref deref:
-                    var ptr = Expression(deref.Operand)!.Value;
+                    var ptr = UnwrapIfShared(deref.Operand);
                     if (deref.Type.IsStruct || deref.Type.IsArray)
                         return ptr;
                     var derefLoaded = NewRegister(null, deref.Type);
                     Emit(Opcode.LoadRef, derefLoaded, ptr, default, 0, deref.Span);
                     return derefLoaded;
+
+                case TypedNewShared newShared:
+                    var sharedPayload = Value(newShared.Value);
+                    var sharedReg = NewRegister(null, newShared.Type);
+                    Emit(Opcode.NewShared, sharedReg, sharedPayload, default, 0, newShared.Span, $"new shared {newShared.Value.Type.Name}");
+                    TrackTemp(sharedReg, newShared.Type);
+                    return sharedReg;
+
+                case TypedMakeWeak makeWeak:
+                    var weakSource = Expression(makeWeak.Source)!.Value;
+                    var weakReg = NewRegister(null, makeWeak.Type);
+                    Emit(Opcode.MakeWeak, weakReg, weakSource, default, 0, makeWeak.Span, $"make weak {makeWeak.Type.InnerType!.Name}");
+                    TrackTemp(weakReg, makeWeak.Type);
+                    return weakReg;
+
+                case TypedUpgradeWeak upgrade:
+                    var weakToUpgrade = Expression(upgrade.WeakRef)!.Value;
+                    var upgradedReg = NewRegister(null, upgrade.Type);
+                    Emit(Opcode.UpgradeWeak, upgradedReg, weakToUpgrade, default, 0, upgrade.Span, "upgrade weak -> !shared");
+                    TrackTemp(upgradedReg, upgrade.Type);
+                    return upgradedReg;
 
                 case TypedUnary unary:
                     var operand = Expression(unary.Operand)!.Value;
@@ -838,7 +895,7 @@ public static class IrLowerer
                                 argNotes.Add($"arg {i}: {(br.IsInferred ? "auto-borrow" : "borrow")} as {br.Type.Name}");
                             else if (a.Type.NeedsDrop && !(call.HasSelf && i == 0))
                                 argNotes.Add($"arg {i}: move {a.Type.Name}");
-                            return call.HasSelf && i == 0 ? Expression(a)!.Value : Value(a);
+                            return call.HasSelf && i == 0 ? UnwrapIfShared(a) : Value(a);
                         })
                         .ToArray();
                     var destination = NewRegister(null, call.Type);
@@ -865,7 +922,7 @@ public static class IrLowerer
                     return interfaceCall.Type.Kind == TypeKind.Void ? null : interfaceDestination;
 
                 case TypedField field:
-                    var holder = Expression(field.Target)!.Value;
+                    var holder = UnwrapIfShared(field.Target);
                     var loaded = NewRegister(null, field.Type);
                     Emit(Opcode.LoadField, loaded, holder, default, field.Index, field.Span);
                     return loaded;
@@ -891,7 +948,7 @@ public static class IrLowerer
                     return createdArray;
 
                 case TypedIndex index:
-                    var arrayReg = Expression(index.Target)!.Value;
+                    var arrayReg = UnwrapIfShared(index.Target);
                     var indexReg = Expression(index.Index)!.Value;
                     var element = NewRegister(null, index.Type);
                     Emit(Opcode.LoadIndex, element, arrayReg, indexReg, 0, index.Span);

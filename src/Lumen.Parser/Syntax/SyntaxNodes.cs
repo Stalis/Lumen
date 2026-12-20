@@ -18,6 +18,9 @@ public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span, str
 /// <summary>Borrow type: '&Target' or '&mut Target'.</summary>
 public sealed record BorrowTypeSyntax(TypeSyntax Target, bool IsMutable, TextSpan Span) : TypeSyntax(Span);
 
+/// <summary>Shared or weak reference-counted type: 'shared Target' or 'weak Target'.</summary>
+public sealed record RcTypeSyntax(TypeSyntax Target, bool IsWeak, TextSpan Span) : TypeSyntax(Span);
+
 /// <summary>Type produced by calling a compile-time function, e.g. 'Span(i32, 4)'.</summary>
 public sealed record CallTypeSyntax(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span) : TypeSyntax(Span);
 
@@ -65,6 +68,10 @@ public sealed record UnaryExpression(UnaryOperator Operator, Expression Operand,
 public sealed record BorrowExpression(Expression Operand, bool IsMutable, TextSpan Span) : Expression(Span);
 
 public sealed record DerefExpression(Expression Operand, TextSpan Span) : Expression(Span);
+
+public sealed record SharedExpression(Expression Operand, TextSpan Span) : Expression(Span);
+
+public sealed record WeakExpression(Expression Operand, TextSpan Span) : Expression(Span);
 
 public enum BinaryOperator
 {

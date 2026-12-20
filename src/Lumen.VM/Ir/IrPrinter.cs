@@ -84,6 +84,11 @@ public static class IrPrinter
             Opcode.StoreRef => $"storeref r{i.A.Index} = r{i.B.Index}",
             Opcode.NewFieldRef => $"{dst} = newfieldref r{i.A.Index}.{i.Constant}",
             Opcode.NewIndexRef => $"{dst} = newindexref r{i.A.Index}[r{i.B.Index}]",
+            Opcode.NewShared => $"{dst} = newshared r{i.A.Index}",
+            Opcode.MakeWeak => $"{dst} = makeweak r{i.A.Index}",
+            Opcode.Retain => $"{dst} = retain r{i.A.Index}",
+            Opcode.UnwrapShared => $"{dst} = unwrapshared r{i.A.Index}",
+            Opcode.UpgradeWeak => $"{dst} = upgradeweak r{i.A.Index}",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

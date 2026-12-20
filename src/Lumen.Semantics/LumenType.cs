@@ -9,6 +9,8 @@ public enum TypeKind
     Array,
     ErrorUnion,
     Borrow,
+    Shared,
+    Weak,
     MetaType,
     Bool,
     String,
@@ -128,6 +130,12 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static LumenType Borrow(LumenType inner, bool isMutable) =>
         new(isMutable ? $"&mut {inner.Name}" : $"&{inner.Name}", TypeKind.Borrow) { InnerType = inner, IsMutable = isMutable };
 
+    public static LumenType Shared(LumenType inner) =>
+        new($"shared {inner.Name}", TypeKind.Shared) { InnerType = inner };
+
+    public static LumenType Weak(LumenType inner) =>
+        new($"weak {inner.Name}", TypeKind.Weak) { InnerType = inner };
+
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
@@ -136,6 +144,9 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
     public bool IsBorrow => Kind == TypeKind.Borrow;
+    public bool IsShared => Kind == TypeKind.Shared;
+    public bool IsWeak => Kind == TypeKind.Weak;
+    public bool IsRc => Kind is TypeKind.Shared or TypeKind.Weak;
     public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
@@ -147,6 +158,8 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     private static bool NeedsDropCore(LumenType type, HashSet<StructInfo> visited)
     {
+        if (type.IsRc)
+            return true;
         if (type.Struct is { } s)
         {
             if (!visited.Add(s))

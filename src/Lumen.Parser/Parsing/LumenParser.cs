@@ -160,6 +160,14 @@ public static class LumenParser
         .Or(from star in Token.EqualTo(TokenKind.Star)
             from operand in Parse.Ref(() => Unary!)
             select (Expression)new DerefExpression(operand, Cover(SpanOf(star), operand.Span)))
+        .Or(from sh in Token.EqualTo(TokenKind.Shared)
+            from open in Token.EqualTo(TokenKind.LeftParen)
+            from operand in Parse.Ref(() => Expr)
+            from close in Token.EqualTo(TokenKind.RightParen)
+            select (Expression)new SharedExpression(operand, Cover(SpanOf(sh), SpanOf(close))))
+        .Or(from wk in Token.EqualTo(TokenKind.Weak)
+            from operand in Parse.Ref(() => Unary!)
+            select (Expression)new WeakExpression(operand, Cover(SpanOf(wk), operand.Span)))
         .Or(Postfix);
 
     private static readonly TokenListParser<TokenKind, Expression> Multiplicative =
@@ -222,6 +230,12 @@ public static class LumenParser
          from mut in Token.EqualTo(TokenKind.Mut).OptionalOrDefault()
          from target in Parse.Ref(() => TypeParser!)
          select (TypeSyntax)new BorrowTypeSyntax(target, mut.HasValue, Cover(SpanOf(amp), target.Span)))
+        .Or(from sh in Token.EqualTo(TokenKind.Shared)
+            from target in Parse.Ref(() => TypeParser!)
+            select (TypeSyntax)new RcTypeSyntax(target, IsWeak: false, Cover(SpanOf(sh), target.Span)))
+        .Or(from wk in Token.EqualTo(TokenKind.Weak)
+            from target in Parse.Ref(() => TypeParser!)
+            select (TypeSyntax)new RcTypeSyntax(target, IsWeak: true, Cover(SpanOf(wk), target.Span)))
         .Or(from bang in Token.EqualTo(TokenKind.Bang)
             from payload in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))

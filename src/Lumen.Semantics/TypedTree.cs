@@ -70,6 +70,12 @@ public sealed record TypedBorrow(TypedExpression Operand, bool IsMutable, LumenT
 
 public sealed record TypedDeref(TypedExpression Operand, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public sealed record TypedNewShared(TypedExpression Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedMakeWeak(TypedExpression Source, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedUpgradeWeak(TypedExpression WeakRef, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedBinary(
     BinaryOperator Operator,
     TypedExpression Left,

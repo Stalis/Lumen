@@ -27,6 +27,8 @@ public enum TokenKind
     True,
     False,
     Mut,
+    Shared,
+    Weak,
 
     // Identifiers
     Identifier,

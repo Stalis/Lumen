@@ -132,6 +132,17 @@ internal sealed class ComptimeContext(
                 }
                 return inner.Kind == TypeKind.Error ? LumenType.Error : LumenType.Borrow(inner, borrow.IsMutable);
 
+            case RcTypeSyntax rc:
+                var rcInner = ResolveType(rc.Target, env);
+                if (rcInner.IsBorrow || rcInner.IsRc || rcInner.IsInterface || rcInner.IsErrorUnion)
+                {
+                    Report(SemanticAnalyzer.StructNotSupported, $"Cannot wrap '{rcInner}' in '{(rc.IsWeak ? "weak" : "shared")}'.", rc.Target.Span);
+                    return LumenType.Error;
+                }
+                return rcInner.Kind == TypeKind.Error
+                    ? LumenType.Error
+                    : rc.IsWeak ? LumenType.Weak(rcInner) : LumenType.Shared(rcInner);
+
             case CallTypeSyntax call:
                 var evaluated = EvaluateCall(call.Callee, call.Arguments, call.Span, env);
                 if (evaluated is null)
