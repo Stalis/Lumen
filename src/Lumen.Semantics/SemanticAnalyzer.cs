@@ -68,7 +68,8 @@ public static class SemanticAnalyzer
         var ordered = new List<Signature>();
         var comptimeFunctions = new Dictionary<string, FunctionDeclaration>(StringComparer.Ordinal);
         var pendingImplements = new List<(StructInfo Info, IReadOnlyList<InterfaceReference> Implements, IReadOnlyDictionary<string, ComptimeValue>? Env)>();
-        var structs = DeclareTypes(program, diagnostics, out var accepted, out var types);
+        var topLevelComptimeEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+        var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var otherConsts, out var types);
 
         var hasMath = false;
         foreach (var import in program.Statements.OfType<ImportDeclaration>())
@@ -80,9 +81,7 @@ public static class SemanticAnalyzer
         }
         if (hasMath)
         {
-            foreach (var declaration in program.Statements.OfType<StructDeclaration>().Where(s => s.Name == "sqrt"))
-                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
-            foreach (var declaration in program.Statements.OfType<InterfaceDeclaration>().Where(s => s.Name == "sqrt"))
+            foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name == "sqrt"))
                 Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
         }
 
@@ -215,17 +214,38 @@ public static class SemanticAnalyzer
                 comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
         }
 
-        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
-            if (accepted.Contains(declaration))
-                RegisterStructFields(structs[declaration.Name], declaration.Fields, env: null);
-
-        foreach (var declaration in program.Statements.OfType<InterfaceDeclaration>())
+        // Evaluate top-level const aliases and compile-time values before resolving fields and signatures.
+        foreach (var constant in otherConsts)
         {
-            if (!types.TryGetValue(declaration.Name, out var type) || type.Interface is not { } info
-                || !ReferenceEquals(info.Declaration, declaration))
+            var value = comptime.EvaluateValue(constant.Initializer, topLevelComptimeEnv);
+            if (value is null)
                 continue;
-            RegisterInterfaceMethods(info, declaration.Methods, env: null);
+            if (constant.Type is not null)
+            {
+                var declared = comptime.ResolveType(constant.Type, topLevelComptimeEnv, allowMetaType: true);
+                if (declared.Kind == TypeKind.Error)
+                    continue;
+                value = comptime.CoerceValue(value, declared, constant.Span);
+            }
+            else
+                value = comptime.FinalizeValue(value, constant.Span);
+            if (value is null)
+                continue;
+            if (value is ComptimeValue.TypeValue typeValue)
+            {
+                types[constant.Name] = typeValue.Value;
+                if (typeValue.Value.Struct is { } aliasedStruct)
+                    structs[constant.Name] = aliasedStruct;
+            }
+            else
+                topLevelComptimeEnv[constant.Name] = value;
         }
+
+        foreach (var (declaration, expr) in declaredStructs)
+            RegisterStructFields(structs[declaration.Name], expr.Fields, topLevelComptimeEnv);
+
+        foreach (var (declaration, expr) in declaredInterfaces)
+            RegisterInterfaceMethods(types[declaration.Name].Interface!, expr.Methods, topLevelComptimeEnv);
 
         // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
@@ -255,14 +275,12 @@ public static class SemanticAnalyzer
         }
 
         // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
-        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
+        foreach (var (declaration, expr) in declaredStructs)
         {
-            if (!accepted.Contains(declaration))
-                continue;
             var info = structs[declaration.Name];
-            RegisterStructMethods(declaration.Name, info, declaration.Methods, env: null);
-            if (declaration.Implements is { Count: > 0 })
-                pendingImplements.Add((info, declaration.Implements, null));
+            RegisterStructMethods(declaration.Name, info, expr.Methods, topLevelComptimeEnv);
+            if (expr.Implements is { Count: > 0 })
+                pendingImplements.Add((info, expr.Implements, topLevelComptimeEnv));
         }
 
         var resolving = new HashSet<int>();
@@ -294,10 +312,10 @@ public static class SemanticAnalyzer
         for (var i = 0; i < ordered.Count; i++)
             ResolveSignature(ordered[i]);
 
-        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature);
+        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv);
         var topLevel = new List<TypedStatement>();
         foreach (var statement in program.Statements)
-            if (statement is not (FunctionDeclaration or StructDeclaration or InterfaceDeclaration or ImportDeclaration) && main.Statement(statement) is { } typed)
+            if (statement is not (FunctionDeclaration or ConstStatement or ImportDeclaration) && main.Statement(statement) is { } typed)
                 topLevel.Add(typed);
 
         var functions = new List<TypedFunction>();
@@ -406,43 +424,52 @@ public static class SemanticAnalyzer
             : new AnalysisResult(new TypedProgram(functions, topLevel), []);
     }
 
-    // Declares top-level struct and interface names before resolving fields, methods, or comptime calls.
+    // Declares top-level const struct and interface names before resolving fields, methods, or comptime calls.
     private static Dictionary<string, StructInfo> DeclareTypes(
-        ProgramSyntax program, List<Diagnostic> diagnostics, out HashSet<StructDeclaration> accepted,
+        ProgramSyntax program,
+        List<Diagnostic> diagnostics,
+        out List<(ConstStatement Declaration, StructTypeExpression Expression)> declaredStructs,
+        out List<(ConstStatement Declaration, InterfaceTypeExpression Expression)> declaredInterfaces,
+        out List<ConstStatement> otherConsts,
         out Dictionary<string, LumenType> types)
     {
         var structs = new Dictionary<string, StructInfo>(StringComparer.Ordinal);
         types = new Dictionary<string, LumenType>(StringComparer.Ordinal);
-        var declared = new List<StructDeclaration>();
-        foreach (var declaration in program.Statements)
+        declaredStructs = [];
+        declaredInterfaces = [];
+        otherConsts = [];
+        var constNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var declaration in program.Statements.OfType<ConstStatement>())
         {
-            var name = declaration switch
+            var name = declaration.Name;
+            if (name is PrintName or ErrorName)
             {
-                StructDeclaration s => s.Name,
-                InterfaceDeclaration i => i.Name,
-                _ => null
-            };
-            if (name is null) continue;
-            if (LumenType.TryParse(name) is not null || types.ContainsKey(name))
+                Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span);
+                continue;
+            }
+            if (LumenType.TryParse(name) is not null || !constNames.Add(name))
             {
                 Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span);
                 continue;
             }
-            if (declaration is StructDeclaration structure)
+            if (declaration.Initializer is StructTypeExpression structExpr)
             {
                 var info = new StructInfo(name);
                 structs.Add(name, info);
                 types.Add(name, info.Type);
-                declared.Add(structure);
+                declaredStructs.Add((declaration, structExpr));
             }
-            else if (declaration is InterfaceDeclaration interfaceDeclaration)
+            else if (declaration.Initializer is InterfaceTypeExpression interfaceExpr)
             {
-                var info = new InterfaceInfo(name) { Declaration = interfaceDeclaration };
+                var info = new InterfaceInfo(name);
                 types.Add(name, info.Type);
+                declaredInterfaces.Add((declaration, interfaceExpr));
             }
+            else
+                otherConsts.Add(declaration);
         }
 
-        accepted = declared.ToHashSet();
         return structs;
     }
 
@@ -580,11 +607,11 @@ public static class SemanticAnalyzer
                 case FunctionDeclaration nested:
                     Error(NestedFunction, "Functions can only be declared at the top level.", nested.Span);
                     return null;
-                case StructDeclaration nestedStruct:
-                    Error(NestedFunction, "Structs can only be declared at the top level.", nestedStruct.Span);
-                    return null;
-                case InterfaceDeclaration nestedInterface:
-                    Error(NestedFunction, "Interfaces can only be declared at the top level.", nestedInterface.Span);
+                case ConstStatement nestedConst:
+                    if (nestedConst.Initializer is StructTypeExpression or InterfaceTypeExpression)
+                        Error(NestedFunction, "Types can only be declared at the top level.", nestedConst.Span);
+                    else
+                        Error(ComptimeError, "'const' declarations are currently only supported at the top level.", nestedConst.Span);
                     return null;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(statement), statement.GetType().Name, null);

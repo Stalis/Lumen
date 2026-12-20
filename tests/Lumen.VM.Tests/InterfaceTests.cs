@@ -5,11 +5,11 @@ namespace Lumen.VM.Tests;
 public class InterfaceTests
 {
     private const string Declarations = """
-        type CounterLike interface {
+        const CounterLike = interface {
             fn increment()
             const fn get(): i32
         }
-        type Counter struct {
+        const Counter = struct {
             value: i32
             fn increment() { self.value += 1 }
             const fn get(): i32 => self.value
@@ -30,7 +30,7 @@ public class InterfaceTests
     public void EmptyInterfacesCopyNumericValues()
     {
         var (output, diagnostics) = Pipeline.Run("""
-            type Any interface {}
+            const Any = interface {}
             fn copy(x: Any): Any { return x }
             let integer: Any = 42
             let number: Any = 2.5
@@ -61,10 +61,10 @@ public class InterfaceTests
     public void ParametersReturnsAndWideningPreserveDynamicTypesAndCopies()
     {
         var source = Declarations + """
-            type Getter interface {
+            const Getter = interface {
                 const fn get(): i32
             }
-            type Other struct {
+            const Other = struct {
                 value: i32
                 const fn get(): i32 => self.value
             }
@@ -119,18 +119,18 @@ public class InterfaceTests
     public void BoolStringAndImplementsDispatchWork()
     {
         var source = """
-            type Holdable interface {
+            const Holdable = interface {
                 const fn isHolding(): bool
             }
-            type HasMaterial interface {
+            const HasMaterial = interface {
                 const fn material(): string
             }
-            type Cube struct {
+            const Cube = struct {
                 const fn isHolding(): bool {
                     return true
                 }
             }
-            type RubberDuck struct implements Holdable, HasMaterial {
+            const RubberDuck = struct implements Holdable, HasMaterial {
                 const fn material(): string {
                     return "rubber"
                 }

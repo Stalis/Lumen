@@ -33,7 +33,7 @@ public class ComptimeTests
                 }
             }
 
-            type IntBox struct {
+            const IntBox = struct {
                 const fn foo(): i32 => 42
             }
 
@@ -90,7 +90,7 @@ public class ComptimeTests
     [InlineData("comptime fn Boom(n: usize): usize { return Boom(n + 1) }\nlet x: usize = Boom(0)", SemanticAnalyzer.ComptimeDepthExceeded)]
     [InlineData("comptime fn Bad(n: usize): usize { print(n)\n return n }\nlet x: usize = Bad(1)", SemanticAnalyzer.ComptimeError)]
     [InlineData("fn runtime(n: usize): usize { return n }\nlet a: [runtime(2)]i32 = [1, 2]", SemanticAnalyzer.ComptimeError)]
-    [InlineData("comptime fn MyType(T: type): type {\n return interface {\n const fn foo(): T\n }\n}\ntype Bad struct implements MyType {}\n", SemanticAnalyzer.UnknownType)]
+    [InlineData("comptime fn MyType(T: type): type {\n return interface {\n const fn foo(): T\n }\n}\nconst Bad = struct implements MyType {}\n", SemanticAnalyzer.UnknownType)]
     public void RejectsInvalidComptimeUsage(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
 
@@ -110,5 +110,34 @@ public class ComptimeTests
 
         Assert.Same(((TypedLet)program.TopLevel[0]).Initializer.Type.Struct, ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct);
         Assert.NotSame(((TypedLet)program.TopLevel[0]).Initializer.Type.Struct, ((TypedLet)program.TopLevel[2]).Initializer.Type.Struct);
+    }
+
+    [Fact]
+    public void TopLevelConstSupportsConstantsAndTypeAliases()
+    {
+        const string source = """
+            const Size = 4
+            const Bytes = [Size]u8
+            const Point = struct {
+                x: i32
+                y: i32
+            }
+            const PointAlias = Point
+            const Holder = struct {
+                data: Bytes
+            }
+
+            let h = Holder{[1, 2, 3, 4]}
+            let p: PointAlias = Point{1, 2}
+            let q: Point = p
+            let n: i32 = Size
+            """;
+
+        var program = Analyze.Ok(source);
+        Assert.Equal("[4]u8", ((TypedLet)program.TopLevel[0]).Initializer.Type.Struct!.Fields[0].Type.Name);
+        Assert.Same(
+            ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct,
+            ((TypedLet)program.TopLevel[2]).Initializer.Type.Struct);
+        Assert.Equal(4, Assert.IsType<TypedInt>(((TypedLet)program.TopLevel[3]).Initializer).Value);
     }
 }

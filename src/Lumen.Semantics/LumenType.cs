@@ -63,7 +63,6 @@ public sealed class InterfaceInfo
 
     public string Name { get; }
     public LumenType Type { get; }
-    internal Lumen.Parser.Syntax.InterfaceDeclaration? Declaration { get; init; }
     public Dictionary<string, InterfaceMethod> Methods { get; } = new(StringComparer.Ordinal);
 }
 

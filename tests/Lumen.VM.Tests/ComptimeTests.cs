@@ -40,7 +40,7 @@ public class ComptimeTests
                 }
             }
 
-            type StringProducer struct {
+            const StringProducer = struct {
                 const fn foo(): string => "hello"
             }
 
@@ -67,11 +67,11 @@ public class ComptimeTests
         var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
         var source = File.ReadAllText(path) + """
 
-            type Producer<T: type> interface {
+            const Producer<T: type> = interface {
                 const fn produce(): T
             }
 
-            type TextProducer struct implements Producer<string> {
+            const TextProducer = struct implements Producer<string> {
                 const fn produce(): string => "ok!"
             }
 

@@ -95,11 +95,21 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightParen)
         select inner;
 
+    private static readonly TokenListParser<TokenKind, Expression> ArrayTypeExpr =
+        from open in Token.EqualTo(TokenKind.LeftBracket)
+        from length in Parse.Ref(() => ArrayLength!)
+        from close in Token.EqualTo(TokenKind.RightBracket)
+        from element in Parse.Ref(() => TypeParser!)
+        select (Expression)new TypeExpression(
+            new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)),
+            Cover(SpanOf(open), element.Span));
+
     private static readonly TokenListParser<TokenKind, Expression> Operand =
         StructLiteralParser.Try()
             .Or(Call.Try())
             .Or(Parse.Ref(() => StructTypeExpr!))
             .Or(Parse.Ref(() => InterfaceTypeExpr!))
+            .Or(ArrayTypeExpr.Try())
             .Or(Name)
             .Or(Integer)
             .Or(Float)
@@ -386,19 +396,37 @@ public static class LumenParser
             members.OfType<MethodMember>().Select(m => m.Method).ToArray(),
             SpanOf(close));
 
+    private static readonly TokenListParser<TokenKind, Statement> Const =
+        from kw in Token.EqualTo(TokenKind.Const)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
+        from type in TypeAnnotation
+        from eq in Token.EqualTo(TokenKind.Equals)
+        from init in Expr
+        select DesugarConst(kw, name, genericParams, type, init);
+
+    // Generic 'const Name<...> = struct/interface { ... }' desugars directly to a comptime function.
+    private static Statement DesugarConst(
+        Token<TokenKind> kw, Token<TokenKind> name, Parameter[]? genericParams, TypeSyntax? type, Expression init)
+    {
+        var fullSpan = Cover(SpanOf(kw), init.Span);
+        if (genericParams is null)
+            return new ConstStatement(name.ToStringValue(), init, fullSpan, type);
+
+        return new FunctionDeclaration(
+            name.ToStringValue(),
+            genericParams,
+            type ?? new NamedTypeSyntax("type", SpanOf(kw)),
+            [new ReturnStatement(init, init.Span)],
+            fullSpan,
+            IsComptime: true);
+    }
+
     private static readonly TokenListParser<TokenKind, Expression> StructTypeExpr =
         from kw in Token.EqualTo(TokenKind.Struct)
         from body in StructBodyParser
         select (Expression)new StructTypeExpression(
             body.Fields, body.Methods, Cover(SpanOf(kw), body.End), body.Implements);
-
-    private static readonly TokenListParser<TokenKind, Statement> StructParser =
-        from type in Token.EqualTo(TokenKind.Type)
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
-        from kw in Token.EqualTo(TokenKind.Struct)
-        from body in StructBodyParser
-        select DesugarStruct(type, name, genericParams, kw, body);
 
     private static readonly TokenListParser<TokenKind, InterfaceMethodSignature> InterfaceMethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
@@ -439,51 +467,6 @@ public static class LumenParser
         from body in InterfaceBodyParser
         select (Expression)new InterfaceTypeExpression(body.Methods, Cover(SpanOf(kw), body.End));
 
-    private static readonly TokenListParser<TokenKind, Statement> InterfaceParser =
-        from type in Token.EqualTo(TokenKind.Type)
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
-        from kw in Token.EqualTo(TokenKind.Interface)
-        from body in InterfaceBodyParser
-        select DesugarInterface(type, name, genericParams, kw, body);
-
-    // Generic declarations desugar directly to comptime functions returning type expressions.
-    private static Statement DesugarStruct(
-        Token<TokenKind> typeToken, Token<TokenKind> name, Parameter[]? genericParams, Token<TokenKind> kw, StructBody body)
-    {
-        var fullSpan = Cover(SpanOf(typeToken), body.End);
-        if (genericParams is null)
-            return new StructDeclaration(name.ToStringValue(), body.Fields, body.Methods, fullSpan, body.Implements);
-
-        var exprSpan = Cover(SpanOf(kw), body.End);
-        var typeExpr = new StructTypeExpression(body.Fields, body.Methods, exprSpan, body.Implements);
-        return new FunctionDeclaration(
-            name.ToStringValue(),
-            genericParams,
-            new NamedTypeSyntax("type", SpanOf(typeToken)),
-            [new ReturnStatement(typeExpr, exprSpan)],
-            fullSpan,
-            IsComptime: true);
-    }
-
-    private static Statement DesugarInterface(
-        Token<TokenKind> typeToken, Token<TokenKind> name, Parameter[]? genericParams, Token<TokenKind> kw, InterfaceBody body)
-    {
-        var fullSpan = Cover(SpanOf(typeToken), body.End);
-        if (genericParams is null)
-            return new InterfaceDeclaration(name.ToStringValue(), body.Methods, fullSpan);
-
-        var exprSpan = Cover(SpanOf(kw), body.End);
-        var typeExpr = new InterfaceTypeExpression(body.Methods, exprSpan);
-        return new FunctionDeclaration(
-            name.ToStringValue(),
-            genericParams,
-            new NamedTypeSyntax("type", SpanOf(typeToken)),
-            [new ReturnStatement(typeExpr, exprSpan)],
-            fullSpan,
-            IsComptime: true);
-    }
-
     // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
 
     private static readonly TokenListParser<TokenKind, BinaryOperator?> AssignOperator =
@@ -507,7 +490,7 @@ public static class LumenParser
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(ComptimeFunction).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -606,9 +589,9 @@ public static class LumenParser
                     }
                 }
             }
-            if (statement is StructDeclaration structure)
+            if (statement is ConstStatement { Initializer: StructTypeExpression constStruct })
             {
-                var invalidStruct = FindInvalidStructMethods(structure.Methods);
+                var invalidStruct = FindInvalidStructMethods(constStruct.Methods);
                 if (invalidStruct is not null) return invalidStruct;
             }
         }

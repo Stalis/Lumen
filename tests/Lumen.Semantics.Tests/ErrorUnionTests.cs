@@ -25,7 +25,7 @@ public class ErrorUnionTests
     [InlineData("let a: !i32 = 1\nlet b = -a", SemanticAnalyzer.TypeMismatch)]
     [InlineData("let a: !i32 = 1\nlet b = a + a", SemanticAnalyzer.TypeMismatch)]
     [InlineData("let a: !i32 = 1\nlet b = a == a", SemanticAnalyzer.TypeMismatch)]
-    [InlineData("type S struct {\n r: !i32\n}", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("const S = struct {\n r: !i32\n}", SemanticAnalyzer.StructNotSupported)]
     [InlineData("let a: !i32 = 1\nlet b: [1]!i32 = [a]", SemanticAnalyzer.StructNotSupported)]
     [InlineData("print(error(\"bad\"))", SemanticAnalyzer.TypeMismatch)]
     public void RejectsInvalidErrorUnions(string source, string code) =>

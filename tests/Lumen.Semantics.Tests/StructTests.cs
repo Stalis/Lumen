@@ -3,7 +3,7 @@ namespace Lumen.Semantics.Tests;
 public class StructTests
 {
     private const string Color = """
-        type RGBColor struct {
+        const RGBColor = struct {
             r: u8
             g: u8
             b: u8
@@ -92,12 +92,12 @@ public class StructTests
     [InlineData("const static fn f() {}")]
     [InlineData("const fn construct(): x(1) {}")]
     public void ConstReceiverViolationsAreDiagnosed(string method) =>
-        Assert.Contains("LUM1041", Analyze.Codes("type T struct {\n x: i32\n" + method + "\n}"));
+        Assert.Contains("LUM1041", Analyze.Codes("const T = struct {\n x: i32\n" + method + "\n}"));
 
     [Fact]
     public void BareFieldsResolveAfterParametersAndLocals()
     {
-        var program = Analyze.Ok("type T struct {\n x: i32\n fn f(x: i32): i32 {\n return x\n }\n fn g(): i32 {\n return x\n }\n}");
+        var program = Analyze.Ok("const T = struct {\n x: i32\n fn f(x: i32): i32 {\n return x\n }\n fn g(): i32 {\n return x\n }\n}");
         Assert.IsType<TypedName>(((TypedReturn)program.Functions[0].Body[0]).Value);
         Assert.IsType<TypedField>(((TypedReturn)program.Functions[1].Body[0]).Value);
     }
@@ -105,13 +105,13 @@ public class StructTests
     [Fact]
     public void ExpressionReturnInferenceHandlesForwardMethodReferences()
     {
-        var program = Analyze.Ok("type T struct {\n x: f32\n fn a() => self.b()\n fn b() => x\n}");
+        var program = Analyze.Ok("const T = struct {\n x: f32\n fn a() => self.b()\n fn b() => x\n}");
         Assert.All(program.Functions, function => Assert.Equal(LumenType.F32, function.ReturnType));
     }
 
     [Fact]
     public void ExpressionReturnInferenceRejectsCycles() =>
-        Assert.Contains("LUM1042", Analyze.Codes("type T struct {\n fn a() => self.b()\n fn b() => self.a()\n}"));
+        Assert.Contains("LUM1042", Analyze.Codes("const T = struct {\n fn a() => self.b()\n fn b() => self.a()\n}"));
 
     [Theory]
     [InlineData("x(1)", "LUM1043")]
@@ -120,24 +120,24 @@ public class StructTests
     [InlineData("x(1.0), y(2)", "LUM1020")]
     [InlineData("x(self.x), y(2)", "LUM1037")]
     public void InvalidConstructorInitializersAreDiagnosed(string initializers, string code) =>
-        Assert.Contains(code, Analyze.Codes("type T struct {\n x: i32\n y: i32\n fn construct(): " + initializers + " {}\n}"));
+        Assert.Contains(code, Analyze.Codes("const T = struct {\n x: i32\n y: i32\n fn construct(): " + initializers + " {}\n}"));
 
     [Theory]
     [InlineData("T.construct()", "LUM1004")]
     [InlineData("T.construct(1.0)", "LUM1020")]
     [InlineData("let t = T{1}\nt.construct(2)", "LUM1034")]
     public void ConstructorCallsAreChecked(string call, string code) =>
-        Assert.Contains(code, Analyze.Codes("type T struct {\n x: i32\n fn construct(n: i32): x(n) {}\n}\n" + call));
+        Assert.Contains(code, Analyze.Codes("const T = struct {\n x: i32\n fn construct(n: i32): x(n) {}\n}\n" + call));
 
     [Fact]
     public void ConstMethodCanMutateAnIndependentCopy()
     {
-        Analyze.Ok("type T struct {\n x: i32\n fn change() {\n x = 2\n }\n const fn f() {\n let copy = self\n copy.change()\n }\n}");
+        Analyze.Ok("const T = struct {\n x: i32\n fn change() {\n x = 2\n }\n const fn f() {\n let copy = self\n copy.change()\n }\n}");
     }
 
     [Fact]
     public void BareFieldOutsideInstanceMethodIsUnknown() =>
-        Assert.Contains("LUM1001", Analyze.Codes("type T struct {\n x: i32\n static fn f() => x\n}"));
+        Assert.Contains("LUM1001", Analyze.Codes("const T = struct {\n x: i32\n static fn f() => x\n}"));
 
     [Theory]
     [InlineData("static fn construct(): x(1) {}")]
@@ -145,34 +145,34 @@ public class StructTests
     [InlineData("fn construct(): x(1) { return }")]
     [InlineData("fn construct() {}")]
     public void InvalidConstructorsAreDiagnosed(string method) =>
-        Assert.Contains("LUM1043", Analyze.Codes("type T struct {\n x: i32\n" + method + "\n}"));
+        Assert.Contains("LUM1043", Analyze.Codes("const T = struct {\n x: i32\n" + method + "\n}"));
 
     [Fact]
     public void ConstructorFactoryHasStructReturnType()
     {
-        var program = Analyze.Ok("type T struct {\n x: i32\n fn construct(value: i32): x(value) {}\n}\nlet t = T.construct(1)");
+        var program = Analyze.Ok("const T = struct {\n x: i32\n fn construct(value: i32): x(value) {}\n}\nlet t = T.construct(1)");
         Assert.Equal("T", program.Functions[0].ReturnType.Name);
     }
 
     [Fact]
     public void SelfCannotBeReassigned() =>
-        Assert.Contains("LUM1033", Analyze.Codes("type T struct {\n a: u8\n fn f() {\n self = T{1}\n }\n}"));
+        Assert.Contains("LUM1033", Analyze.Codes("const T = struct {\n a: u8\n fn f() {\n self = T{1}\n }\n}"));
 
     [Fact]
     public void SelfIsUnavailableInStaticMethodsAndFunctions()
     {
-        Assert.Contains("LUM1037", Analyze.Codes("type T struct {\n a: u8\n static fn f(): u8 {\n return self.a\n }\n}"));
+        Assert.Contains("LUM1037", Analyze.Codes("const T = struct {\n a: u8\n static fn f(): u8 {\n return self.a\n }\n}"));
         Assert.Contains("LUM1037", Analyze.Codes("fn f(): u8 {\n return self.a\n}"));
     }
 
     [Theory]
-    [InlineData("type T struct {\n a: u8\n}\ntype T struct {\n b: u8\n}", "LUM1002")]
-    [InlineData("type i32 struct {\n a: u8\n}", "LUM1002")]
-    [InlineData("type T struct {\n a: u8\n a: u8\n}", "LUM1036")]
-    [InlineData("type T struct {\n fn f() {\n}\n fn f() {\n}\n}", "LUM1036")]
-    [InlineData("type T struct {\n a: Nope\n}", "LUM1008")]
-    [InlineData("type U struct {\n a: u8\n}\ntype T struct {\n u: U\n}", "LUM1035")]
-    [InlineData("fn f() {\n type T struct {\n a: u8\n }\n}", "LUM1012")]
+    [InlineData("const T = struct {\n a: u8\n}\nconst T = struct {\n b: u8\n}", "LUM1002")]
+    [InlineData("const i32 = struct {\n a: u8\n}", "LUM1002")]
+    [InlineData("const T = struct {\n a: u8\n a: u8\n}", "LUM1036")]
+    [InlineData("const T = struct {\n fn f() {\n}\n fn f() {\n}\n}", "LUM1036")]
+    [InlineData("const T = struct {\n a: Nope\n}", "LUM1008")]
+    [InlineData("const U = struct {\n a: u8\n}\nconst T = struct {\n u: U\n}", "LUM1035")]
+    [InlineData("fn f() {\n const T = struct {\n a: u8\n }\n}", "LUM1012")]
     public void InvalidDeclarationsReportCode(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
 
@@ -187,5 +187,5 @@ public class StructTests
     [Fact]
     public void DifferentStructsAreDifferentTypes() =>
         Assert.Contains("LUM1020", Analyze.Codes(
-            "type A struct {\n x: u8\n}\ntype B struct {\n x: u8\n}\nlet a: A = B{1}"));
+            "const A = struct {\n x: u8\n}\nconst B = struct {\n x: u8\n}\nlet a: A = B{1}"));
 }

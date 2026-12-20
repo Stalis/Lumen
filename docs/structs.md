@@ -3,7 +3,7 @@
 Status: provisional implementation decisions, not a finalized language contract.
 
 ```
-type RGBColor struct {
+const RGBColor = struct {
     r: u8
     static fn black(): RGBColor { return RGBColor{0, 0, 0} }
     fn addRed(a: u8) { self.r += a }
@@ -12,7 +12,7 @@ type RGBColor struct {
 
 | Topic | Rule |
 | --- | --- |
-| Declaration | Top-level only. Members (fields, `fn`, `static fn`) are newline-separated. Struct types are nominal. Names may not clash with builtin types or other structs (`LUM1002`); duplicate fields/methods are `LUM1036`. |
+| Declaration | Top-level only: `const Name = struct { ... }`. Members (fields, `fn`, `static fn`) are newline-separated. Struct types are nominal; `const Alias = Name` aliases the same nominal type. Names may not clash with builtin types or other `const` declarations (`LUM1002`); duplicate fields/methods are `LUM1036`. |
 | Fields | Scalar types (`i8..i64`, `u8..u64`, `usize`, `f32`, `f64`, `bool`, `string`) and fixed-size arrays `[N]T`; nested struct/interface fields are `LUM1035` (not supported yet). |
 | Literal | `T{a, b, c}` is positional: all fields, in declaration order (`LUM1032` otherwise). Values are typed like `let` initializers (literals take the field type). |
 | Access | `value.field`, unknown field `LUM1030`. Instance methods also resolve bare field names after parameters and locals; these shadow fields. |
@@ -28,7 +28,7 @@ type RGBColor struct {
 
 ## Interfaces (provisional)
 
-`type Name interface { ... }` declares a top-level, newline-separated set of bodyless instance method signatures. Signatures may start with `pub` and `const`; fields, static methods, bodies and initializer lists are not allowed. An omitted return type means `void`.
+`const Name = interface { ... }` declares a top-level, newline-separated set of bodyless instance method signatures. Signatures may start with `pub` and `const`; fields, static methods, bodies and initializer lists are not allowed. An omitted return type means `void`.
 
 Conformance is implicit: every required method must exist as an instance method with identical parameter and return types. Parameter names and `pub` do not affect matching. A `const` requirement needs a `const` implementation; a `const` implementation also satisfies a non-const requirement. Structs may also declare explicit contracts with `implements I1, I2` (optionally after a newline); each entry must name a unique interface and is checked against the same structural conformance rules (`LUM1020` on mismatch, `LUM1008` if unknown, `LUM1002` if duplicated). Interfaces can be converted to interfaces with a subset of their methods; narrowing is not supported. The empty interface accepts numeric, `bool`, `string`, struct and interface values.
 

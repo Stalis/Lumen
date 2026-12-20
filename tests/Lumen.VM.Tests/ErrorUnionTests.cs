@@ -6,7 +6,7 @@ public class ErrorUnionTests
     public void EvaluatesAndPrintsErrorUnionValues()
     {
         const string source = """
-            type Buffer struct {
+            const Buffer = struct {
                 arr: [2]i32
 
                 pub const fn get(index: usize): !i32 {

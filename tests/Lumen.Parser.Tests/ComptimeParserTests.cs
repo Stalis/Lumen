@@ -52,7 +52,7 @@ public class ComptimeParserTests
     public void ParsesGenericTypesLiteralsAndNestedAngleBrackets()
     {
         const string source = """
-            type Box<T: type> interface {
+            const Box<T: type> = interface {
                 const fn get(): T
             }
             let a: Span<i32, 4> = Span<i32, 4>{[1, 2, 3, 4]}

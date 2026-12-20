@@ -1,4 +1,4 @@
-type Span<T: type, Length: usize> struct {
+const Span<T: type, Length: usize> = struct {
     arr: [Length]T
 
     pub const fn get(index: usize): !T {

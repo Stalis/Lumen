@@ -1,8 +1,8 @@
-type Drawable interface {
+const Drawable = interface {
     fn draw()
 }
 
-type RGBColor struct {
+const RGBColor = struct {
     r: u8
     g: u8
     b: u8

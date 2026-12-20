@@ -10,6 +10,7 @@ public static class AstPrinter
     {
         ProgramSyntax p => Print(p),
         LetStatement s => $"(let {s.Name}{(s.Type is null ? "" : ":" + FormatType(s.Type))} {Print(s.Initializer)})",
+        ConstStatement s => $"(const {s.Name}{(s.Type is null ? "" : ":" + FormatType(s.Type))} {Print(s.Initializer)})",
         ExpressionStatement s => Print(s.Expression),
         ImportDeclaration s => $"(import {s.Module}:{s.Name})",
         ReturnStatement s => s.Value is null ? "(return)" : $"(return {Print(s.Value)})",
@@ -20,15 +21,8 @@ public static class AstPrinter
             $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
-        InterfaceDeclaration s =>
-            $"(interface {s.Name}" + string.Concat(s.Methods.Select(m => " " + Print(m))) + ")",
         InterfaceMethodSignature m =>
             $"({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}fn {m.Name} ({string.Join(" ", m.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(m.ReturnType is null ? "void" : FormatType(m.ReturnType))})",
-        StructDeclaration s =>
-            $"(struct {s.Name}"
-            + (s.Implements is { Count: > 0 } ? $" (implements {string.Join(" ", s.Implements.Select(i => i.Name))})" : "")
-            + string.Concat(s.Fields.Select(f => $" (field {f.Name}:{FormatType(f.Type)})"))
-            + string.Concat(s.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
         AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",
         MemberExpression e => $"(. {Print(e.Target)} {e.Member})",
         MethodCallExpression e => $"(mcall {Print(e.Target)} {e.Method}" + string.Concat(e.Arguments.Select(a => " " + Print(a))) + ")",
@@ -43,6 +37,7 @@ public static class AstPrinter
             + string.Concat(e.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
         InterfaceTypeExpression e =>
             "(interface" + string.Concat(e.Methods.Select(m => " " + Print(m))) + ")",
+        TypeExpression e => FormatType(e.Type),
         ArrayLiteral e => e.Elements.Count == 0
             ? "(array)"
             : $"(array {string.Join(" ", e.Elements.Select(Print))})",

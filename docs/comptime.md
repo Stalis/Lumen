@@ -30,17 +30,18 @@ comptime fn MyType(T: type): type {
 Generic declarations desugar directly to `comptime fn` returning `type`:
 
 ```lumen
-type Span<T: type, Length: usize> struct { ... }
+const Span<T: type, Length: usize> = struct { ... }
 // desugars to:
 comptime fn Span(T: type, Length: usize): type { return struct { ... } }
 ```
 
 ```lumen
-type Producer<T: type> interface { ... }
+const Producer<T: type> = interface { ... }
 // desugars to:
 comptime fn Producer(T: type): type { return interface { ... } }
 ```
 
 - `Span<i32, 4>` in type annotations and struct literals (`Span<i32, 4>{[...]}`) desugars to the same call as `Span(i32, 4)` and shares the same cached type identity.
 - Array lengths accept compile-time expressions such as `[Length]T` and `[Double(2)]i32`.
-- Generic `type` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.
+- Top-level `const` bindings evaluate compile-time values and type aliases (e.g. `const Size = 4`, `const Bytes = [4]u8`, `const IntSpan = Span(i32, 4)`).
+- Generic `const` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.

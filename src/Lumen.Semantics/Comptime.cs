@@ -227,6 +227,12 @@ internal sealed class ComptimeContext(
     public ComptimeValue? EvaluateValue(Expression expression, IReadOnlyDictionary<string, ComptimeValue>? env = null) =>
         EvaluateExpression(expression, env ?? EmptyEnv, depth: 0, callName: null);
 
+    public ComptimeValue? CoerceValue(ComptimeValue value, LumenType target, TextSpan span) =>
+        Coerce(value, target, span);
+
+    public ComptimeValue? FinalizeValue(ComptimeValue value, TextSpan span) =>
+        Finalize(value, span);
+
     private (bool Returned, ComptimeValue? Value) ExecuteBlock(
         IReadOnlyList<Statement> statements,
         Dictionary<string, ComptimeValue> env,
@@ -417,6 +423,9 @@ internal sealed class ComptimeContext(
                 registerInterface(info, interfaceExpr, snapshot);
                 return new ComptimeValue.TypeValue(info.Type);
             }
+
+            case TypeExpression typeExpr:
+                return new ComptimeValue.TypeValue(ResolveType(typeExpr.Type, env));
 
             default:
                 Report(SemanticAnalyzer.ComptimeError, $"Expression '{expression.GetType().Name}' is not supported at compile time.", expression.Span);

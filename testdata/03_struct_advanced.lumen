@@ -1,6 +1,6 @@
 import std:math
 
-type Vector3 struct {
+const Vector3 = struct {
     x: f32
     y: f32
     z: f32
@@ -17,7 +17,7 @@ type Vector3 struct {
     }
 }
 
-type Counter struct {
+const Counter = struct {
     value: i32
 
     pub fn increment() {

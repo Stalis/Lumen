@@ -1,24 +1,24 @@
-type Holdable interface {
+const Holdable = interface {
   const fn isHolding(): bool
 }
 
-type HasMaterial interface {
+const HasMaterial = interface {
   const fn material(): string
 }
 
-type Ball struct
+const Ball = struct
 	implements Holdable {
   // won't compile 
 }
 
-type Cube struct {
+const Cube = struct {
 // Can be Holdable
   const fn isHolding(): bool {
     return true
   }
 }
 
-type RubberDuck struct implements Holdable, HasMaterial {
+const RubberDuck = struct implements Holdable, HasMaterial {
 // Both Holdable and HasMaterial
   const fn material(): string {
     return "rubber"

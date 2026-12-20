@@ -41,9 +41,9 @@ public class StructParserTests
         var text = File.ReadAllText(Common.GetTestDataFile("03_struct.lumen"));
 
         Assert.Equal(
-            "(struct RGBColor (field r:u8) (field g:u8) (field b:u8)"
+            "(const RGBColor (struct (field r:u8) (field g:u8) (field b:u8)"
             + " (static (fn black () RGBColor (return (new RGBColor 0 0 0))))"
-            + " ((fn addRed (a:u8) void (+= (. self r) a))))",
+            + " ((fn addRed (a:u8) void (+= (. self r) a)))))",
             Parse(text));
     }
 
@@ -53,7 +53,7 @@ public class StructParserTests
         var result = LumenParser.ParseProgram(File.ReadAllText(Common.GetTestDataFile("03_struct_advanced.lumen")));
         Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
         Assert.StartsWith("(import std:math)", AstPrinter.Print(result.Program!));
-        var method = ((StructDeclaration)result.Program!.Statements[1]).Methods[0];
+        var method = ((StructTypeExpression)((ConstStatement)result.Program!.Statements[1]).Initializer).Methods[0];
         Assert.Equal("pub fn getX() => x", File.ReadAllText(Common.GetTestDataFile("03_struct_advanced.lumen"))
             .Substring(method.Span.Start, method.Span.Length));
     }
@@ -62,7 +62,7 @@ public class StructParserTests
     public void ParsesStructFileWithCrLf()
     {
         var text = File.ReadAllText(Common.GetTestDataFile("03_struct.lumen")).Replace("\n", "\r\n");
-        Assert.StartsWith("(struct RGBColor", Parse(text));
+        Assert.StartsWith("(const RGBColor (struct", Parse(text));
     }
 
     [Theory]
@@ -82,18 +82,18 @@ public class StructParserTests
         Assert.Equal(expected, Parse(source));
 
     [Fact]
-    public void EmptyStructParses() => Assert.Equal("(struct E)", Parse("type E struct {\n}"));
+    public void EmptyStructParses() => Assert.Equal("(const E (struct))", Parse("const E = struct {\n}"));
 
     [Theory]
-    [InlineData("type T struct {\n  x: u8\n")]
-    [InlineData("type T struct {\n  x u8\n}")]
-    [InlineData("type T {\n}")]
+    [InlineData("const T = struct {\n  x: u8\n")]
+    [InlineData("const T = struct {\n  x u8\n}")]
+    [InlineData("const T = {\n}")]
     [InlineData("let x = T{1,}")]
     [InlineData("c. = 1")]
     [InlineData("c.r =")]
     [InlineData("fn f() {\nimport std:math\n}")]
     [InlineData("fn f(): x(1) {}")]
-    [InlineData("type T struct {\nfn f(): x(1) {}\n}")]
+    [InlineData("const T = struct {\nfn f(): x(1) {}\n}")]
     public void MalformedStructSyntaxIsADiagnostic(string source)
     {
         var result = LumenParser.ParseProgram(source);

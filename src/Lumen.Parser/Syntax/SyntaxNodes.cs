@@ -23,6 +23,8 @@ public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 
 public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null) : Statement(Span);
 
+public sealed record ConstStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null) : Statement(Span);
+
 public sealed record ExpressionStatement(Expression Expression, TextSpan Span) : Statement(Span);
 
 public sealed record ImportDeclaration(string Module, string Name, TextSpan Span) : Statement(Span);
@@ -97,20 +99,10 @@ public sealed record InterfaceMethodSignature(
     string Name, IReadOnlyList<Parameter> Parameters, TypeSyntax? ReturnType,
     bool IsPublic, bool IsConst, TextSpan Span) : SyntaxNode(Span);
 
-public sealed record InterfaceDeclaration(
-    string Name, IReadOnlyList<InterfaceMethodSignature> Methods, TextSpan Span) : Statement(Span);
-
 public sealed record InterfaceReference(
     string Name,
     TextSpan Span,
     IReadOnlyList<Expression>? TypeArguments = null) : SyntaxNode(Span);
-
-public sealed record StructDeclaration(
-    string Name,
-    IReadOnlyList<FieldDeclaration> Fields,
-    IReadOnlyList<MethodDeclaration> Methods,
-    TextSpan Span,
-    IReadOnlyList<InterfaceReference>? Implements = null) : Statement(Span);
 
 /// <summary>Plain or compound assignment; Operator is null for '='.</summary>
 public sealed record AssignStatement(Expression Target, BinaryOperator? Operator, Expression Value, TextSpan Span)
@@ -140,6 +132,8 @@ public sealed record StructTypeExpression(
 public sealed record InterfaceTypeExpression(
     IReadOnlyList<InterfaceMethodSignature> Methods,
     TextSpan Span) : Expression(Span);
+
+public sealed record TypeExpression(TypeSyntax Type, TextSpan Span) : Expression(Span);
 
 public sealed record ArrayLiteral(IReadOnlyList<Expression> Elements, TextSpan Span) : Expression(Span);
 

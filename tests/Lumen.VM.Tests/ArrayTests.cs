@@ -8,7 +8,7 @@ public class ArrayTests
     public void ReadsWritesAndDeepCopiesArraysInStructs()
     {
         const string source = """
-            type Buffer struct {
+            const Buffer = struct {
                 arr: [3]i32
 
                 pub const fn get(index: usize): i32 {

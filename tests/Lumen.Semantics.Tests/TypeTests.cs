@@ -94,7 +94,7 @@ public class TypeTests
         Assert.Equal("bool", LetType("let a: bool = false").Name);
         Assert.Equal("string", LetType("let a = \"rubber\"").Name);
         Assert.Equal("string", LetType("let a: string = \"\"").Name);
-        Assert.Empty(Analyze.Codes("type S struct {\n flag: bool\n name: string\n}\nlet s = S{true, \"ok\"}\nprint(s.flag)\nprint(s.name)"));
+        Assert.Empty(Analyze.Codes("const S = struct {\n flag: bool\n name: string\n}\nlet s = S{true, \"ok\"}\nprint(s.flag)\nprint(s.name)"));
     }
 
     [Fact]

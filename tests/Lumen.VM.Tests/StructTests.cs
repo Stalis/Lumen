@@ -5,7 +5,7 @@ namespace Lumen.VM.Tests;
 public class StructTests
 {
     private const string Color = """
-        type RGBColor struct {
+        const RGBColor = struct {
             r: u8
             g: u8
             b: u8
@@ -82,7 +82,7 @@ public class StructTests
                 print(x)
                 return x
             }
-            type T struct {
+            const T = struct {
                 x: i32
                 y: i32
                 fn construct(): y(value(2)), x(value(1)) {
