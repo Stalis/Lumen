@@ -97,10 +97,21 @@ public static class SemanticAnalyzer
         bool IsComptime = false,
         HashSet<int>? InferredBorrowParams = null);
 
+    private sealed record GenericFunctionTemplate(
+        string Name,
+        FunctionDeclaration Declaration,
+        LumenType? SelfType,
+        bool IsConst,
+        IReadOnlyDictionary<string, ComptimeValue>? BaseEnv);
+
     public static AnalysisResult Analyze(ProgramSyntax program, IComptimeExecutor? comptimeExecutor = null)
     {
         var diagnostics = new List<Diagnostic>();
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
+        var genericFunctions = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
+        var genericMethods = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
+        var allOwnershipDecisions = new List<OwnershipDecision>();
+        var nameToSigIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
         var compiled = new List<TypedFunction?>();
         var pendingCompile = new Queue<int>();
@@ -185,6 +196,20 @@ public static class SemanticAnalyzer
                     continue;
                 }
 
+                var qualified = $"{structName}.{function.Name}";
+                if (function.Parameters.Any(p => p.IsComptime))
+                {
+                    if (isConstructor || function.Name == "deinit")
+                    {
+                        Report(diagnostics, ComptimeError, $"'{function.Name}' cannot have comptime parameters.", method.Span);
+                        continue;
+                    }
+                    genericMethods[qualified] = new GenericFunctionTemplate(
+                        qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env);
+                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst);
+                    continue;
+                }
+
                 var parameterTypes = function.Parameters
                     .Select(p => comptime.ResolveType(p.Type, env))
                     .ToArray();
@@ -192,7 +217,6 @@ public static class SemanticAnalyzer
                     ? LumenType.Void
                     : comptime.ResolveType(function.ReturnType, env);
 
-                var qualified = $"{structName}.{function.Name}";
                 var signature = new Signature(
                     ordered.Count, qualified, function, parameterTypes, returnType,
                     method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
@@ -246,12 +270,178 @@ public static class SemanticAnalyzer
                 }
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var parameter in method.Parameters)
+                {
+                    if (parameter.IsComptime)
+                        Report(diagnostics, ComptimeError, "Interface methods cannot have comptime parameters.", parameter.Span);
                     if (!names.Add(parameter.Name))
                         Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
+                }
                 var parameters = method.Parameters.Select(p => comptime.ResolveType(p.Type, env)).ToArray();
                 var result = method.ReturnType is null ? LumenType.Void : comptime.ResolveType(method.ReturnType, env);
                 info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
             }
+        }
+
+        (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)? InstantiateGeneric(
+            GenericFunctionTemplate template,
+            IReadOnlyList<Expression> callArgs,
+            IReadOnlyDictionary<string, ComptimeValue>? callerEnv,
+            TextSpan callSpan,
+            Func<Expression, LumenType?> inferArgType)
+        {
+            var allParams = template.Declaration.Parameters;
+            var comptimeParams = allParams.Where(p => p.IsComptime).ToList();
+            var runtimeParams = allParams.Where(p => !p.IsComptime).ToList();
+
+            var instanceEnv = template.BaseEnv is null
+                ? new Dictionary<string, ComptimeValue>(StringComparer.Ordinal)
+                : new Dictionary<string, ComptimeValue>(template.BaseEnv, StringComparer.Ordinal);
+            var comptimeValues = new List<ComptimeValue>(comptimeParams.Count);
+            List<Expression> runtimeArgs;
+
+            if (callArgs.Count == allParams.Count)
+            {
+                runtimeArgs = new List<Expression>(runtimeParams.Count);
+                for (var i = 0; i < allParams.Count; i++)
+                {
+                    var p = allParams[i];
+                    if (p.IsComptime)
+                    {
+                        var pType = comptime.ResolveType(p.Type, instanceEnv, allowMetaType: true);
+                        if (pType.Kind == TypeKind.Error)
+                            return null;
+                        var value = comptime.EvaluateValue(callArgs[i], callerEnv, pType);
+                        if (value is null)
+                            return null;
+                        if (!instanceEnv.TryAdd(p.Name, value))
+                        {
+                            Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span);
+                            return null;
+                        }
+                        comptimeValues.Add(value);
+                    }
+                    else
+                    {
+                        runtimeArgs.Add(callArgs[i]);
+                    }
+                }
+            }
+            else if (callArgs.Count == runtimeParams.Count)
+            {
+                runtimeArgs = [.. callArgs];
+                var comptimeParamMap = comptimeParams.ToDictionary(p => p.Name, StringComparer.Ordinal);
+                var inferred = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+
+                bool MatchTypePattern(TypeSyntax pattern, LumenType actual)
+                {
+                    switch (pattern)
+                    {
+                        case NamedTypeSyntax n when comptimeParamMap.ContainsKey(n.Name):
+                            var candidate = new ComptimeValue.TypeValue(actual);
+                            if (inferred.TryGetValue(n.Name, out var prev))
+                                return prev is ComptimeValue.TypeValue pt && pt.Value == actual;
+                            inferred[n.Name] = candidate;
+                            return true;
+                        case BorrowTypeSyntax b when actual.IsBorrow && actual.InnerType is { } bInner:
+                            return MatchTypePattern(b.Target, bInner);
+                        case RcTypeSyntax rc when actual.IsRc && actual.InnerType is { } rInner:
+                            return MatchTypePattern(rc.Target, rInner);
+                        case ArrayTypeSyntax arr when actual.IsArray && actual.ElementType is { } elem:
+                            if (arr.Length is NameExpression lenName && comptimeParamMap.ContainsKey(lenName.Name))
+                            {
+                                var lenVal = new ComptimeValue.IntValue(actual.ArrayLength, LumenType.Usize);
+                                if (inferred.TryGetValue(lenName.Name, out var prevLen))
+                                {
+                                    if (prevLen is not ComptimeValue.IntValue pi || pi.Value != actual.ArrayLength)
+                                        return false;
+                                }
+                                else
+                                    inferred[lenName.Name] = lenVal;
+                            }
+                            return MatchTypePattern(arr.Element, elem);
+                        default:
+                            return true;
+                    }
+                }
+
+                for (var i = 0; i < runtimeParams.Count; i++)
+                {
+                    var argType = inferArgType(runtimeArgs[i]);
+                    if (argType is null || argType.Kind == TypeKind.Error)
+                        return null;
+                    if (!MatchTypePattern(runtimeParams[i].Type, argType))
+                    {
+                        Report(diagnostics, TypeMismatch, $"Conflicting inferred comptime arguments for '{template.Name}'.", callSpan);
+                        return null;
+                    }
+                }
+
+                foreach (var p in comptimeParams)
+                {
+                    if (!inferred.TryGetValue(p.Name, out var value))
+                    {
+                        Report(diagnostics, WrongArgumentCount,
+                            $"Cannot infer comptime parameter '{p.Name}' of '{template.Name}'; pass it explicitly.",
+                            callSpan);
+                        return null;
+                    }
+                    instanceEnv[p.Name] = value;
+                    comptimeValues.Add(value);
+                }
+            }
+            else
+            {
+                Report(diagnostics, WrongArgumentCount,
+                    $"'{template.Name}' takes {allParams.Count} argument(s) (or {runtimeParams.Count} when comptime parameters are inferred), got {callArgs.Count}.",
+                    callSpan);
+                return null;
+            }
+
+            var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
+            if (signatures.TryGetValue(canonicalName, out var existingSig))
+                return (existingSig, runtimeArgs);
+
+            var resolvedParams = runtimeParams
+                .Select(p => comptime.ResolveType(p.Type, instanceEnv))
+                .ToArray();
+            var resolvedReturn = template.Declaration.ReturnType is null
+                ? LumenType.Void
+                : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
+            var syntheticDecl = template.Declaration with { Name = canonicalName, Parameters = runtimeParams };
+            var newSig = new Signature(
+                ordered.Count, canonicalName, syntheticDecl, resolvedParams, resolvedReturn,
+                template.SelfType, template.IsConst, null, instanceEnv);
+            var idx = AddSignature(newSig);
+            nameToSigIndex[canonicalName] = idx;
+            newSig = ordered[idx];
+
+            // Run single-function ownership inference so generic functions auto-borrow owning types just like concrete ones.
+            var candidateInfo = new OwnershipInference.ParamCandidate(
+                0, canonicalName, syntheticDecl, newSig.ParameterTypes, newSig.SelfType,
+                new Dictionary<string, int>(StringComparer.Ordinal) { [canonicalName] = 0 }, structs);
+            var (infModes, infFlags, infDecisions) = OwnershipInference.Infer([candidateInfo]);
+            allOwnershipDecisions.AddRange(infDecisions);
+            HashSet<int>? inferredBorrows = null;
+            LumenType[]? updatedParams = null;
+            for (var p = 0; p < newSig.ParameterTypes.Count; p++)
+            {
+                if (!infFlags[0][p] || infModes[0][p] == OwnershipMode.Owned)
+                    continue;
+                updatedParams ??= [.. newSig.ParameterTypes];
+                updatedParams[p] = LumenType.Borrow(newSig.ParameterTypes[p], infModes[0][p] == OwnershipMode.BorrowMut);
+                inferredBorrows ??= [];
+                inferredBorrows.Add(p);
+            }
+            if (updatedParams is not null)
+            {
+                newSig = newSig with { ParameterTypes = updatedParams, InferredBorrowParams = inferredBorrows };
+                ordered[idx] = newSig;
+                signatures[canonicalName] = newSig;
+            }
+
+            newSig = ResolveSignature(newSig);
+            EnqueueCompile(idx);
+            return (newSig, runtimeArgs);
         }
 
         var resolving = new HashSet<int>();
@@ -268,7 +458,8 @@ public static class SemanticAnalyzer
             }
 
             var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
-                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile);
+                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                genericFunctions, genericMethods, InstantiateGeneric);
             if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
             for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
                 inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
@@ -289,7 +480,8 @@ public static class SemanticAnalyzer
             var declaration = signature.Declaration;
             var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
                 signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
-                ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile);
+                ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                genericFunctions, genericMethods, InstantiateGeneric);
 
             var parameters = new List<TypedParameter>();
             if (signature.SelfType is { } selfType)
@@ -570,9 +762,16 @@ public static class SemanticAnalyzer
                 continue;
             }
 
-            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name))
+            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name))
             {
                 Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                continue;
+            }
+
+            if (declaration.Parameters.Any(p => p.IsComptime))
+            {
+                genericFunctions[declaration.Name] = new GenericFunctionTemplate(
+                    declaration.Name, declaration, null, false, topLevelComptimeEnv);
                 continue;
             }
 
@@ -637,7 +836,6 @@ public static class SemanticAnalyzer
             ResolveSignature(ordered[i]);
 
         // Infer ownership modes for unannotated owning (NeedsDrop) parameters before analyzing bodies.
-        var nameToSigIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < ordered.Count; i++)
             nameToSigIndex[ordered[i].Name] = i;
 
@@ -646,6 +844,7 @@ public static class SemanticAnalyzer
                 s.Index, s.Name, s.Declaration, s.ParameterTypes, s.SelfType, nameToSigIndex, structs))
             .ToList();
         var (inferredModes, isInferredParam, ownershipDecisions) = OwnershipInference.Infer(candidates);
+        allOwnershipDecisions.AddRange(ownershipDecisions);
         for (var i = 0; i < ordered.Count; i++)
         {
             var sig = ordered[i];
@@ -668,7 +867,8 @@ public static class SemanticAnalyzer
             }
         }
 
-        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
+        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile,
+            genericFunctions: genericFunctions, genericMethods: genericMethods, instantiateGeneric: InstantiateGeneric);
         var topLevelStatements = program.Statements
             .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration or WhiteboxBlockDeclaration))
             .ToList();
@@ -732,7 +932,7 @@ public static class SemanticAnalyzer
 
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)
-            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, ownershipDecisions, typedTests), []);
+            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, allOwnershipDecisions, typedTests), []);
     }
 
     // Declares top-level const struct, interface, and error set names before resolving fields, methods, or comptime calls.
@@ -878,7 +1078,7 @@ public static class SemanticAnalyzer
             bool constant;
             if (source.Struct is { } structure)
             {
-                if (!structure.Methods.TryGetValue(required.Name, out var method) || method.IsStatic || method.Name == "construct")
+                if (!structure.Methods.TryGetValue(required.Name, out var method) || method.IsStatic || method.Name == "construct" || method.FunctionIndex < 0)
                     return false;
                 var signature = signatures[$"{structure.Name}.{method.Name}"];
                 signature = resolveSignature?.Invoke(signature) ?? signature;
@@ -916,7 +1116,10 @@ public static class SemanticAnalyzer
         Func<Signature, Signature>? resolveSignature = null,
         IReadOnlyDictionary<string, ComptimeValue>? comptimeEnv = null,
         bool isComptime = false,
-        Action<int>? enqueueCompile = null)
+        Action<int>? enqueueCompile = null,
+        Dictionary<string, GenericFunctionTemplate>? genericFunctions = null,
+        Dictionary<string, GenericFunctionTemplate>? genericMethods = null,
+        Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null)
     {
         private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable, TextSpan Span = default);
         private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
@@ -2097,6 +2300,14 @@ public static class SemanticAnalyzer
                 return evaluated.ToTypedExpression(call.Span);
             }
 
+            if (genericFunctions is not null && instantiateGeneric is not null && genericFunctions.TryGetValue(call.Callee, out var genTemplate))
+            {
+                var instantiated = instantiateGeneric(genTemplate, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                if (instantiated is null)
+                    return new TypedError(call.Span);
+                return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
+            }
+
             if (!signatures.TryGetValue(call.Callee, out var signature))
             {
                 Error(UnknownFunction, $"Unknown function '{call.Callee}'.", call.Span);
@@ -2503,10 +2714,19 @@ public static class SemanticAnalyzer
                     return new TypedError(call.Span);
                 }
 
+                var staticQualified = $"{staticInfo.Name}.{call.Method}";
+                if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(staticQualified, out var genStatic))
+                {
+                    var instantiated = instantiateGeneric(genStatic, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                    if (instantiated is null)
+                        return new TypedError(call.Span);
+                    return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
+                }
+
                 if (current is not null)
-                    enqueueCompile?.Invoke(signatures[$"{staticInfo.Name}.{call.Method}"].Index);
+                    enqueueCompile?.Invoke(signatures[staticQualified].Index);
                 return FinishCall(
-                    signatures[$"{staticInfo.Name}.{call.Method}"], $"{staticInfo.Name}.{call.Method}",
+                    signatures[staticQualified], staticQualified,
                     call.Arguments, receiver: null, call.Span, allowVoid);
             }
 
@@ -2650,11 +2870,40 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
+            var methodQualified = $"{info.Name}.{call.Method}";
+            if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(methodQualified, out var genMethod))
+            {
+                var instantiated = instantiateGeneric(genMethod, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                if (instantiated is null)
+                    return new TypedError(call.Span);
+                return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, target, call.Span, allowVoid);
+            }
+
             if (current is not null)
-                enqueueCompile?.Invoke(signatures[$"{info.Name}.{call.Method}"].Index);
+                enqueueCompile?.Invoke(signatures[methodQualified].Index);
             return FinishCall(
-                signatures[$"{info.Name}.{call.Method}"], $"{info.Name}.{call.Method}",
+                signatures[methodQualified], methodQualified,
                 call.Arguments, target, call.Span, allowVoid);
+        }
+
+        private LumenType? ProbeArgType(Expression argExpr)
+        {
+            var savedBorrows = new List<ActiveBorrow>(_activeBorrows);
+            var savedOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
+            var savedMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var savedMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
+            try
+            {
+                var probed = Finalize(Infer(argExpr, allowVoid: false));
+                return probed is TypedError ? null : probed.Type;
+            }
+            finally
+            {
+                _activeBorrows = savedBorrows;
+                _borrowOrigins = savedOrigins;
+                _moved = savedMoved;
+                _movedSpans = savedMovedSpans;
+            }
         }
 
         private TypedExpression Literal(StructLiteral literal)
@@ -2671,6 +2920,10 @@ public static class SemanticAnalyzer
                     return new TypedError(literal.Span);
                 }
                 info = generated;
+            }
+            else if (comptimeEnv is not null && comptimeEnv.TryGetValue(literal.TypeName, out var boundType) && boundType is ComptimeValue.TypeValue { Value.Struct: { } envStruct })
+            {
+                info = envStruct;
             }
             else if (!structs.TryGetValue(literal.TypeName, out info))
             {

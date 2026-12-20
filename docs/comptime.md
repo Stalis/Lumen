@@ -47,6 +47,30 @@ comptime fn Producer(T: type): type { return interface { ... } }
 - Top-level `const` bindings evaluate compile-time values and type aliases (e.g. `const Size = 4`, `const Bytes = [4]u8`, `const IntSpan = Span(i32, 4)`).
 - Generic `const` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.
 
+## `comptime` parameters & generic functions/methods
+
+Functions and struct methods accept `comptime name: Type` parameters, and `<...>` parameter lists desugar directly to leading `comptime` parameters:
+
+```lumen
+fn swap<T: type>(a: &mut T, b: &mut T) {
+    let tmp = *a
+    *a = *b
+    *b = tmp
+}
+// desugars to:
+// fn swap(comptime T: type, a: &mut T, b: &mut T) { ... }
+
+fn scale(x: i32, comptime factor: i32): i32 => x * factor
+```
+
+- **Calling forms:**
+  - explicit positional: `swap(i32, &mut a, &mut b)`, `scale(7, 3)`;
+  - angle-bracket sugar: `swap<i32>(&mut a, &mut b)`, `adder.plus<10>(5)`, `Adder.pick<i32>(1, 9)`;
+  - type and array-length inference: `swap(&mut a, &mut b)`, `first(xs)` for `fn first<T: type, N: usize>(arr: [N]T): T`.
+- **Monomorphization:** each unique `(function, comptime arguments)` tuple generates a cached concrete function (`swap<i32>`, `scale<3>`, `Adder.plus<10>`). There is no runtime overhead or IR change.
+- **Ownership inference:** each monomorphized instance runs ownership inference independently, so `fn peek<T: type>(x: T): i32` auto-borrows owning structs with `deinit()` while copying POD types by value.
+- **Restrictions:** `comptime` parameters are rejected on interface methods, `construct`, and `deinit` (`LUM1050`); passing a runtime variable or effectful expression where a `comptime` argument is expected fails at compile time (`LUM1001` / `LUM1050`).
+
 ## `type` metadata (provisional)
 
 Inside `comptime` contexts, values of type `type` expose read-only metadata properties and methods (validated at semantic analysis, executed via `TypeQuery` on the shared interpreter):

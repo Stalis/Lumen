@@ -61,6 +61,17 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.Greater)
         select new ArgList(args, SpanOf(close));
 
+    private static readonly TokenListParser<TokenKind, Expression> GenericCall =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from typeArgs in GenericArgs
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        select (Expression)new CallExpression(
+            name.ToStringValue(),
+            typeArgs.Arguments.Concat(args).ToArray(),
+            Cover(SpanOf(name), SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Parameter[]> GenericParams =
         from open in Token.EqualTo(TokenKind.Less)
         from parameters in Parse.Ref(() => ParameterParser!).AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
@@ -117,6 +128,7 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
         StructLiteralParser.Try()
+            .Or(GenericCall.Try())
             .Or(Call.Try())
             .Or(Parse.Ref(() => StructTypeExpr!))
             .Or(Parse.Ref(() => InterfaceTypeExpr!))
@@ -133,14 +145,17 @@ public static class LumenParser
 
     private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
 
-    // '.member' or '.method(args)' applied to the expression on its left.
+    // '.member', '.method(args)', or '.method<T>(args)' applied to the expression on its left.
     private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> MemberSuffix =
         from dot in Token.EqualTo(TokenKind.Dot)
         from member in Token.EqualTo(TokenKind.Identifier)
-        from call in (from open in Token.EqualTo(TokenKind.LeftParen)
+        from call in (from typeArgs in GenericArgs.Select(a => (ArgList?)a).Try().OptionalOrDefault()
+                      from open in Token.EqualTo(TokenKind.LeftParen)
                       from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
                       from close in Token.EqualTo(TokenKind.RightParen)
-                      select new CallSuffix(args, SpanOf(close))).OptionalOrDefault()
+                      select new CallSuffix(
+                          typeArgs is null ? args : typeArgs.Arguments.Concat(args).ToArray(),
+                          SpanOf(close))).Try().OptionalOrDefault()
         select (Func<Expression, Expression>)(target => call is null
             ? new MemberExpression(target, member.ToStringValue(), Cover(target.Span, SpanOf(member)))
             : new MethodCallExpression(target, member.ToStringValue(), call.Arguments, Cover(target.Span, call.End)));
@@ -384,11 +399,16 @@ public static class LumenParser
         Token.EqualTo(TokenKind.Continue).Select(t => (Statement)new ContinueStatement(SpanOf(t)));
 
     private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
-        (from moveToken in Token.EqualToValue(TokenKind.Identifier, "move")
+        (from ct in Token.EqualTo(TokenKind.Comptime)
          from name in Token.EqualTo(TokenKind.Identifier)
          from colon in Token.EqualTo(TokenKind.Colon)
          from type in TypeParser
-         select new Parameter(name.ToStringValue(), type, Cover(SpanOf(moveToken), type.Span), IsMove: true)).Try()
+         select new Parameter(name.ToStringValue(), type, Cover(SpanOf(ct), type.Span), IsComptime: true)).Try()
+        .Or((from moveToken in Token.EqualToValue(TokenKind.Identifier, "move")
+             from name in Token.EqualTo(TokenKind.Identifier)
+             from colon in Token.EqualTo(TokenKind.Colon)
+             from type in TypeParser
+             select new Parameter(name.ToStringValue(), type, Cover(SpanOf(moveToken), type.Span), IsMove: true)).Try())
         .Or(from name in Token.EqualTo(TokenKind.Identifier)
             from colon in Token.EqualTo(TokenKind.Colon)
             from type in TypeParser
@@ -433,13 +453,18 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, FunctionDeclaration> FunctionDeclarationParser =
         from fn in Token.EqualTo(TokenKind.Fn)
         from name in Token.EqualTo(TokenKind.Identifier)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).Try().OptionalOrDefault()
         from open in Token.EqualTo(TokenKind.LeftParen)
         from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightParen)
         from header in FunctionHeaderParser
         from body in FunctionBodyParser
         select new FunctionDeclaration(
-            name.ToStringValue(), parameters, header.ReturnType, body.Statements, Cover(SpanOf(fn), body.End), body.Expression, header.Initializers);
+            name.ToStringValue(),
+            genericParams is null
+                ? parameters
+                : genericParams.Select(p => p with { IsComptime = true }).Concat(parameters).ToArray(),
+            header.ReturnType, body.Statements, Cover(SpanOf(fn), body.End), body.Expression, header.Initializers);
 
     private static readonly TokenListParser<TokenKind, Statement> Function =
         FunctionDeclarationParser.Select(f => (Statement)f);

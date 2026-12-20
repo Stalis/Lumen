@@ -103,7 +103,7 @@ public sealed record BinaryExpression(BinaryOperator Operator, Expression Left, 
 public sealed record CallExpression(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span)
     : Expression(Span);
 
-public sealed record Parameter(string Name, TypeSyntax Type, TextSpan Span, bool IsMove = false) : SyntaxNode(Span);
+public sealed record Parameter(string Name, TypeSyntax Type, TextSpan Span, bool IsMove = false, bool IsComptime = false) : SyntaxNode(Span);
 
 public sealed record FunctionDeclaration(
     string Name,
