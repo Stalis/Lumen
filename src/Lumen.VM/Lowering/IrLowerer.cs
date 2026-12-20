@@ -119,6 +119,9 @@ public static class IrLowerer
                     _loopFrames.Peek().Continues.Add(_instructions.Count);
                     Emit(Opcode.Jump, default, default, default, 0, cont.Span);
                     break;
+                case TypedCatchStatement catchStatement:
+                    CatchStmt(catchStatement);
+                    break;
                 case TypedAssign assign:
                     Assign(assign);
                     break;
@@ -268,6 +271,32 @@ public static class IrLowerer
             _blockLocals.Pop();
             foreach (var name in outerAdded)
                 _scope.Remove(name);
+        }
+
+        private void CatchStmt(TypedCatchStatement catchStatement)
+        {
+            var eu = Expression(catchStatement.Target)!.Value;
+            var isErr = NewRegister(null, LumenType.Bool);
+            Emit(Opcode.IsError, isErr, eu, default, 0, catchStatement.Span);
+            var endJump = _instructions.Count;
+            Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchStatement.Span);
+
+            var added = new List<string>();
+            _blockLocals.Push(added);
+            if (catchStatement.ErrorName is { } errorName)
+            {
+                var errReg = NewRegister(errorName, LumenType.String);
+                Emit(Opcode.UnwrapErr, errReg, eu, default, 0, catchStatement.Span);
+                _scope[errorName] = errReg;
+                added.Add(errorName);
+            }
+            foreach (var statement in catchStatement.Body)
+                Statement(statement);
+            _blockLocals.Pop();
+            foreach (var name in added)
+                _scope.Remove(name);
+
+            Patch(endJump, _instructions.Count);
         }
 
         private void Block(IReadOnlyList<TypedStatement> statements)
@@ -424,6 +453,45 @@ public static class IrLowerer
                     else
                         Emit(Opcode.MakeOk, okReg, Value(wrapOk.Value), default, 1, wrapOk.Span);
                     return okReg;
+
+                case TypedTry tryExpr:
+                {
+                    var eu = Expression(tryExpr.Operand)!.Value;
+                    var isErr = NewRegister(null, LumenType.Bool);
+                    Emit(Opcode.IsError, isErr, eu, default, 0, tryExpr.Span);
+                    var okJump = _instructions.Count;
+                    Emit(Opcode.JumpIfFalse, default, isErr, default, 0, tryExpr.Span);
+                    var msg = NewRegister(null, LumenType.String);
+                    Emit(Opcode.UnwrapErr, msg, eu, default, 0, tryExpr.Span);
+                    var propagated = NewRegister(null, tryExpr.ReturnUnionType);
+                    Emit(Opcode.MakeErr, propagated, msg, default, 0, tryExpr.Span);
+                    Emit(Opcode.Ret, default, propagated, default, 0, tryExpr.Span);
+                    Patch(okJump, _instructions.Count);
+                    if (tryExpr.Type.Kind == TypeKind.Void)
+                        return null;
+                    var unwrapped = NewRegister(null, tryExpr.Type);
+                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, tryExpr.Span);
+                    return unwrapped;
+                }
+
+                case TypedCatch catchExpr:
+                {
+                    var eu = Expression(catchExpr.Target)!.Value;
+                    var dst = NewRegister(null, catchExpr.Type);
+                    var isErr = NewRegister(null, LumenType.Bool);
+                    Emit(Opcode.IsError, isErr, eu, default, 0, catchExpr.Span);
+                    var okJump = _instructions.Count;
+                    Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchExpr.Span);
+                    Emit(Opcode.Copy, dst, Value(catchExpr.Fallback), default, 0, catchExpr.Span);
+                    var endJump = _instructions.Count;
+                    Emit(Opcode.Jump, default, default, default, 0, catchExpr.Span);
+                    Patch(okJump, _instructions.Count);
+                    var unwrapped = NewRegister(null, catchExpr.Type);
+                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, catchExpr.Span);
+                    Emit(Opcode.Copy, dst, unwrapped, default, 0, catchExpr.Span);
+                    Patch(endJump, _instructions.Count);
+                    return dst;
+                }
 
                 case TypedLoadType loadType:
                     if (!_typeIndices.TryGetValue(loadType.Value, out var typeIndex))

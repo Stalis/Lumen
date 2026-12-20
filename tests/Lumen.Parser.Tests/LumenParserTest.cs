@@ -178,4 +178,11 @@ public class LumenParserTests
     [InlineData("for (let i = 0; i < 5; i += 1) {\n continue\n}", "(loop (init (let i 0)) (cond (< i 5)) (step (+= i 1)) (block (continue)))")]
     [InlineData("for (; i < 5; i += 1) {\n print(i)\n}", "(loop (cond (< i 5)) (step (+= i 1)) (block (call print i)))")]
     public void ParsesUnifiedLoops(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("try s.get(0) + 1", "(+ (try (mcall s get 0)) 1)")]
+    [InlineData("let x = s.get(5) catch -1", "(let x (catch (mcall s get 5) (neg 1)))")]
+    [InlineData("s.set(5, 1) catch (err) {\n print(err)\n}", "(catch (mcall s set 5 1) (err) (block (call print err)))")]
+    [InlineData("s.set(5, 1) catch {\n print(1)\n}", "(catch (mcall s set 5 1) (block (call print 1)))")]
+    public void ParsesTryAndCatch(string source, string expected) => Assert.Equal(expected, Parse(source));
 }

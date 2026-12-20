@@ -47,6 +47,16 @@ public sealed record NameExpression(string Name, TextSpan Span) : Expression(Spa
 
 public enum UnaryOperator { Negate }
 
+public sealed record TryExpression(Expression Operand, TextSpan Span) : Expression(Span);
+
+public sealed record CatchExpression(Expression Target, Expression Fallback, TextSpan Span) : Expression(Span);
+
+public sealed record CatchStatement(
+    Expression Target,
+    string? ErrorName,
+    IReadOnlyList<Statement> Body,
+    TextSpan Span) : Statement(Span);
+
 public sealed record UnaryExpression(UnaryOperator Operator, Expression Operand, TextSpan Span) : Expression(Span);
 
 public enum BinaryOperator

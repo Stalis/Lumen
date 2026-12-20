@@ -28,6 +28,14 @@ public class ErrorUnionTests
     [InlineData("const S = struct {\n r: !i32\n}", SemanticAnalyzer.StructNotSupported)]
     [InlineData("let a: !i32 = 1\nlet b: [1]!i32 = [a]", SemanticAnalyzer.StructNotSupported)]
     [InlineData("print(error(\"bad\"))", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(): !i32 { return 1 }\nlet x = try f()", SemanticAnalyzer.TryOutsideErrorFunction)]
+    [InlineData("fn f(): !i32 { return 1 }\nfn g(): i32 { return try f() }", SemanticAnalyzer.TryOutsideErrorFunction)]
+    [InlineData("fn f(): !i32 { return try 1 }", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(): !void {}\nfn g(): !void { let x = try f() }", SemanticAnalyzer.NoValue)]
+    [InlineData("let x = 1 catch 2", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(): !void {}\nlet x = f() catch 0", SemanticAnalyzer.NoValue)]
+    [InlineData("fn f(): !i32 { return 1 }\nlet x = f() catch \"bad\"", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(): !i32 { return 1 }\nf() catch (err) {}\nprint(err)", SemanticAnalyzer.UnknownName)]
     public void RejectsInvalidErrorUnions(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
 }

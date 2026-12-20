@@ -29,6 +29,7 @@ public static class SemanticAnalyzer
     public const string NestedFunction = "LUM1012";
     public const string ReturnValueMismatch = "LUM1013";
     public const string ControlFlowOutsideLoop = "LUM1014";
+    public const string TryOutsideErrorFunction = "LUM1015";
     public const string UnknownField = "LUM1030";
     public const string UnknownMethod = "LUM1031";
     public const string WrongFieldCount = "LUM1032";
@@ -816,6 +817,8 @@ public static class SemanticAnalyzer
                         return null;
                     }
                     return new TypedContinue(cont.Span);
+                case CatchStatement catchStatement:
+                    return CatchStmt(catchStatement);
                 case AssignStatement assign:
                     return Assign(assign);
                 case FunctionDeclaration nested:
@@ -963,6 +966,45 @@ public static class SemanticAnalyzer
             }
         }
 
+        private TypedStatement? CatchStmt(CatchStatement catchStatement)
+        {
+            var target = Infer(catchStatement.Target, allowVoid: false);
+            if (target is TypedError)
+                return null;
+            if (!target.Type.IsErrorUnion)
+            {
+                Error(TypeMismatch, $"'catch' requires an error union ('!T' or '!void'), got '{target.Type}'.", catchStatement.Target.Span);
+                return null;
+            }
+
+            var added = new List<string>();
+            _blockLocals.Push(added);
+            try
+            {
+                if (catchStatement.ErrorName is { } errorName)
+                {
+                    if (errorName == PrintName || errorName == ErrorName || hasMath && errorName == "sqrt")
+                        Error(BuiltinNameReserved, $"'{errorName}' is a built-in and cannot be declared.", catchStatement.Span);
+                    else if (!_scope.TryAdd(errorName, LumenType.String))
+                        Error(DuplicateName, $"'{errorName}' is already declared.", catchStatement.Span);
+                    else
+                        added.Add(errorName);
+                }
+
+                var body = new List<TypedStatement>();
+                foreach (var statement in catchStatement.Body)
+                    if (Statement(statement) is { } typed)
+                        body.Add(typed);
+                return new TypedCatchStatement(target, catchStatement.ErrorName, body, catchStatement.Span);
+            }
+            finally
+            {
+                _blockLocals.Pop();
+                foreach (var name in added)
+                    _scope.Remove(name);
+            }
+        }
+
         private List<TypedStatement> Block(IReadOnlyList<Statement> statements)
         {
             var added = new List<string>();
@@ -1055,6 +1097,12 @@ public static class SemanticAnalyzer
                 case UnaryExpression unary:
                     return Negate(unary);
 
+                case TryExpression tryExpr:
+                    return Try(tryExpr, allowVoid);
+
+                case CatchExpression catchExpr:
+                    return Catch(catchExpr);
+
                 case BinaryExpression binary:
                     return Binary(binary);
 
@@ -1108,6 +1156,50 @@ public static class SemanticAnalyzer
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
             }
+        }
+
+        private TypedExpression Try(TryExpression tryExpr, bool allowVoid)
+        {
+            var operand = Infer(tryExpr.Operand, allowVoid: false);
+            if (operand is TypedError)
+                return operand;
+            if (!operand.Type.IsErrorUnion)
+            {
+                Error(TypeMismatch, $"'try' requires an error union ('!T' or '!void'), got '{operand.Type}'.", tryExpr.Operand.Span);
+                return new TypedError(tryExpr.Span);
+            }
+            if (!returnType.IsErrorUnion)
+            {
+                Error(TryOutsideErrorFunction, "'try' can only be used inside a function returning an error union.", tryExpr.Span);
+                return new TypedError(tryExpr.Span);
+            }
+            var payload = operand.Type.PayloadType!;
+            if (payload.Kind == TypeKind.Void && !allowVoid)
+            {
+                Error(NoValue, "'try' on '!void' does not produce a value.", tryExpr.Span);
+                return new TypedError(tryExpr.Span);
+            }
+            return new TypedTry(operand, returnType, payload, tryExpr.Span);
+        }
+
+        private TypedExpression Catch(CatchExpression catchExpr)
+        {
+            var target = Infer(catchExpr.Target, allowVoid: false);
+            if (target is TypedError)
+                return target;
+            if (!target.Type.IsErrorUnion)
+            {
+                Error(TypeMismatch, $"'catch' requires an error union ('!T' or '!void'), got '{target.Type}'.", catchExpr.Target.Span);
+                return new TypedError(catchExpr.Span);
+            }
+            var payload = target.Type.PayloadType!;
+            if (payload.Kind == TypeKind.Void)
+            {
+                Error(NoValue, "Use 'catch (err) { ... }' for '!void' values.", catchExpr.Span);
+                return new TypedError(catchExpr.Span);
+            }
+            var fallback = Coerce(Infer(catchExpr.Fallback, allowVoid: false), payload);
+            return fallback is TypedError ? fallback : new TypedCatch(target, fallback, payload, catchExpr.Span);
         }
 
         private TypedExpression Negate(UnaryExpression unary)

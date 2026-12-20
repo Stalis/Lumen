@@ -56,6 +56,9 @@ public static class AstPrinter
         StringLiteral e => e.Text,
         NameExpression e => e.Name,
         UnaryExpression e => $"({Symbol(e.Operator)} {Print(e.Operand)})",
+        TryExpression e => $"(try {Print(e.Operand)})",
+        CatchExpression e => $"(catch {Print(e.Target)} {Print(e.Fallback)})",
+        CatchStatement s => $"(catch {Print(s.Target)}{(s.ErrorName is null ? "" : $" ({s.ErrorName})")} (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))",
         BinaryExpression e => $"({Symbol(e.Operator)} {Print(e.Left)} {Print(e.Right)})",
         CallExpression e => e.Arguments.Count == 0
             ? $"(call {e.Callee})"

@@ -263,6 +263,20 @@ public static class IrInterpreter
                 registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
                 break;
             }
+            case Opcode.IsError:
+                registers[i.Dst.Index] = runtime.ErrorUnions[(int)registers[i.A.Index]].IsError ? 1L : 0L;
+                break;
+            case Opcode.UnwrapOk:
+            {
+                var okUnion = runtime.ErrorUnions[(int)registers[i.A.Index]];
+                registers[i.Dst.Index] = okUnion.PayloadType.IsStruct || okUnion.PayloadType.IsArray
+                    ? DeepCopy(runtime, okUnion.Value, okUnion.PayloadType)
+                    : okUnion.Value;
+                break;
+            }
+            case Opcode.UnwrapErr:
+                registers[i.Dst.Index] = runtime.ErrorUnions[(int)registers[i.A.Index]].Value;
+                break;
             case Opcode.BoxInterface:
                 var sourceType = function.RegisterTypes[i.A.Index];
                 var sourceValue = registers[i.A.Index];

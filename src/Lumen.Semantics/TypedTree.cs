@@ -104,6 +104,18 @@ public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, Te
 
 public sealed record TypedWrapOk(TypedExpression? Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public sealed record TypedTry(TypedExpression Operand, LumenType ReturnUnionType, LumenType Type, TextSpan Span)
+    : TypedExpression(Type, Span);
+
+public sealed record TypedCatch(TypedExpression Target, TypedExpression Fallback, LumenType Type, TextSpan Span)
+    : TypedExpression(Type, Span);
+
+public sealed record TypedCatchStatement(
+    TypedExpression Target,
+    string? ErrorName,
+    IReadOnlyList<TypedStatement> Body,
+    TextSpan Span) : TypedStatement(Span);
+
 public sealed record TypedLoadType(LumenType Value, TextSpan Span) : TypedExpression(LumenType.MetaType, Span);
 
 public sealed record TypedMakeType(

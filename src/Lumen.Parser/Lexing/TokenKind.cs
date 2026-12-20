@@ -11,6 +11,8 @@ public enum TokenKind
     Struct,
     Interface,
     Return,
+    Try,
+    Catch,
     If,
     Else,
     For,

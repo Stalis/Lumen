@@ -95,6 +95,15 @@ public enum Opcode
     /// <summary>Dst = copy of error union A (deep-copying struct/array payloads).</summary>
     CopyErrorUnion,
 
+    /// <summary>Dst (bool) = true when error union A holds an error.</summary>
+    IsError,
+
+    /// <summary>Dst (T) = Ok payload of error union A (deep-copied if struct/array).</summary>
+    UnwrapOk,
+
+    /// <summary>Dst (string) = error message string index of error union A.</summary>
+    UnwrapErr,
+
     BoxInterface,
     CopyInterface,
     CallInterface,

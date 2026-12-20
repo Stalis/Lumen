@@ -148,6 +148,9 @@ public static class LumenParser
          from operand in Parse.Ref(() => Unary!)
          select (Expression)new UnaryExpression(
              UnaryOperator.Negate, operand, Cover(SpanOf(minus), operand.Span)))
+        .Or(from tryToken in Token.EqualTo(TokenKind.Try)
+            from operand in Parse.Ref(() => Unary!)
+            select (Expression)new TryExpression(operand, Cover(SpanOf(tryToken), operand.Span)))
         .Or(Postfix);
 
     private static readonly TokenListParser<TokenKind, Expression> Multiplicative =
@@ -177,7 +180,16 @@ public static class LumenParser
             Relational,
             MakeBinary);
 
-    private static TokenListParser<TokenKind, Expression> Expr => Equality;
+    private static readonly TokenListParser<TokenKind, Expression> CatchExpr =
+        Equality.Then(left =>
+            (from kw in Token.EqualTo(TokenKind.Catch)
+             from fallback in Parse.Ref(() => CatchExpr!)
+             select (Expression)new CatchExpression(left, fallback, Cover(left.Span, fallback.Span)))
+            .Try()
+            .OptionalOrDefault()
+            .Select(caught => caught ?? left));
+
+    private static TokenListParser<TokenKind, Expression> Expr => CatchExpr;
 
     // ---- Statements --------------------------------------------------------------------------
 
@@ -551,8 +563,20 @@ public static class LumenParser
         from name in Token.EqualTo(TokenKind.Identifier)
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
+    private static readonly TokenListParser<TokenKind, Statement> CatchStatementParser =
+        from target in Equality
+        from kw in Token.EqualTo(TokenKind.Catch)
+        from errorName in (from openParen in Token.EqualTo(TokenKind.LeftParen)
+                           from name in Token.EqualTo(TokenKind.Identifier)
+                           from closeParen in Token.EqualTo(TokenKind.RightParen)
+                           select (string?)name.ToStringValue()).OptionalOrDefault()
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from body in Parse.Ref(() => BlockBody!)
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new CatchStatement(target, errorName, body, Cover(target.Span, SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -634,6 +658,11 @@ public static class LumenParser
             if (statement is LoopStatement loopStatement)
             {
                 var nested = FindInvalidDeclaration(loopStatement.Body, false);
+                if (nested is not null) return nested;
+            }
+            if (statement is CatchStatement catchStatement)
+            {
+                var nested = FindInvalidDeclaration(catchStatement.Body, false);
                 if (nested is not null) return nested;
             }
             if (statement is FunctionDeclaration function)
