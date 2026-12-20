@@ -67,7 +67,7 @@ public class ComptimeTests
         var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
         var source = File.ReadAllText(path) + """
 
-            const Producer<T: type> = interface {
+            const Producer = interface<T: type> {
                 const fn produce(): T
             }
 

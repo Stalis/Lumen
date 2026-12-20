@@ -52,7 +52,7 @@ public class ComptimeParserTests
     public void ParsesGenericTypesLiteralsAndNestedAngleBrackets()
     {
         const string source = """
-            const Box<T: type> = interface {
+            const Box = interface<T: type> {
                 const fn get(): T
             }
             let a: Span<i32, 4> = Span<i32, 4>{[1, 2, 3, 4]}
@@ -69,5 +69,13 @@ public class ComptimeParserTests
                 "(let b:Box((call Span i32 4)) a)",
                 "(let cmp (< x y))"),
             AstPrinter.Print(result.Program!));
+    }
+
+    [Fact]
+    public void RejectsGenericParametersOnPlainConstBinding()
+    {
+        var result = LumenParser.ParseProgram("const X<T: type> = 42");
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, d => d.Code == LumenParser.SyntaxErrorCode);
     }
 }

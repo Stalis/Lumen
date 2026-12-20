@@ -399,34 +399,44 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Statement> Const =
         from kw in Token.EqualTo(TokenKind.Const)
         from name in Token.EqualTo(TokenKind.Identifier)
-        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
         from type in TypeAnnotation
         from eq in Token.EqualTo(TokenKind.Equals)
         from init in Expr
-        select DesugarConst(kw, name, genericParams, type, init);
+        select DesugarConst(kw, name, type, init);
 
-    // Generic 'const Name<...> = struct/interface { ... }' desugars directly to a comptime function.
+    // 'const Name = struct<...>/interface<...> { ... }' desugars directly to a comptime function.
     private static Statement DesugarConst(
-        Token<TokenKind> kw, Token<TokenKind> name, Parameter[]? genericParams, TypeSyntax? type, Expression init)
+        Token<TokenKind> kw, Token<TokenKind> name, TypeSyntax? type, Expression init)
     {
         var fullSpan = Cover(SpanOf(kw), init.Span);
-        if (genericParams is null)
-            return new ConstStatement(name.ToStringValue(), init, fullSpan, type);
-
-        return new FunctionDeclaration(
-            name.ToStringValue(),
-            genericParams,
-            type ?? new NamedTypeSyntax("type", SpanOf(kw)),
-            [new ReturnStatement(init, init.Span)],
-            fullSpan,
-            IsComptime: true);
+        return init switch
+        {
+            StructTypeExpression { TypeParameters: { Count: > 0 } typeParams } structExpr =>
+                new FunctionDeclaration(
+                    name.ToStringValue(),
+                    typeParams,
+                    type ?? new NamedTypeSyntax("type", SpanOf(kw)),
+                    [new ReturnStatement(structExpr with { TypeParameters = null }, structExpr.Span)],
+                    fullSpan,
+                    IsComptime: true),
+            InterfaceTypeExpression { TypeParameters: { Count: > 0 } typeParams } ifaceExpr =>
+                new FunctionDeclaration(
+                    name.ToStringValue(),
+                    typeParams,
+                    type ?? new NamedTypeSyntax("type", SpanOf(kw)),
+                    [new ReturnStatement(ifaceExpr with { TypeParameters = null }, ifaceExpr.Span)],
+                    fullSpan,
+                    IsComptime: true),
+            _ => new ConstStatement(name.ToStringValue(), init, fullSpan, type),
+        };
     }
 
     private static readonly TokenListParser<TokenKind, Expression> StructTypeExpr =
         from kw in Token.EqualTo(TokenKind.Struct)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
         from body in StructBodyParser
         select (Expression)new StructTypeExpression(
-            body.Fields, body.Methods, Cover(SpanOf(kw), body.End), body.Implements);
+            body.Fields, body.Methods, Cover(SpanOf(kw), body.End), body.Implements, genericParams);
 
     private static readonly TokenListParser<TokenKind, InterfaceMethodSignature> InterfaceMethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
@@ -464,8 +474,9 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, Expression> InterfaceTypeExpr =
         from kw in Token.EqualTo(TokenKind.Interface)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
         from body in InterfaceBodyParser
-        select (Expression)new InterfaceTypeExpression(body.Methods, Cover(SpanOf(kw), body.End));
+        select (Expression)new InterfaceTypeExpression(body.Methods, Cover(SpanOf(kw), body.End), genericParams);
 
     // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
 

@@ -127,11 +127,13 @@ public sealed record StructTypeExpression(
     IReadOnlyList<FieldDeclaration> Fields,
     IReadOnlyList<MethodDeclaration> Methods,
     TextSpan Span,
-    IReadOnlyList<InterfaceReference>? Implements = null) : Expression(Span);
+    IReadOnlyList<InterfaceReference>? Implements = null,
+    IReadOnlyList<Parameter>? TypeParameters = null) : Expression(Span);
 
 public sealed record InterfaceTypeExpression(
     IReadOnlyList<InterfaceMethodSignature> Methods,
-    TextSpan Span) : Expression(Span);
+    TextSpan Span,
+    IReadOnlyList<Parameter>? TypeParameters = null) : Expression(Span);
 
 public sealed record TypeExpression(TypeSyntax Type, TextSpan Span) : Expression(Span);
 

@@ -405,6 +405,8 @@ internal sealed class ComptimeContext(
 
             case StructTypeExpression structExpr:
             {
+                if (structExpr.TypeParameters is { Count: > 0 })
+                    return FailNull(SemanticAnalyzer.ComptimeError, "Parameterized struct expressions must be bound with 'const Name = struct<...> { ... }'.", structExpr.Span);
                 var snapshot = new Dictionary<string, ComptimeValue>(env, StringComparer.Ordinal);
                 var name = callName ?? $"<struct@{structExpr.Span.Start}>";
                 var info = new StructInfo(name);
@@ -416,6 +418,8 @@ internal sealed class ComptimeContext(
 
             case InterfaceTypeExpression interfaceExpr:
             {
+                if (interfaceExpr.TypeParameters is { Count: > 0 })
+                    return FailNull(SemanticAnalyzer.ComptimeError, "Parameterized interface expressions must be bound with 'const Name = interface<...> { ... }'.", interfaceExpr.Span);
                 var snapshot = new Dictionary<string, ComptimeValue>(env, StringComparer.Ordinal);
                 var name = callName ?? $"<interface@{interfaceExpr.Span.Start}>";
                 var info = new InterfaceInfo(name);

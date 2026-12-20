@@ -30,13 +30,13 @@ comptime fn MyType(T: type): type {
 Generic declarations desugar directly to `comptime fn` returning `type`:
 
 ```lumen
-const Span<T: type, Length: usize> = struct { ... }
+const Span = struct<T: type, Length: usize> { ... }
 // desugars to:
 comptime fn Span(T: type, Length: usize): type { return struct { ... } }
 ```
 
 ```lumen
-const Producer<T: type> = interface { ... }
+const Producer = interface<T: type> { ... }
 // desugars to:
 comptime fn Producer(T: type): type { return interface { ... } }
 ```
