@@ -15,15 +15,17 @@ public static class IrLowerer
     public static IrProgram Lower(TypedProgram program)
     {
         var functions = new List<IrFunction>();
+        var strings = new List<string>();
+        var stringIndices = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        var main = new Builder("main", program, parameters: []);
+        var main = new Builder("main", program, parameters: [], strings, stringIndices);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
         functions.Add(main.Build());
 
         foreach (var function in program.Functions)
         {
-            var builder = new Builder(function.Name, program, function.Parameters);
+            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.Emit(Opcode.RetVoid, default, default, default, 0, function.Span);
@@ -31,7 +33,7 @@ public static class IrLowerer
         }
 
         // Index 0 is main; HIR function i is IR function i + 1.
-        return new IrProgram(functions);
+        return new IrProgram(functions, strings);
     }
 
     private sealed class Builder
@@ -39,16 +41,25 @@ public static class IrLowerer
         private readonly string _name;
         private readonly TypedProgram _program;
         private readonly int _parameterCount;
+        private readonly List<string> _strings;
+        private readonly Dictionary<string, int> _stringIndices;
         private readonly List<Instruction> _instructions = [];
         private readonly List<string?> _names = [];
         private readonly List<LumenType> _types = [];
         private readonly Dictionary<string, Register> _scope = new(StringComparer.Ordinal);
 
-        public Builder(string name, TypedProgram program, IReadOnlyList<TypedParameter> parameters)
+        public Builder(
+            string name,
+            TypedProgram program,
+            IReadOnlyList<TypedParameter> parameters,
+            List<string> strings,
+            Dictionary<string, int> stringIndices)
         {
             _name = name;
             _program = program;
             _parameterCount = parameters.Count;
+            _strings = strings;
+            _stringIndices = stringIndices;
             foreach (var parameter in parameters)
                 _scope[parameter.Name] = NewRegister(parameter.Name, parameter.Type);
         }
@@ -152,6 +163,22 @@ public static class IrLowerer
                     var real = NewRegister(null, f.Type);
                     Emit(Opcode.LoadConst, real, default, default, BitConverter.DoubleToInt64Bits(f.Value), f.Span);
                     return real;
+
+                case TypedBool b:
+                    var boolean = NewRegister(null, b.Type);
+                    Emit(Opcode.LoadConst, boolean, default, default, b.Value ? 1L : 0L, b.Span);
+                    return boolean;
+
+                case TypedString s:
+                    if (!_stringIndices.TryGetValue(s.Value, out var stringIndex))
+                    {
+                        stringIndex = _strings.Count;
+                        _strings.Add(s.Value);
+                        _stringIndices[s.Value] = stringIndex;
+                    }
+                    var str = NewRegister(null, s.Type);
+                    Emit(Opcode.LoadConst, str, default, default, stringIndex, s.Span);
+                    return str;
 
                 case TypedName name:
                     return _scope[name.Name];

@@ -26,6 +26,14 @@ public static class LumenParser
         Token.EqualTo(TokenKind.FloatLiteral)
              .Select(t => (Expression)new FloatLiteral(t.ToStringValue(), SpanOf(t)));
 
+    private static readonly TokenListParser<TokenKind, Expression> Bool =
+        Token.EqualTo(TokenKind.True).Select(t => (Expression)new BoolLiteral(true, SpanOf(t)))
+             .Or(Token.EqualTo(TokenKind.False).Select(t => (Expression)new BoolLiteral(false, SpanOf(t))));
+
+    private static readonly TokenListParser<TokenKind, Expression> String =
+        Token.EqualTo(TokenKind.StringLiteral)
+             .Select(t => (Expression)new StringLiteral(t.ToStringValue(), SpanOf(t)));
+
     private static readonly TokenListParser<TokenKind, Expression> Name =
         Token.EqualTo(TokenKind.Identifier)
              .Select(t => (Expression)new NameExpression(t.ToStringValue(), SpanOf(t)));
@@ -51,7 +59,7 @@ public static class LumenParser
         select inner;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Parenthesized);
+        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Bool).Or(String).Or(Parenthesized);
 
     private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
 
@@ -212,10 +220,23 @@ public static class LumenParser
                      .Select(rest => rest.Prepend(first).ToArray()))
                     .OptionalOrDefault(Array.Empty<Member>());
 
+    private static readonly TokenListParser<TokenKind, InterfaceReference> InterfaceReferenceParser =
+        Token.EqualTo(TokenKind.Identifier)
+             .Select(t => new InterfaceReference(t.ToStringValue(), SpanOf(t)));
+
+    private static readonly TokenListParser<TokenKind, InterfaceReference[]> ImplementsClause =
+        (from _ in Token.EqualTo(TokenKind.NewLine).Many()
+         from kw in Token.EqualTo(TokenKind.Implements)
+         select kw)
+        .Try()
+        .IgnoreThen(InterfaceReferenceParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma)))
+        .Or(Parse.Return<TokenKind, InterfaceReference[]>([]));
+
     private static readonly TokenListParser<TokenKind, Statement> StructParser =
         from type in Token.EqualTo(TokenKind.Type)
         from name in Token.EqualTo(TokenKind.Identifier)
         from kw in Token.EqualTo(TokenKind.Struct)
+        from implements in ImplementsClause
         from open in Token.EqualTo(TokenKind.LeftBrace)
         from _ in Token.EqualTo(TokenKind.NewLine).Many()
         from members in MemberList
@@ -225,7 +246,8 @@ public static class LumenParser
             name.ToStringValue(),
             members.OfType<FieldMember>().Select(m => m.Field).ToArray(),
             members.OfType<MethodMember>().Select(m => m.Method).ToArray(),
-            Cover(SpanOf(type), SpanOf(close)));
+            Cover(SpanOf(type), SpanOf(close)),
+            implements);
 
     private static readonly TokenListParser<TokenKind, InterfaceMethodSignature> InterfaceMethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()

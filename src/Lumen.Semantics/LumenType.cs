@@ -5,6 +5,8 @@ public enum TypeKind
     Void,
     Struct,
     Interface,
+    Bool,
+    String,
     Int,
     Float,
 
@@ -71,15 +73,19 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType U64 = new("u64", TypeKind.Int, 64);
     public static readonly LumenType F32 = new("f32", TypeKind.Float, 32, true);
     public static readonly LumenType F64 = new("f64", TypeKind.Float, 64, true);
+    public static readonly LumenType Bool = new("bool", TypeKind.Bool);
+    public static readonly LumenType String = new("string", TypeKind.String);
     public static readonly LumenType Void = new("void", TypeKind.Void);
     public static readonly LumenType UntypedInt = new("integer literal", TypeKind.UntypedInt);
     public static readonly LumenType UntypedFloat = new("float literal", TypeKind.UntypedFloat);
     public static readonly LumenType Error = new("<error>", TypeKind.Error);
 
-    private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64];
+    private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;
+    public bool IsBool => Kind == TypeKind.Bool;
+    public bool IsString => Kind == TypeKind.String;
     public bool IsInteger => Kind == TypeKind.Int;
     public bool IsFloat => Kind == TypeKind.Float;
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;

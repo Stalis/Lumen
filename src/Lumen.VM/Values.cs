@@ -21,8 +21,12 @@ public static class Values
         BitConverter.DoubleToInt64Bits(type == LumenType.F32 ? (double)(float)value : value);
 
     /// <summary>Shortest round-trip text; finite floats always contain '.' or an exponent (3 prints as 3.0).</summary>
-    public static string Format(long raw, LumenType type)
+    public static string Format(long raw, LumenType type, IReadOnlyList<string>? strings = null)
     {
+        if (type.IsBool)
+            return raw != 0 ? "true" : "false";
+        if (type.IsString)
+            return strings?[(int)raw] ?? throw new InvalidOperationException("String table is required to format a string value.");
         if (!type.IsFloat)
             return ToInteger(raw, type).ToString(CultureInfo.InvariantCulture);
 

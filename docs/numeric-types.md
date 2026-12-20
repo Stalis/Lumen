@@ -2,7 +2,7 @@
 
 Status: provisional implementation decisions, not a finalized language contract.
 
-Types: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64`. `bool`, `usize` and casts are not implemented yet.
+Types: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64`. `usize` and casts are not implemented yet. `bool` (`true`, `false`) and `string` (double-quoted with `\\`, `\"`, `\n`, `\r`, `\t`, `\0` escapes) are supported as plain values with no arithmetic, negation, or compound assignment.
 
 | Topic | Rule |
 | --- | --- |

@@ -16,6 +16,9 @@ public enum TokenKind
     Static,
     Import,
     Pub,
+    Implements,
+    True,
+    False,
 
     // Identifiers
     Identifier,
@@ -23,6 +26,7 @@ public enum TokenKind
     // Literals
     IntegerLiteral,
     FloatLiteral,
+    StringLiteral,
 
     // Operators
     Equals,

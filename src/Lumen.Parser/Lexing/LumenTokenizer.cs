@@ -23,6 +23,9 @@ public static class LumenTokenizer
             ["static"] = TokenKind.Static,
             ["import"] = TokenKind.Import,
             ["pub"] = TokenKind.Pub,
+            ["implements"] = TokenKind.Implements,
+            ["true"] = TokenKind.True,
+            ["false"] = TokenKind.False,
         };
     
     private static readonly Tokenizer<TokenKind> Tokenizer =
@@ -32,11 +35,15 @@ public static class LumenTokenizer
             .Ignore(Character.EqualTo(' '))
             .Ignore(Character.EqualTo('\t'))
 
+            // Comments
+            .Ignore(Span.Regex(@"//[^\r\n]*"))
+
             // New lines
             .Match(Span.EqualTo("\r\n"), TokenKind.NewLine)
             .Match(Character.EqualTo('\n'), TokenKind.NewLine)
             
             // Literals
+            .Match(Span.Regex(@"""(?:[^""\\\r\n]|\\[\\""nrt0])*"""), TokenKind.StringLiteral)
             .Match(Span.Regex(@"[0-9]+\.[0-9]+"), TokenKind.FloatLiteral, requireDelimiters: true)
             .Match(Numerics.Natural, TokenKind.IntegerLiteral, requireDelimiters: true)
 

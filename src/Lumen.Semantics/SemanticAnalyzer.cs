@@ -195,6 +195,32 @@ public static class SemanticAnalyzer
         for (var i = 0; i < ordered.Count; i++)
             ResolveSignature(ordered[i]);
 
+        foreach (var declaration in program.Statements.OfType<StructDeclaration>())
+        {
+            if (!accepted.Contains(declaration) || declaration.Implements is not { Count: > 0 } implemented)
+                continue;
+            var info = structs[declaration.Name];
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var ifaceRef in implemented)
+            {
+                if (!seen.Add(ifaceRef.Name))
+                {
+                    Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span);
+                    continue;
+                }
+                var ifaceType = ResolveType(ifaceRef.Name, ifaceRef.Span, diagnostics, types);
+                if (ifaceType.Kind == TypeKind.Error)
+                    continue;
+                if (ifaceType.Interface is not { } ifaceInfo)
+                {
+                    Report(diagnostics, TypeMismatch, $"'{ifaceRef.Name}' is not an interface.", ifaceRef.Span);
+                    continue;
+                }
+                if (!Implements(info.Type, ifaceInfo, signatures, ResolveSignature))
+                    Report(diagnostics, TypeMismatch, $"'{declaration.Name}' does not implement interface '{ifaceInfo.Name}'.", ifaceRef.Span);
+            }
+        }
+
         var main = new FunctionAnalyzer(signatures, structs, types, diagnostics, current: null, LumenType.Void, hasMath);
         var topLevel = new List<TypedStatement>();
         foreach (var statement in program.Statements)
@@ -348,6 +374,72 @@ public static class SemanticAnalyzer
         return LumenType.Error;
     }
 
+    private static bool Implements(
+        LumenType source,
+        InterfaceInfo target,
+        Dictionary<string, Signature> signatures,
+        Func<Signature, Signature>? resolveSignature)
+    {
+        foreach (var required in target.Methods.Values)
+        {
+            IReadOnlyList<LumenType> parameters;
+            LumenType result;
+            bool constant;
+            if (source.Struct is { } structure)
+            {
+                if (!structure.Methods.TryGetValue(required.Name, out var method) || method.IsStatic || method.Name == "construct")
+                    return false;
+                var signature = signatures[$"{structure.Name}.{method.Name}"];
+                signature = resolveSignature?.Invoke(signature) ?? signature;
+                parameters = signature.ParameterTypes;
+                result = signature.ReturnType;
+                constant = method.IsConst;
+            }
+            else if (source.Interface is { } sourceInterface)
+            {
+                if (!sourceInterface.Methods.TryGetValue(required.Name, out var method))
+                    return false;
+                parameters = method.ParameterTypes;
+                result = method.ReturnType;
+                constant = method.IsConst;
+            }
+            else
+                return false;
+
+            if (required.IsConst && !constant || result != required.ReturnType
+                || !parameters.SequenceEqual(required.ParameterTypes))
+                return false;
+        }
+        return source.IsStruct || source.IsInterface || source.IsInteger || source.IsFloat || source.IsBool || source.IsString;
+    }
+
+    private static string UnescapeString(string raw)
+    {
+        var inner = raw.AsSpan(1, raw.Length - 2);
+        if (!inner.Contains('\\'))
+            return inner.ToString();
+        var sb = new System.Text.StringBuilder(inner.Length);
+        for (var i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] != '\\')
+            {
+                sb.Append(inner[i]);
+                continue;
+            }
+            sb.Append(inner[++i] switch
+            {
+                '\\' => '\\',
+                '"' => '"',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '0' => '\0',
+                var c => throw new InvalidOperationException($"Unexpected escape '\\{c}'."),
+            });
+        }
+        return sb.ToString();
+    }
+
     private static void Report(List<Diagnostic> diagnostics, string code, string message, TextSpan span) =>
         diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span));
 
@@ -465,6 +557,12 @@ public static class SemanticAnalyzer
                 return null;
             }
 
+            if (assign.Operator is not null && !target.Type.IsInteger && !target.Type.IsFloat)
+            {
+                Error(TypeMismatch, $"Compound assignment is not supported for type '{target.Type}'.", assign.Span);
+                return null;
+            }
+
             var coerced = Coerce(value, target.Type);
             return coerced is TypedError ? null : new TypedAssign(target, assign.Operator, coerced, assign.Span);
         }
@@ -520,6 +618,12 @@ public static class SemanticAnalyzer
                     }
 
                     return new TypedFloat(number, LumenType.UntypedFloat, literal.Span);
+
+                case BoolLiteral literal:
+                    return new TypedBool(literal.Value, literal.Span);
+
+                case StringLiteral literal:
+                    return new TypedString(UnescapeString(literal.Text), literal.Span);
 
                 case NameExpression name:
                     if (!_scope.TryGetValue(name.Name, out var type))
@@ -584,6 +688,12 @@ public static class SemanticAnalyzer
                     return f with { Value = -f.Value, Span = unary.Span };
             }
 
+            if (!operand.Type.IsInteger && !operand.Type.IsFloat && !operand.Type.IsUntyped)
+            {
+                Error(TypeMismatch, $"Cannot negate a value of type '{operand.Type}'.", unary.Span);
+                return new TypedError(unary.Span);
+            }
+
             if (operand.Type is { IsInteger: true, Signed: false })
             {
                 Error(NegateUnsigned, $"Cannot negate a value of unsigned type '{operand.Type}'.", unary.Span);
@@ -623,6 +733,12 @@ public static class SemanticAnalyzer
             if (left.Type != right.Type)
             {
                 Error(OperandMismatch, $"Operands have different types '{left.Type}' and '{right.Type}'.", binary.Span);
+                return new TypedError(binary.Span);
+            }
+
+            if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsUntyped)
+            {
+                Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for type '{left.Type}'.", binary.Span);
                 return new TypedError(binary.Span);
             }
 
@@ -866,40 +982,8 @@ public static class SemanticAnalyzer
             _ => expression,
         };
 
-        private bool Implements(LumenType source, InterfaceInfo target)
-        {
-            foreach (var required in target.Methods.Values)
-            {
-                IReadOnlyList<LumenType> parameters;
-                LumenType result;
-                bool constant;
-                if (source.Struct is { } structure)
-                {
-                    if (!structure.Methods.TryGetValue(required.Name, out var method) || method.IsStatic || method.Name == "construct")
-                        return false;
-                    var signature = signatures[$"{structure.Name}.{method.Name}"];
-                    signature = resolveSignature?.Invoke(signature) ?? signature;
-                    parameters = signature.ParameterTypes;
-                    result = signature.ReturnType;
-                    constant = method.IsConst;
-                }
-                else if (source.Interface is { } sourceInterface)
-                {
-                    if (!sourceInterface.Methods.TryGetValue(required.Name, out var method))
-                        return false;
-                    parameters = method.ParameterTypes;
-                    result = method.ReturnType;
-                    constant = method.IsConst;
-                }
-                else
-                    return false;
-
-                if (required.IsConst && !constant || result != required.ReturnType
-                    || !parameters.SequenceEqual(required.ParameterTypes))
-                    return false;
-            }
-            return source.IsStruct || source.IsInterface || source.IsInteger || source.IsFloat;
-        }
+        private bool Implements(LumenType source, InterfaceInfo target) =>
+            SemanticAnalyzer.Implements(source, target, signatures, resolveSignature);
 
         // Makes expression have exactly the target type or reports why it cannot.
         private TypedExpression Coerce(TypedExpression expression, LumenType target)

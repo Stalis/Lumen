@@ -105,7 +105,7 @@ public class LoweringTests
     [InlineData("fn print() {\n}", SemanticAnalyzer.BuiltinNameReserved)]
     [InlineData("fn f(a: i32) {\n}\nf()", SemanticAnalyzer.WrongArgumentCount)]
     [InlineData("g(1)", SemanticAnalyzer.UnknownFunction)]
-    [InlineData("fn f(a: bool) {\n}", SemanticAnalyzer.UnknownType)]
+    [InlineData("fn f(a: char) {\n}", SemanticAnalyzer.UnknownType)]
     [InlineData("fn f(): text {\n return 1\n}", SemanticAnalyzer.UnknownType)]
     [InlineData("fn f(): i32 {\n}", SemanticAnalyzer.MissingReturn)]
     [InlineData("fn f(): i32 {\n return\n}", SemanticAnalyzer.ReturnValueMismatch)]

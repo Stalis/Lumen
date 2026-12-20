@@ -22,7 +22,9 @@ public static class AstPrinter
         InterfaceMethodSignature m =>
             $"({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}fn {m.Name} ({string.Join(" ", m.Parameters.Select(p => $"{p.Name}:{p.Type}"))}) {m.ReturnType ?? "void"})",
         StructDeclaration s =>
-            $"(struct {s.Name}" + string.Concat(s.Fields.Select(f => $" (field {f.Name}:{f.Type})"))
+            $"(struct {s.Name}"
+            + (s.Implements is { Count: > 0 } ? $" (implements {string.Join(" ", s.Implements.Select(i => i.Name))})" : "")
+            + string.Concat(s.Fields.Select(f => $" (field {f.Name}:{f.Type})"))
             + string.Concat(s.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
         AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",
         MemberExpression e => $"(. {Print(e.Target)} {e.Member})",
@@ -30,6 +32,8 @@ public static class AstPrinter
         StructLiteral e => $"(new {e.TypeName}" + string.Concat(e.Values.Select(v => " " + Print(v))) + ")",
         IntegerLiteral e => e.Text,
         FloatLiteral e => e.Text,
+        BoolLiteral e => e.Value ? "true" : "false",
+        StringLiteral e => e.Text,
         NameExpression e => e.Name,
         UnaryExpression e => $"({Symbol(e.Operator)} {Print(e.Operand)})",
         BinaryExpression e => $"({Symbol(e.Operator)} {Print(e.Left)} {Print(e.Right)})",

@@ -114,4 +114,52 @@ public class InterfaceTests
         Assert.Contains("copyinterface", ir);
         Assert.Contains("callinterface", ir);
     }
+
+    [Fact]
+    public void BoolStringAndImplementsDispatchWork()
+    {
+        var source = """
+            type Holdable interface {
+                const fn isHolding(): bool
+            }
+            type HasMaterial interface {
+                const fn material(): string
+            }
+            type Cube struct {
+                const fn isHolding(): bool {
+                    return true
+                }
+            }
+            type RubberDuck struct implements Holdable, HasMaterial {
+                const fn material(): string {
+                    return "rubber"
+                }
+                const fn isHolding(): bool {
+                    return false
+                }
+            }
+            fn check(item: Holdable) {
+                print(item.isHolding())
+            }
+            fn describe(item: HasMaterial) {
+                print(item.material())
+            }
+            let cube: Holdable = Cube{}
+            let duck: RubberDuck = RubberDuck{}
+            let heldDuck: Holdable = duck
+            let matDuck: HasMaterial = duck
+            check(cube)
+            check(heldDuck)
+            describe(matDuck)
+            print("line1\n\"quoted\"\\end")
+            """;
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("true\nfalse\nrubber\nline1\n\"quoted\"\\end\n", output);
+
+        var ir = IrPrinter.Print(Pipeline.Lower(source));
+        Assert.Contains("const true", ir);
+        Assert.Contains("const false", ir);
+        Assert.Contains("const \"rubber\"", ir);
+    }
 }

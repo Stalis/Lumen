@@ -60,7 +60,16 @@ public class TypeTests
     [InlineData("let a: i32 = 1\nlet b = a + 1.5", SemanticAnalyzer.TypeMismatch)]
     [InlineData("let a: u8 = 1\nlet b = -a", SemanticAnalyzer.NegateUnsigned)]
     [InlineData("let a: u8 = -(1 + 2)", SemanticAnalyzer.NegateUnsigned)]
-    [InlineData("let a: bool = 1", SemanticAnalyzer.UnknownType)]
+    [InlineData("let a: bool = 1", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: string = 1", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: i32 = true", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: i32 = \"hi\"", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = -true", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = -\"hi\"", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = true + false", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = \"a\" + \"b\"", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = true\na += false", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a = \"a\"\na += \"b\"", SemanticAnalyzer.TypeMismatch)]
     [InlineData("fn f(x: u8) {\n}\nlet a: i32 = 1\nf(a)", SemanticAnalyzer.TypeMismatch)]
     [InlineData("fn f(): u8 {\n return 300\n}", SemanticAnalyzer.LiteralOutOfRange)]
     [InlineData("fn f(): u8 {\n let a: i32 = 1\n return a\n}", SemanticAnalyzer.TypeMismatch)]
@@ -77,6 +86,16 @@ public class TypeTests
     [Fact]
     public void PrintAcceptsAnyNumericType() =>
         Assert.Empty(Analyze.Codes("let a: u8 = 1\nlet b: f32 = 1.5\nprint(a)\nprint(b)\nprint(2)\nprint(2.5)"));
+
+    [Fact]
+    public void BoolAndStringTypingAndPrintWork()
+    {
+        Assert.Equal("bool", LetType("let a = true").Name);
+        Assert.Equal("bool", LetType("let a: bool = false").Name);
+        Assert.Equal("string", LetType("let a = \"rubber\"").Name);
+        Assert.Equal("string", LetType("let a: string = \"\"").Name);
+        Assert.Empty(Analyze.Codes("type S struct {\n flag: bool\n name: string\n}\nlet s = S{true, \"ok\"}\nprint(s.flag)\nprint(s.name)"));
+    }
 
     [Fact]
     public void NegativeLiteralIsFoldedAndRetyped()

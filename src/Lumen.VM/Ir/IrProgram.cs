@@ -36,8 +36,9 @@ public sealed record IrFunction(
 }
 
 /// <summary>All functions of a program; index 0 is the implicit <c>main</c> holding the top-level statements.</summary>
-public sealed record IrProgram(IReadOnlyList<IrFunction> Functions)
+public sealed record IrProgram(IReadOnlyList<IrFunction> Functions, IReadOnlyList<string>? StringConstants = null)
 {
+    public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IrFunction Main => Functions[0];
     public IReadOnlyList<Instruction> Instructions => Main.Instructions;
     public IReadOnlyList<string?> RegisterNames => Main.RegisterNames;

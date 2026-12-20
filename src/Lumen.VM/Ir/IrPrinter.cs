@@ -32,7 +32,7 @@ public static class IrPrinter
         var dst = $"r{i.Dst.Index}: {function.RegisterTypes[i.Dst.Index]}";
         return i.Opcode switch
         {
-            Opcode.LoadConst => $"{dst} = const {FormatConstant(i.Constant, function.RegisterTypes[i.Dst.Index])}",
+            Opcode.LoadConst => $"{dst} = const {FormatConstant(i.Constant, function.RegisterTypes[i.Dst.Index], program)}",
             Opcode.Copy => $"{dst} = copy r{i.A.Index}",
             Opcode.Neg => $"{dst} = neg r{i.A.Index}",
             Opcode.Sqrt => $"{dst} = sqrt r{i.A.Index}",
@@ -56,8 +56,33 @@ public static class IrPrinter
         };
     }
 
-    private static string FormatConstant(long raw, LumenType type) =>
-        type.IsFloat
+    private static string FormatConstant(long raw, LumenType type, IrProgram program)
+    {
+        if (type.IsBool)
+            return raw != 0 ? "true" : "false";
+        if (type.IsString)
+            return QuoteString(program.Strings[(int)raw]);
+        return type.IsFloat
             ? Values.Format(raw, type)
             : Values.ToInteger(raw, type).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string QuoteString(string value)
+    {
+        var sb = new StringBuilder(value.Length + 2).Append('"');
+        foreach (var c in value)
+        {
+            sb.Append(c switch
+            {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                '\0' => "\\0",
+                _ => c.ToString(),
+            });
+        }
+        return sb.Append('"').ToString();
+    }
 }

@@ -22,6 +22,11 @@ public sealed record IntegerLiteral(string Text, TextSpan Span) : Expression(Spa
 /// <summary>Literal text is kept as written (digits '.' digits); its float type is decided later.</summary>
 public sealed record FloatLiteral(string Text, TextSpan Span) : Expression(Span);
 
+public sealed record BoolLiteral(bool Value, TextSpan Span) : Expression(Span);
+
+/// <summary>Raw quoted literal text as written in source.</summary>
+public sealed record StringLiteral(string Text, TextSpan Span) : Expression(Span);
+
 public sealed record NameExpression(string Name, TextSpan Span) : Expression(Span);
 
 public enum UnaryOperator { Negate }
@@ -62,11 +67,14 @@ public sealed record InterfaceMethodSignature(
 public sealed record InterfaceDeclaration(
     string Name, IReadOnlyList<InterfaceMethodSignature> Methods, TextSpan Span) : Statement(Span);
 
+public sealed record InterfaceReference(string Name, TextSpan Span) : SyntaxNode(Span);
+
 public sealed record StructDeclaration(
     string Name,
     IReadOnlyList<FieldDeclaration> Fields,
     IReadOnlyList<MethodDeclaration> Methods,
-    TextSpan Span) : Statement(Span);
+    TextSpan Span,
+    IReadOnlyList<InterfaceReference>? Implements = null) : Statement(Span);
 
 /// <summary>Plain or compound assignment; Operator is null for '='.</summary>
 public sealed record AssignStatement(Expression Target, BinaryOperator? Operator, Expression Value, TextSpan Span)

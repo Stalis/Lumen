@@ -94,4 +94,41 @@ public class InterfaceTests
     [InlineData("type A interface {\n fn f(): Missing\n}", SemanticAnalyzer.UnknownType)]
     [InlineData("fn f() {\n type A interface {}\n}", SemanticAnalyzer.NestedFunction)]
     public void RejectsInvalidDeclarations(string source, string code) => Assert.Contains(code, Analyze.Codes(source));
+
+    [Fact]
+    public void AdvancedFixtureRejectsOnlyBall()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "04_interfaces_advanced.lumen");
+        var source = File.ReadAllText(path);
+        var result = Analyze.Run(source);
+        Assert.False(result.Succeeded);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal(SemanticAnalyzer.TypeMismatch, diagnostic.Code);
+        Assert.Contains("Ball", diagnostic.Message);
+        Assert.Contains("Holdable", diagnostic.Message);
+        Assert.Equal("Holdable", source.Substring(diagnostic.Span.Start, diagnostic.Span.Length));
+    }
+
+    [Theory]
+    [InlineData("type I interface {\n const fn f(): bool\n}\ntype S struct implements I {\n const fn f(): bool => true\n}", null)]
+    [InlineData("type I interface {\n fn f()\n}\ntype S struct implements I {\n fn f() {}\n}", null)]
+    [InlineData("type I interface {\n const fn f()\n}\ntype S struct implements I {\n fn f() {}\n}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("type I interface {}\ntype S struct implements I, I {}", SemanticAnalyzer.DuplicateName)]
+    [InlineData("type S struct implements Missing {}", SemanticAnalyzer.UnknownType)]
+    [InlineData("type Other struct {}\ntype S struct implements Other {}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("type S struct implements i32 {}", SemanticAnalyzer.TypeMismatch)]
+    public void ChecksImplementsClauses(string source, string? expectedCode)
+    {
+        var codes = Analyze.Codes(source);
+        if (expectedCode is null)
+            Assert.Empty(codes);
+        else
+            Assert.Contains(expectedCode, codes);
+    }
+
+    [Fact]
+    public void EmptyInterfaceAcceptsBoolAndString()
+    {
+        Assert.Empty(Analyze.Codes("type Any interface {}\nlet a: Any = true\nlet b: Any = \"rubber\""));
+    }
 }

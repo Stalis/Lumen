@@ -13,7 +13,7 @@ type RGBColor struct {
 | Topic | Rule |
 | --- | --- |
 | Declaration | Top-level only. Members (fields, `fn`, `static fn`) are newline-separated. Struct types are nominal. Names may not clash with builtin types or other structs (`LUM1002`); duplicate fields/methods are `LUM1036`. |
-| Fields | Numeric types only; nested struct fields are `LUM1035` (not supported yet). |
+| Fields | Scalar types (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `string`); nested struct fields are `LUM1035` (not supported yet). |
 | Literal | `T{a, b, c}` is positional: all fields, in declaration order (`LUM1032` otherwise). Values are typed like `let` initializers (literals take the field type). |
 | Access | `value.field`, unknown field `LUM1030`. Instance methods also resolve bare field names after parameters and locals; these shadow fields. |
 | Methods | Lowered to functions named `Type.method`. `Type.method()` calls a static method, `value.method()` an instance method (`LUM1031` unknown, `LUM1034` static/instance mix-up). `pub` is preserved but has no access effect within the current single source unit; cross-module visibility is not enforced. Expression bodies infer their return type; unannotated block bodies remain void. Cyclic inference is rejected. |
@@ -30,7 +30,7 @@ type RGBColor struct {
 
 `type Name interface { ... }` declares a top-level, newline-separated set of bodyless instance method signatures. Signatures may start with `pub` and `const`; fields, static methods, bodies and initializer lists are not allowed. An omitted return type means `void`.
 
-Conformance is implicit: every required method must exist as an instance method with identical parameter and return types. Parameter names and `pub` do not affect matching. A `const` requirement needs a `const` implementation; a `const` implementation also satisfies a non-const requirement. Interfaces can be converted to interfaces with a subset of their methods; narrowing is not supported. The empty interface accepts numeric, struct and interface values.
+Conformance is implicit: every required method must exist as an instance method with identical parameter and return types. Parameter names and `pub` do not affect matching. A `const` requirement needs a `const` implementation; a `const` implementation also satisfies a non-const requirement. Structs may also declare explicit contracts with `implements I1, I2` (optionally after a newline); each entry must name a unique interface and is checked against the same structural conformance rules (`LUM1020` on mismatch, `LUM1008` if unknown, `LUM1002` if duplicated). Interfaces can be converted to interfaces with a subset of their methods; narrowing is not supported. The empty interface accepts numeric, `bool`, `string`, struct and interface values.
 
 Interface calls dispatch to the concrete struct method, but only methods declared by the variable's interface can be called. A receiver must be a variable. Direct arithmetic and printing of interface values are not supported.
 

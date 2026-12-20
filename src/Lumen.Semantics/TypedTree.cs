@@ -35,6 +35,10 @@ public sealed record TypedInt(Int128 Value, LumenType Type, TextSpan Span) : Typ
 
 public sealed record TypedFloat(double Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public sealed record TypedBool(bool Value, TextSpan Span) : TypedExpression(LumenType.Bool, Span);
+
+public sealed record TypedString(string Value, TextSpan Span) : TypedExpression(LumenType.String, Span);
+
 public sealed record TypedName(string Name, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedUnary(TypedExpression Operand, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
