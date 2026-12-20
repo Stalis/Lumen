@@ -769,9 +769,38 @@ public static class SemanticAnalyzer
     {
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
         private readonly Stack<List<string>> _blockLocals = new();
+        private HashSet<string> _moved = new(StringComparer.Ordinal);
+        private readonly Stack<HashSet<string>> _loopOuterVars = new();
+        private bool _skipMovedCheck;
 
         private bool _hasSelf;
         private int _loopDepth;
+
+        private void ConsumeValue(TypedExpression expr)
+        {
+            if (!expr.Type.NeedsDrop)
+                return;
+            if (expr is TypedName name)
+            {
+                if (_moved.Contains(name.Name))
+                    return;
+                if (name.Name == "self" && _hasSelf)
+                {
+                    Error(CannotMove, "Cannot move out of 'self'.", name.Span);
+                    return;
+                }
+                if (_loopOuterVars.TryPeek(out var outer) && outer.Contains(name.Name))
+                {
+                    Error(UseAfterMove, $"Cannot move '{name.Name}' inside a loop because it is declared outside the loop.", name.Span);
+                    return;
+                }
+                _moved.Add(name.Name);
+            }
+            else if (expr is TypedField or TypedIndex)
+            {
+                Error(CannotMove, "Cannot move an owning value out of a field or array element.", expr.Span);
+            }
+        }
 
         public bool DeclareParameter(string name, LumenType type) => _scope.TryAdd(name, type);
 
@@ -787,11 +816,19 @@ public static class SemanticAnalyzer
 
         public TypedExpression FinalizeExpression(Expression expression) => Finalize(Infer(expression, allowVoid: false));
 
-        public TypedExpression Initializer(Expression expression, LumenType type) =>
-            Coerce(Infer(expression, allowVoid: false), type);
+        public TypedExpression Initializer(Expression expression, LumenType type)
+        {
+            var value = Coerce(Infer(expression, allowVoid: false), type);
+            ConsumeValue(value);
+            return value;
+        }
 
-        public TypedReturn ExpressionReturn(Expression expression) =>
-            new(Coerce(Infer(expression, allowVoid: false), returnType), expression.Span);
+        public TypedReturn ExpressionReturn(Expression expression)
+        {
+            var value = Coerce(Infer(expression, allowVoid: false), returnType);
+            ConsumeValue(value);
+            return new TypedReturn(value, expression.Span);
+        }
 
         // ---- Statements ----------------------------------------------------------------------
 
@@ -863,6 +900,8 @@ public static class SemanticAnalyzer
                 // Declared even if the initializer failed, to avoid cascading unknown-name errors.
                 var type = declared ?? init.Type;
                 _scope[let.Name] = type;
+                _moved.Remove(let.Name);
+                ConsumeValue(init);
                 if (_blockLocals.TryPeek(out var added))
                     added.Add(let.Name);
                 return new TypedLet(let.Name, init, let.Span);
@@ -873,7 +912,20 @@ public static class SemanticAnalyzer
 
         private TypedStatement? Assign(AssignStatement assign)
         {
-            var target = Infer(assign.Target, allowVoid: false);
+            var isPlainNameTarget = assign.Target is NameExpression && assign.Operator is null;
+            TypedExpression target;
+            var targetWasMoved = false;
+            if (isPlainNameTarget)
+            {
+                _skipMovedCheck = true;
+                try { target = Infer(assign.Target, allowVoid: false); }
+                finally { _skipMovedCheck = false; }
+                if (target is TypedName tn)
+                    targetWasMoved = _moved.Contains(tn.Name);
+            }
+            else
+                target = Infer(assign.Target, allowVoid: false);
+
             var value = Infer(assign.Value, allowVoid: false);
             if (target is TypedError)
                 return null;
@@ -903,7 +955,18 @@ public static class SemanticAnalyzer
             }
 
             var coerced = Coerce(value, target.Type);
-            return coerced is TypedError ? null : new TypedAssign(target, assign.Operator, coerced, assign.Span);
+            if (coerced is TypedError)
+                return null;
+            if (assign.Operator is null)
+            {
+                ConsumeValue(coerced);
+                if (target is TypedName lhsName)
+                {
+                    if (!(targetWasMoved && coerced is TypedName rhsName && rhsName.Name == lhsName.Name))
+                        _moved.Remove(lhsName.Name);
+                }
+            }
+            return new TypedAssign(target, assign.Operator, coerced, assign.Span);
         }
 
         private TypedStatement? Return(ReturnStatement ret)
@@ -931,14 +994,42 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            return new TypedReturn(value is null ? null : Coerce(value, returnType), ret.Span);
+            var coercedReturn = value is null ? null : Coerce(value, returnType);
+            if (coercedReturn is not null)
+                ConsumeValue(coercedReturn);
+            return new TypedReturn(coercedReturn, ret.Span);
         }
 
         private TypedStatement If(IfStatement ifStatement)
         {
             var condition = Coerce(Infer(ifStatement.Condition, allowVoid: false), LumenType.Bool);
+            var before = new HashSet<string>(_moved, StringComparer.Ordinal);
             var thenBody = Block(ifStatement.ThenBody);
-            var elseBody = ifStatement.ElseBody is null ? null : Block(ifStatement.ElseBody);
+            var thenReturns = AlwaysReturns(ifStatement.ThenBody);
+            var afterThen = new HashSet<string>(_moved, StringComparer.Ordinal);
+
+            List<TypedStatement>? elseBody = null;
+            if (ifStatement.ElseBody is not null)
+            {
+                _moved = new HashSet<string>(before, StringComparer.Ordinal);
+                elseBody = Block(ifStatement.ElseBody);
+                var elseReturns = AlwaysReturns(ifStatement.ElseBody);
+                if (thenReturns && !elseReturns)
+                {
+                    // Keep _moved from else branch.
+                }
+                else if (!thenReturns && elseReturns)
+                    _moved = afterThen;
+                else
+                    _moved.UnionWith(afterThen);
+            }
+            else
+            {
+                _moved = before;
+                if (!thenReturns)
+                    _moved.UnionWith(afterThen);
+            }
+
             return new TypedIf(condition, thenBody, elseBody, ifStatement.Span);
         }
 
@@ -952,6 +1043,8 @@ public static class SemanticAnalyzer
                 var condition = loop.Condition is null
                     ? null
                     : Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+                var outerSnapshot = new HashSet<string>(_scope.Keys, StringComparer.Ordinal);
+                _loopOuterVars.Push(outerSnapshot);
                 _loopDepth++;
                 List<TypedStatement> body;
                 try
@@ -961,6 +1054,7 @@ public static class SemanticAnalyzer
                 finally
                 {
                     _loopDepth--;
+                    _loopOuterVars.Pop();
                 }
                 var step = loop.Step is null ? null : Statement(loop.Step);
                 return new TypedLoop(init, condition, step, body, loop.Span);
@@ -969,7 +1063,10 @@ public static class SemanticAnalyzer
             {
                 _blockLocals.Pop();
                 foreach (var name in outerAdded)
+                {
                     _scope.Remove(name);
+                    _moved.Remove(name);
+                }
             }
         }
 
@@ -985,6 +1082,7 @@ public static class SemanticAnalyzer
             }
 
             var added = new List<string>();
+            var before = new HashSet<string>(_moved, StringComparer.Ordinal);
             _blockLocals.Push(added);
             try
             {
@@ -1002,13 +1100,20 @@ public static class SemanticAnalyzer
                 foreach (var statement in catchStatement.Body)
                     if (Statement(statement) is { } typed)
                         body.Add(typed);
+                if (AlwaysReturns(catchStatement.Body))
+                    _moved = before;
+                else
+                    _moved.UnionWith(before);
                 return new TypedCatchStatement(target, catchStatement.ErrorName, body, catchStatement.Span);
             }
             finally
             {
                 _blockLocals.Pop();
                 foreach (var name in added)
+                {
                     _scope.Remove(name);
+                    _moved.Remove(name);
+                }
             }
         }
 
@@ -1022,7 +1127,10 @@ public static class SemanticAnalyzer
                     typed.Add(result);
             _blockLocals.Pop();
             foreach (var name in added)
+            {
                 _scope.Remove(name);
+                _moved.Remove(name);
+            }
             return typed;
         }
 
@@ -1094,6 +1202,12 @@ public static class SemanticAnalyzer
                         }
 
                         Error(UnknownName, $"Unknown name '{name.Name}'.", name.Span);
+                        return new TypedError(name.Span);
+                    }
+
+                    if (!_skipMovedCheck && _moved.Contains(name.Name))
+                    {
+                        Error(UseAfterMove, $"Use of moved value '{name.Name}'.", name.Span);
                         return new TypedError(name.Span);
                     }
 
@@ -1427,7 +1541,12 @@ public static class SemanticAnalyzer
             }
 
             var arguments = callArguments
-                .Select((a, i) => Coerce(Infer(a, allowVoid: false), signature.ParameterTypes[i]))
+                .Select((a, i) =>
+                {
+                    var arg = Coerce(Infer(a, allowVoid: false), signature.ParameterTypes[i]);
+                    ConsumeValue(arg);
+                    return arg;
+                })
                 .ToList();
             if (receiver is not null)
                 arguments.Insert(0, receiver);
@@ -1556,7 +1675,12 @@ public static class SemanticAnalyzer
                     Error(WrongArgumentCount, $"'{call.Method}' takes exactly {interfaceMethod.ParameterTypes.Count} argument(s), got {call.Arguments.Count}.", call.Span);
                     return new TypedError(call.Span);
                 }
-                var arguments = call.Arguments.Select((a, i) => Coerce(Infer(a, false), interfaceMethod.ParameterTypes[i])).ToArray();
+                var arguments = call.Arguments.Select((a, i) =>
+                {
+                    var arg = Coerce(Infer(a, false), interfaceMethod.ParameterTypes[i]);
+                    ConsumeValue(arg);
+                    return arg;
+                }).ToArray();
                 if (interfaceMethod.ReturnType.Kind == TypeKind.Void && !allowVoid)
                 {
                     Error(NoValue, $"'{call.Method}' does not produce a value.", call.Span);
@@ -1643,7 +1767,12 @@ public static class SemanticAnalyzer
             }
 
             var values = literal.Values
-                .Select((v, i) => Coerce(Infer(v, allowVoid: false), info.Fields[i].Type))
+                .Select((v, i) =>
+                {
+                    var value = Coerce(Infer(v, allowVoid: false), info.Fields[i].Type);
+                    ConsumeValue(value);
+                    return value;
+                })
                 .ToList();
             if (isComptime)
                 EnqueueDestructors(info.Type, []);
@@ -1795,7 +1924,12 @@ public static class SemanticAnalyzer
                     return new TypedError(array.Span);
                 }
 
-                var elements = array.Elements.Select(e => Coerce(e, target.ElementType!)).ToArray();
+                var elements = array.Elements.Select(e =>
+                {
+                    var coerced = Coerce(e, target.ElementType!);
+                    ConsumeValue(coerced);
+                    return coerced;
+                }).ToArray();
                 return elements.Any(e => e is TypedError)
                     ? new TypedError(array.Span)
                     : new TypedArrayLiteral(elements, target, array.Span);

@@ -273,4 +273,125 @@ public class OwnershipTests
         var ir = IrPrinter.Print(Pipeline.Lower(source));
         Assert.Contains("drop r", ir);
     }
+
+    [Fact]
+    public void RejectsUseAfterMoveAndReassignmentRestoresLiveness()
+    {
+        const string useAfterLetMove = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            let a = Res{1}
+            let b = a
+            print(a.id)
+            """;
+        Assert.Contains(Pipeline.LowerResult(useAfterLetMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string useAfterCallMove = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            fn take(r: Res) {}
+            let a = Res{1}
+            take(a)
+            take(a)
+            """;
+        Assert.Contains(Pipeline.LowerResult(useAfterCallMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string useAfterConditionalMove = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            fn take(r: Res) {}
+            fn run(flag: bool) {
+                let a = Res{1}
+                if (flag) {
+                    take(a)
+                }
+                print(a.id)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(useAfterConditionalMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string moveInLoop = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            fn take(r: Res) {}
+            let a = Res{1}
+            for (let i = 0; i < 2; i += 1) {
+                take(a)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(moveInLoop).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string moveFromField = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            const Box = struct {
+                item: Res
+            }
+            let b = Box{Res{1}}
+            let x = b.item
+            """;
+        Assert.Contains(Pipeline.LowerResult(moveFromField).Diagnostics, d => d.Code == SemanticAnalyzer.CannotMove);
+
+        const string moveFromSelf = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+                fn bad(): Res {
+                    return self
+                }
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(moveFromSelf).Diagnostics, d => d.Code == SemanticAnalyzer.CannotMove);
+
+        const string reassignRestores = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+            fn take(r: Res) {
+                print(100 + r.id)
+            }
+            let a = Res{1}
+            take(a)
+            a = Res{2}
+            print(a.id)
+            """;
+        var (output, diagnostics) = Pipeline.Run(reassignRestores);
+        Assert.Empty(diagnostics);
+        Assert.Equal("101\n1\n2\n2\n", output);
+
+        const string earlyReturnPreservesOuter = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+            fn pick(flag: bool): Res {
+                let a = Res{7}
+                if (flag) {
+                    return a
+                }
+                print(a.id)
+                return a
+            }
+            let r = pick(false)
+            print(r.id)
+            """;
+        var (pickOutput, pickDiagnostics) = Pipeline.Run(earlyReturnPreservesOuter);
+        Assert.Empty(pickDiagnostics);
+        Assert.Equal("7\n7\n7\n", pickOutput);
+    }
 }
