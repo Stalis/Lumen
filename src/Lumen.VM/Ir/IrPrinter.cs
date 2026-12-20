@@ -17,12 +17,17 @@ public static class IrPrinter
 
     private static void Print(StringBuilder sb, IrFunction function, IrProgram program)
     {
-        sb.Append(function.Name).Append(" (registers: ").Append(function.RegisterCount).Append("):\n");
+        sb.Append(function.Name).Append(" (registers: ").Append(function.RegisterCount).Append("):");
+        if (function.HeaderComment is { } headerComment)
+            sb.Append("  // ").Append(headerComment);
+        sb.Append('\n');
         foreach (var i in function.Instructions)
         {
             sb.Append("  ").Append(Format(i, function, program));
             if (i.Opcode == Opcode.Copy && function.RegisterNames[i.Dst.Index] is { } name)
                 sb.Append("  ; ").Append(name);
+            if (i.Comment is { } comment)
+                sb.Append("  // ").Append(comment);
             sb.Append('\n');
         }
     }

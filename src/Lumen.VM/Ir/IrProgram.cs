@@ -19,7 +19,8 @@ public readonly record struct Instruction(
     TextSpan Span,
     IReadOnlyList<Register>? Args = null,
     string? Method = null,
-    IReadOnlyList<string>? CapturedNames = null);
+    IReadOnlyList<string>? CapturedNames = null,
+    string? Comment = null);
 
 /// <summary>
 /// Linear IR of one function. Parameters occupy registers r0..r(ParameterCount-1). Each register has a fixed type;
@@ -32,7 +33,8 @@ public sealed record IrFunction(
     IReadOnlyList<Instruction> Instructions,
     IReadOnlyList<string?> RegisterNames,
     IReadOnlyList<LumenType> RegisterTypes,
-    bool IsComptime = false)
+    bool IsComptime = false,
+    string? HeaderComment = null)
 {
     public int RegisterCount => RegisterNames.Count;
 }

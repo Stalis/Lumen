@@ -32,8 +32,16 @@ public static class IrLowerer
                 indexMap[i] = -1;
         }
 
+        var ownershipByFn = (program.OwnershipDecisions ?? [])
+            .GroupBy(d => d.FunctionName, StringComparer.Ordinal)
+            .ToDictionary(
+                g => g.Key,
+                g => string.Join("; ", g.Select(d =>
+                    $"{d.ParameterName}: {d.OriginalType.Name} -> {d.EffectiveType.Name} [{(d.IsExplicit ? "explicit" : "inferred")}: {d.Reason}]")),
+                StringComparer.Ordinal);
+
         var mainBorrowedScalars = CollectBorrowedScalars(program.TopLevel);
-        var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, mainBorrowedScalars, strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
+        var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, mainBorrowedScalars, strings, stringIndices, types, typeIndices, indexMap, isComptime: false, headerComment: null);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
         var entryReturnsErrorUnion = false;
@@ -57,7 +65,8 @@ public static class IrLowerer
                 continue;
             var isDestructor = function.HasSelf && function.Name.EndsWith(".deinit", StringComparison.Ordinal);
             var borrowedScalars = CollectBorrowedScalars(function.Body);
-            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
+            ownershipByFn.TryGetValue(function.Name, out var headerComment);
+            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime, headerComment);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.DropAllScopes(function.Span);
@@ -236,6 +245,7 @@ public static class IrLowerer
         private readonly TypedProgram _program;
         private readonly int _parameterCount;
         private readonly bool _isComptime;
+        private readonly string? _headerComment;
         private readonly List<string> _strings;
         private readonly Dictionary<string, int> _stringIndices;
         private readonly List<LumenType> _typesList;
@@ -266,13 +276,15 @@ public static class IrLowerer
             List<LumenType> typesList,
             Dictionary<LumenType, int> typeIndices,
             int[] indexMap,
-            bool isComptime)
+            bool isComptime,
+            string? headerComment)
         {
             _name = name;
             _program = program;
             _parameterCount = parameters.Count;
             _borrowedScalars = borrowedScalars;
             _isComptime = isComptime;
+            _headerComment = headerComment;
             _strings = strings;
             _stringIndices = stringIndices;
             _typesList = typesList;
@@ -286,14 +298,14 @@ public static class IrLowerer
                 if (_borrowedScalars.Contains(parameter.Name) && !parameter.Type.IsStruct && !parameter.Type.IsArray && !parameter.Type.IsBorrow)
                 {
                     var cell = NewRegister(null, parameter.Type);
-                    Emit(Opcode.NewRef, cell, reg, default, 0, default);
+                    Emit(Opcode.NewRef, cell, reg, default, 0, default, $"ref cell for borrowed scalar '{parameter.Name}'");
                     _refCells[parameter.Name] = cell;
                 }
                 Register? flag = null;
                 if (!isDestructor && !(hasSelf && idx == 0) && parameter.Type.NeedsDrop)
                 {
                     var paramFlag = NewRegister(null, LumenType.Bool);
-                    Emit(Opcode.LoadConst, paramFlag, default, default, 1, default);
+                    Emit(Opcode.LoadConst, paramFlag, default, default, 1, default, $"owned param '{parameter.Name}' live flag");
                     flag = paramFlag;
                 }
                 var entry = new ScopeEntry(parameter.Name, reg, parameter.Type, flag);
@@ -302,40 +314,40 @@ public static class IrLowerer
             }
         }
 
-        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime);
+        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime, _headerComment);
 
-        public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span);
+        public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span, "scope exit");
 
         public Register EmitEntryCall(int irIndex, LumenType returnType, TextSpan span)
         {
             var dst = NewRegister(null, returnType);
-            _instructions.Add(new Instruction(Opcode.Call, dst, default, default, irIndex, span, []));
+            _instructions.Add(new Instruction(Opcode.Call, dst, default, default, irIndex, span, [], Comment: "entry point"));
             return dst;
         }
 
-        public void DropAllScopes(TextSpan span) => EmitDropToDepth(0, span);
+        public void DropAllScopes(TextSpan span, string reason = "scope exit") => EmitDropToDepth(0, span, reason);
 
-        private void EmitDropToDepth(int targetDepth, TextSpan span)
+        private void EmitDropToDepth(int targetDepth, TextSpan span, string reason = "scope exit")
         {
             for (var s = _scopes.Count - 1; s >= targetDepth; s--)
-                EmitDropList(_scopes[s], span);
+                EmitDropList(_scopes[s], span, reason);
         }
 
-        private void EmitDropList(List<ScopeEntry> entries, TextSpan span)
+        private void EmitDropList(List<ScopeEntry> entries, TextSpan span, string reason)
         {
             for (var idx = entries.Count - 1; idx >= 0; idx--)
             {
                 var entry = entries[idx];
                 if (entry.LiveFlag is { } flag)
-                    EmitDropIfLive(entry.Value, flag, span);
+                    EmitDropIfLive(entry.Value, flag, span, $"drop '{entry.Name}' ({reason})");
             }
         }
 
-        private void EmitDropIfLive(Register value, Register flag, TextSpan span)
+        private void EmitDropIfLive(Register value, Register flag, TextSpan span, string dropComment)
         {
             var skip = _instructions.Count;
             Emit(Opcode.JumpIfFalse, default, flag, default, 0, span);
-            Emit(Opcode.Drop, default, value, default, 0, span);
+            Emit(Opcode.Drop, default, value, default, 0, span, dropComment);
             Emit(Opcode.LoadConst, flag, default, default, 0, span);
             Patch(skip, _instructions.Count);
         }
@@ -359,7 +371,7 @@ public static class IrLowerer
             if (!_tempScopes.TryPeek(out var temps))
                 return;
             for (var idx = temps.Count - 1; idx >= 0; idx--)
-                Emit(Opcode.Drop, default, temps[idx], default, 0, span);
+                Emit(Opcode.Drop, default, temps[idx], default, 0, span, "drop temporary");
             temps.Clear();
         }
 
@@ -369,13 +381,13 @@ public static class IrLowerer
         {
             var temps = _tempScopes.Pop();
             for (var idx = temps.Count - 1; idx >= 0; idx--)
-                Emit(Opcode.Drop, default, temps[idx], default, 0, span);
+                Emit(Opcode.Drop, default, temps[idx], default, 0, span, "drop temporary");
         }
 
         private void PopScope(TextSpan span)
         {
             var entries = _scopes[^1];
-            EmitDropList(entries, span);
+            EmitDropList(entries, span, "scope exit");
             _scopes.RemoveAt(_scopes.Count - 1);
             foreach (var entry in entries)
             {
@@ -398,7 +410,7 @@ public static class IrLowerer
                     if (_borrowedScalars.Contains(let.Name) && !let.Initializer.Type.IsStruct && !let.Initializer.Type.IsArray && !let.Initializer.Type.IsBorrow)
                     {
                         var cell = NewRegister(null, let.Initializer.Type);
-                        Emit(Opcode.NewRef, cell, value, default, 0, let.Span);
+                        Emit(Opcode.NewRef, cell, value, default, 0, let.Span, $"ref cell for borrowed scalar '{let.Name}'");
                         _refCells[let.Name] = cell;
                     }
                     else
@@ -407,7 +419,7 @@ public static class IrLowerer
                     if (let.Initializer.Type.NeedsDrop)
                     {
                         var letFlag = NewRegister(null, LumenType.Bool);
-                        Emit(Opcode.LoadConst, letFlag, default, default, 1, let.Span);
+                        Emit(Opcode.LoadConst, letFlag, default, default, 1, let.Span, $"owning local '{let.Name}' live flag");
                         flag = letFlag;
                     }
                     var letEntry = new ScopeEntry(let.Name, variable, let.Initializer.Type, flag);
@@ -422,13 +434,13 @@ public static class IrLowerer
                     break;
                 case TypedBreak brk:
                     var breakFrame = _loopFrames.Peek();
-                    EmitDropToDepth(breakFrame.BreakScopeDepth, brk.Span);
+                    EmitDropToDepth(breakFrame.BreakScopeDepth, brk.Span, "break");
                     breakFrame.Breaks.Add(_instructions.Count);
                     Emit(Opcode.Jump, default, default, default, 0, brk.Span);
                     break;
                 case TypedContinue cont:
                     var continueFrame = _loopFrames.Peek();
-                    EmitDropToDepth(continueFrame.ContinueScopeDepth, cont.Span);
+                    EmitDropToDepth(continueFrame.ContinueScopeDepth, cont.Span, "continue");
                     continueFrame.Continues.Add(_instructions.Count);
                     Emit(Opcode.Jump, default, default, default, 0, cont.Span);
                     break;
@@ -446,14 +458,14 @@ public static class IrLowerer
                     PopTempScope(expr.Span);
                     break;
                 case TypedReturn { Value: null } ret:
-                    EmitDropToDepth(0, ret.Span);
+                    EmitDropToDepth(0, ret.Span, "return");
                     Emit(Opcode.RetVoid, default, default, default, 0, ret.Span);
                     break;
                 case TypedReturn ret:
                     PushTempScope();
                     var returnValue = Value(ret.Value!);
                     PopTempScope(ret.Span);
-                    EmitDropToDepth(0, ret.Span);
+                    EmitDropToDepth(0, ret.Span, "return");
                     Emit(Opcode.Ret, default, returnValue, default, 0, ret.Span);
                     break;
                 default:
@@ -469,7 +481,7 @@ public static class IrLowerer
             if (expression.Type.NeedsDrop)
             {
                 if (expression is TypedName movedName && _entries.TryGetValue(movedName.Name, out var entry) && entry.LiveFlag is { } flag)
-                    Emit(Opcode.LoadConst, flag, default, default, 0, expression.Span);
+                    Emit(Opcode.LoadConst, flag, default, default, 0, expression.Span, $"move '{movedName.Name}' (clear live flag)");
                 else
                     ConsumeTemp(register);
                 return register;
@@ -477,19 +489,20 @@ public static class IrLowerer
             if (expression.Type.IsArray && expression is TypedName or TypedField or TypedIndex)
             {
                 var copy = NewRegister(null, expression.Type);
-                Emit(Opcode.CopyArray, copy, register, default, 0, expression.Span);
+                Emit(Opcode.CopyArray, copy, register, default, 0, expression.Span, "deep copy POD array");
                 return copy;
             }
             if (expression.Type.IsErrorUnion && expression is TypedName or TypedField or TypedIndex)
             {
                 var errorCopy = NewRegister(null, expression.Type);
-                Emit(Opcode.CopyErrorUnion, errorCopy, register, default, 0, expression.Span);
+                Emit(Opcode.CopyErrorUnion, errorCopy, register, default, 0, expression.Span, "copy error union");
                 return errorCopy;
             }
             if ((expression.Type.IsStruct || expression.Type.IsInterface) && expression is TypedName or TypedField or TypedIndex)
             {
                 var structCopy = NewRegister(null, expression.Type);
-                Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, structCopy, register, default, 0, expression.Span);
+                Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, structCopy, register, default, 0, expression.Span,
+                    expression.Type.IsStruct ? "deep copy POD struct" : "copy interface value");
                 return structCopy;
             }
             return register;
@@ -522,9 +535,9 @@ public static class IrLowerer
                     {
                         if (_entries.TryGetValue(name.Name, out var entry) && entry.LiveFlag is { } flag)
                         {
-                            EmitDropIfLive(variable, flag, assign.Span);
+                            EmitDropIfLive(variable, flag, assign.Span, $"drop old '{name.Name}' before reassignment");
                             Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
-                            Emit(Opcode.LoadConst, flag, default, default, 1, assign.Span);
+                            Emit(Opcode.LoadConst, flag, default, default, 1, assign.Span, $"restore '{name.Name}' live flag");
                         }
                         else
                             Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
@@ -560,7 +573,7 @@ public static class IrLowerer
                     {
                         var oldField = NewRegister(null, field.Type);
                         Emit(Opcode.LoadField, oldField, obj, default, field.Index, assign.Span);
-                        Emit(Opcode.Drop, default, oldField, default, 0, assign.Span);
+                        Emit(Opcode.Drop, default, oldField, default, 0, assign.Span, "drop overwritten field");
                     }
 
                     Emit(Opcode.StoreField, default, obj, operand, field.Index, assign.Span);
@@ -582,7 +595,7 @@ public static class IrLowerer
                     {
                         var oldElem = NewRegister(null, index.Type);
                         Emit(Opcode.LoadIndex, oldElem, arr, idx, 0, assign.Span);
-                        Emit(Opcode.Drop, default, oldElem, default, 0, assign.Span);
+                        Emit(Opcode.Drop, default, oldElem, default, 0, assign.Span, "drop overwritten element");
                     }
 
                     Emit(Opcode.StoreIndex, elem, arr, idx, 0, assign.Span);
@@ -768,7 +781,8 @@ public static class IrLowerer
                     {
                         var fieldHolder = Expression(borrowedField.Target)!.Value;
                         var fieldRef = NewRegister(null, borrow.Type);
-                        Emit(Opcode.NewFieldRef, fieldRef, fieldHolder, default, borrowedField.Index, borrow.Span);
+                        Emit(Opcode.NewFieldRef, fieldRef, fieldHolder, default, borrowedField.Index, borrow.Span,
+                            borrow.IsMutable ? "mutable borrow of scalar field" : "read-only borrow of scalar field");
                         return fieldRef;
                     }
                     if (borrow.Operand is TypedIndex borrowedIndex && !borrowedIndex.Type.IsStruct && !borrowedIndex.Type.IsArray)
@@ -776,7 +790,8 @@ public static class IrLowerer
                         var indexHolder = Expression(borrowedIndex.Target)!.Value;
                         var indexValue = Expression(borrowedIndex.Index)!.Value;
                         var indexRef = NewRegister(null, borrow.Type);
-                        Emit(Opcode.NewIndexRef, indexRef, indexHolder, indexValue, 0, borrow.Span);
+                        Emit(Opcode.NewIndexRef, indexRef, indexHolder, indexValue, 0, borrow.Span,
+                            borrow.IsMutable ? "mutable borrow of scalar element" : "read-only borrow of scalar element");
                         return indexRef;
                     }
                     if (borrow.Operand is TypedDeref borrowedDeref)
@@ -815,12 +830,21 @@ public static class IrLowerer
                     return null;
 
                 case TypedCall call:
+                    var argNotes = new List<string>();
                     var arguments = call.Arguments
-                        .Select((a, i) => call.HasSelf && i == 0 ? Expression(a)!.Value : Value(a))
+                        .Select((a, i) =>
+                        {
+                            if (a is TypedBorrow br)
+                                argNotes.Add($"arg {i}: {(br.IsInferred ? "auto-borrow" : "borrow")} as {br.Type.Name}");
+                            else if (a.Type.NeedsDrop && !(call.HasSelf && i == 0))
+                                argNotes.Add($"arg {i}: move {a.Type.Name}");
+                            return call.HasSelf && i == 0 ? Expression(a)!.Value : Value(a);
+                        })
                         .ToArray();
                     var destination = NewRegister(null, call.Type);
                     _instructions.Add(new Instruction(
-                        Opcode.Call, destination, default, default, _indexMap[call.FunctionIndex], call.Span, arguments));
+                        Opcode.Call, destination, default, default, _indexMap[call.FunctionIndex], call.Span, arguments,
+                        Comment: argNotes.Count > 0 ? string.Join("; ", argNotes) : null));
                     if (call.Type.Kind == TypeKind.Void)
                         return null;
                     TrackTemp(destination, call.Type);
@@ -899,19 +923,20 @@ public static class IrLowerer
                     var msg = NewRegister(null, LumenType.String);
                     Emit(Opcode.UnwrapErr, msg, eu, default, 0, tryExpr.Span);
                     if (tryExpr.Operand.Type.NeedsDrop)
-                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span);
+                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span, "drop error union wrapper");
                     var propagated = NewRegister(null, tryExpr.ReturnUnionType);
                     Emit(Opcode.MakeErr, propagated, msg, default, 0, tryExpr.Span);
                     DropTemps(tryExpr.Span);
-                    EmitDropToDepth(0, tryExpr.Span);
+                    EmitDropToDepth(0, tryExpr.Span, "try error propagation");
                     Emit(Opcode.Ret, default, propagated, default, 0, tryExpr.Span);
                     Patch(okJump, _instructions.Count);
                     if (tryExpr.Type.Kind == TypeKind.Void)
                         return null;
                     var unwrapped = NewRegister(null, tryExpr.Type);
-                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, tryExpr.Span);
+                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, tryExpr.Span,
+                        tryExpr.Type.NeedsDrop ? "move ok payload from error union" : null);
                     if (tryExpr.Operand.Type.NeedsDrop)
-                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span);
+                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span, "drop error union wrapper");
                     TrackTemp(unwrapped, tryExpr.Type);
                     return unwrapped;
                 }
@@ -925,15 +950,16 @@ public static class IrLowerer
                     var okJump = _instructions.Count;
                     Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchExpr.Span);
                     if (catchExpr.Target.Type.NeedsDrop)
-                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span);
+                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span, "drop error union wrapper");
                     Emit(Opcode.Copy, dst, Value(catchExpr.Fallback), default, 0, catchExpr.Span);
                     var endJump = _instructions.Count;
                     Emit(Opcode.Jump, default, default, default, 0, catchExpr.Span);
                     Patch(okJump, _instructions.Count);
                     var unwrapped = NewRegister(null, catchExpr.Type);
-                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, catchExpr.Span);
+                    Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, catchExpr.Span,
+                        catchExpr.Type.NeedsDrop ? "move ok payload from error union" : null);
                     if (catchExpr.Target.Type.NeedsDrop)
-                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span);
+                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span, "drop error union wrapper");
                     Emit(Opcode.Copy, dst, unwrapped, default, 0, catchExpr.Span);
                     Patch(endJump, _instructions.Count);
                     TrackTemp(dst, catchExpr.Type);
@@ -980,7 +1006,7 @@ public static class IrLowerer
             return new Register(_names.Count - 1);
         }
 
-        public void Emit(Opcode opcode, Register dst, Register a, Register b, long constant, TextSpan span) =>
-            _instructions.Add(new Instruction(opcode, dst, a, b, constant, span));
+        public void Emit(Opcode opcode, Register dst, Register a, Register b, long constant, TextSpan span, string? comment = null) =>
+            _instructions.Add(new Instruction(opcode, dst, a, b, constant, span, Comment: comment));
     }
 }

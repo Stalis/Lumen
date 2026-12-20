@@ -1974,7 +1974,7 @@ public static class SemanticAnalyzer
                                     return new TypedError(rawArg.Span);
                                 }
                             }
-                            return new TypedBorrow(rawArg, paramType.IsMutable, paramType, rawArg.Span);
+                            return new TypedBorrow(rawArg, paramType.IsMutable, paramType, rawArg.Span, IsInferred: true);
                         }
                         return Coerce(rawArg, paramType);
                     }

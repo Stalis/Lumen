@@ -159,4 +159,39 @@ public class OwnershipInferenceTests
         Assert.Empty(diagnostics);
         Assert.Equal("14\n5\n", output);
     }
+
+    [Fact]
+    public void IrDumpAnnotatesOwnershipAndInferenceDecisionsWithComments()
+    {
+        const string source = """
+            const Buffer = struct {
+                id: i32
+                fn set(v: i32) {
+                    self.id = v
+                }
+                fn deinit() {}
+            }
+
+            fn inspect(b: Buffer): i32 => b.id
+            fn update(b: Buffer, v: i32) {
+                b.set(v)
+            }
+            fn close(move b: Buffer) {
+            }
+
+            let a = Buffer{1}
+            print(inspect(a))
+            update(a, 2)
+            close(a)
+            """;
+
+        var ir = Ir.IrPrinter.Print(Pipeline.Lower(source));
+        Assert.Contains("// b: Buffer -> &Buffer [inferred:", ir);
+        Assert.Contains("// b: Buffer -> &mut Buffer [inferred:", ir);
+        Assert.Contains("// b: Buffer -> Buffer [explicit: move annotation]", ir);
+        Assert.Contains("// arg 0: auto-borrow as &Buffer", ir);
+        Assert.Contains("// arg 0: auto-borrow as &mut Buffer", ir);
+        Assert.Contains("// move 'a' (clear live flag)", ir);
+        Assert.Contains("// drop 'a' (scope exit)", ir);
+    }
 }
