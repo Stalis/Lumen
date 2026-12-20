@@ -86,6 +86,15 @@ public enum Opcode
     /// <summary>Dst = handle of a deep copy of the array A refers to.</summary>
     CopyArray,
 
+    /// <summary>Dst = error union Ok value; Constant == 1 when payload is in A, 0 for !void.</summary>
+    MakeOk,
+
+    /// <summary>Dst = error union error holding string message in A.</summary>
+    MakeErr,
+
+    /// <summary>Dst = copy of error union A (deep-copying struct/array payloads).</summary>
+    CopyErrorUnion,
+
     BoxInterface,
     CopyInterface,
     CallInterface,

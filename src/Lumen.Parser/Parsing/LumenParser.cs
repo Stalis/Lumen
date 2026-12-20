@@ -134,11 +134,14 @@ public static class LumenParser
         Integer.Or(Name);
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
-        (from open in Token.EqualTo(TokenKind.LeftBracket)
-         from length in ArrayLength
-         from close in Token.EqualTo(TokenKind.RightBracket)
-         from element in Parse.Ref(() => TypeParser!)
-         select (TypeSyntax)new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)))
+        (from bang in Token.EqualTo(TokenKind.Bang)
+         from payload in Parse.Ref(() => TypeParser!)
+         select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
+        .Or(from open in Token.EqualTo(TokenKind.LeftBracket)
+            from length in ArrayLength
+            from close in Token.EqualTo(TokenKind.RightBracket)
+            from element in Parse.Ref(() => TypeParser!)
+            select (TypeSyntax)new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)))
         .Or(Token.EqualTo(TokenKind.Identifier)
                  .Select(t => (TypeSyntax)new NamedTypeSyntax(t.ToStringValue(), SpanOf(t))));
 

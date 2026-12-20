@@ -4,6 +4,8 @@ Status: provisional implementation decisions, not a finalized language contract.
 
 Types: `i8 i16 i32 i64 u8 u16 u32 u64 usize f32 f64`. `usize` is a distinct 64-bit unsigned integer type (no implicit conversions with `u64` or other integer types). Casts are not implemented yet. `bool` (`true`, `false`) and `string` (double-quoted with `\\`, `\"`, `\n`, `\r`, `\t`, `\0` escapes) are supported as plain values with no arithmetic, negation, or compound assignment. Relational comparisons (`<`, `<=`, `>`, `>=`) accept numeric types; equality (`==`, `!=`) accepts numeric, `bool`, and `string` types. All comparisons produce `bool`. `if (cond) { ... }` (with optional `else` / `else if`) requires a `bool` condition and introduces a block scope for each branch.
 
+Error unions (`!T` and `!void`, non-nested) represent either a value of type `T` (or success for `!void`) or an error message constructed with `error("...")`. Functions returning `!void` implicitly return success if execution reaches the end of the body. Provisional: `print` formats error unions as `error(<message>)`, `ok` (for `!void`), or the formatted payload for printable `T`.
+
 | Topic | Rule |
 | --- | --- |
 | Literals | Integer and float literals are untyped until context gives a type (`let` annotation, the other operand of a binary operator, a parameter, a return type). If nothing constrains them they default to `i32` / `f64`. A literal outside the range of its type is error `LUM1005`. |

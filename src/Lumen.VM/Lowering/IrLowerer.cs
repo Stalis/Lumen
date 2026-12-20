@@ -110,6 +110,12 @@ public static class IrLowerer
                 Emit(Opcode.CopyArray, copy, register, default, 0, expression.Span);
                 return copy;
             }
+            if (expression.Type.IsErrorUnion && expression is TypedName or TypedField or TypedIndex)
+            {
+                var errorCopy = NewRegister(null, expression.Type);
+                Emit(Opcode.CopyErrorUnion, errorCopy, register, default, 0, expression.Span);
+                return errorCopy;
+            }
             if (expression is not TypedName || !(expression.Type.IsStruct || expression.Type.IsInterface))
                 return register;
 
@@ -325,6 +331,20 @@ public static class IrLowerer
                     var element = NewRegister(null, index.Type);
                     Emit(Opcode.LoadIndex, element, arrayReg, indexReg, 0, index.Span);
                     return element;
+
+                case TypedErrorValue errorValue:
+                    var messageReg = Expression(errorValue.Message)!.Value;
+                    var errReg = NewRegister(null, errorValue.Type);
+                    Emit(Opcode.MakeErr, errReg, messageReg, default, 0, errorValue.Span);
+                    return errReg;
+
+                case TypedWrapOk wrapOk:
+                    var okReg = NewRegister(null, wrapOk.Type);
+                    if (wrapOk.Value is null)
+                        Emit(Opcode.MakeOk, okReg, default, default, 0, wrapOk.Span);
+                    else
+                        Emit(Opcode.MakeOk, okReg, Value(wrapOk.Value), default, 1, wrapOk.Span);
+                    return okReg;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);

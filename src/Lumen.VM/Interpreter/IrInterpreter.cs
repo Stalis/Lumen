@@ -27,12 +27,15 @@ public static class IrInterpreter
 
     private sealed record InterfaceValue(LumenType Type, long Value);
 
+    private sealed record ErrorUnionValue(bool IsError, long Value, LumenType PayloadType);
+
     private sealed class Runtime(IrProgram program, TextWriter output)
     {
         public IrProgram Program { get; } = program;
         public TextWriter Output { get; } = output;
         public List<long[]> Arena { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
+        public List<ErrorUnionValue> ErrorUnions { get; } = [];
     }
 
     public static InterpretResult Run(IrProgram program, TextWriter output)
@@ -142,9 +145,24 @@ public static class IrInterpreter
                     Math.Sqrt(Values.ToDouble(registers[i.A.Index])), function.RegisterTypes[i.Dst.Index]);
                 break;
             case Opcode.Print:
-                runtime.Output.Write(Values.Format(registers[i.A.Index], function.RegisterTypes[i.A.Index], runtime.Program.Strings));
+            {
+                var valueType = function.RegisterTypes[i.A.Index];
+                string text;
+                if (valueType.IsErrorUnion)
+                {
+                    var eu = runtime.ErrorUnions[(int)registers[i.A.Index]];
+                    text = eu.IsError
+                        ? $"error({runtime.Program.Strings[(int)eu.Value]})"
+                        : eu.PayloadType.Kind == TypeKind.Void
+                            ? "ok"
+                            : Values.Format(eu.Value, eu.PayloadType, runtime.Program.Strings);
+                }
+                else
+                    text = Values.Format(registers[i.A.Index], valueType, runtime.Program.Strings);
+                runtime.Output.Write(text);
                 runtime.Output.Write('\n');
                 break;
+            }
             case Opcode.NewStruct:
                 runtime.Arena.Add(new long[i.Constant]);
                 registers[i.Dst.Index] = runtime.Arena.Count - 1;
@@ -175,6 +193,30 @@ public static class IrInterpreter
             case Opcode.CopyArray:
                 registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index]);
                 break;
+            case Opcode.MakeOk:
+            {
+                var payloadType = function.RegisterTypes[i.Dst.Index].PayloadType!;
+                runtime.ErrorUnions.Add(new ErrorUnionValue(false, i.Constant == 0 ? 0 : registers[i.A.Index], payloadType));
+                registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
+                break;
+            }
+            case Opcode.MakeErr:
+            {
+                var payloadType = function.RegisterTypes[i.Dst.Index].PayloadType!;
+                runtime.ErrorUnions.Add(new ErrorUnionValue(true, registers[i.A.Index], payloadType));
+                registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
+                break;
+            }
+            case Opcode.CopyErrorUnion:
+            {
+                var originalEu = runtime.ErrorUnions[(int)registers[i.A.Index]];
+                var euPayload = !originalEu.IsError && (originalEu.PayloadType.IsStruct || originalEu.PayloadType.IsArray)
+                    ? DeepCopy(runtime, originalEu.Value, originalEu.PayloadType)
+                    : originalEu.Value;
+                runtime.ErrorUnions.Add(originalEu with { Value = euPayload });
+                registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
+                break;
+            }
             case Opcode.BoxInterface:
                 var sourceType = function.RegisterTypes[i.A.Index];
                 var sourceValue = registers[i.A.Index];

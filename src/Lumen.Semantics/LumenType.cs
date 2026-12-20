@@ -6,6 +6,7 @@ public enum TypeKind
     Struct,
     Interface,
     Array,
+    ErrorUnion,
     Bool,
     String,
     Int,
@@ -19,6 +20,9 @@ public enum TypeKind
 
     /// <summary>Array literal whose element type or length is not finalized yet.</summary>
     UntypedArray,
+
+    /// <summary>Result of <c>error("...")</c> before it is coerced to an error union ('!T' or '!void').</summary>
+    ErrorValue,
 
     /// <summary>Result of an expression that already produced a diagnostic; suppresses cascading errors.</summary>
     Error,
@@ -68,6 +72,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public InterfaceInfo? Interface { get; init; }
     public LumenType? ElementType { get; init; }
     public int ArrayLength { get; init; }
+    public LumenType? PayloadType { get; init; }
 
     public static readonly LumenType I8 = new("i8", TypeKind.Int, 8, true);
     public static readonly LumenType I16 = new("i16", TypeKind.Int, 16, true);
@@ -86,16 +91,21 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType UntypedInt = new("integer literal", TypeKind.UntypedInt);
     public static readonly LumenType UntypedFloat = new("float literal", TypeKind.UntypedFloat);
     public static readonly LumenType UntypedArray = new("array literal", TypeKind.UntypedArray);
+    public static readonly LumenType ErrorValue = new("error", TypeKind.ErrorValue);
     public static readonly LumenType Error = new("<error>", TypeKind.Error);
 
     public static LumenType Array(LumenType element, int length) =>
         new($"[{length}]{element.Name}", TypeKind.Array) { ElementType = element, ArrayLength = length };
+
+    public static LumenType ErrorUnion(LumenType payload) =>
+        new($"!{payload.Name}", TypeKind.ErrorUnion) { PayloadType = payload };
 
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;
     public bool IsArray => Kind == TypeKind.Array;
+    public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
     public bool IsInteger => Kind == TypeKind.Int;

@@ -88,4 +88,8 @@ public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpa
 
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);
 
+public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedWrapOk(TypedExpression? Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedError(TextSpan Span) : TypedExpression(LumenType.Error, Span);

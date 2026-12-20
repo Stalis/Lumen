@@ -32,6 +32,7 @@ public enum TokenKind
     Equals,
     EqualsEquals,
     BangEquals,
+    Bang,
     Less,
     LessEquals,
     Greater,

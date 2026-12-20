@@ -12,6 +12,9 @@ public sealed record NamedTypeSyntax(string Name, TextSpan Span) : TypeSyntax(Sp
 /// <summary>Fixed-size array type: '[Length]Element', where Length is a literal or compile-time name.</summary>
 public sealed record ArrayTypeSyntax(Expression Length, TypeSyntax Element, TextSpan Span) : TypeSyntax(Span);
 
+/// <summary>Error union type: '!Payload' (including '!void').</summary>
+public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span) : TypeSyntax(Span);
+
 // Statements
 public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 

@@ -164,4 +164,10 @@ public class LumenParserTests
     [InlineData("s.arr[i] = 4", "(= (index (. s arr) i) 4)")]
     [InlineData("fn f(x: [Length]i32): [2]i32 {\n return x\n}", "(fn f (x:[Length]i32) [2]i32 (return x))")]
     public void ParsesArrayTypesLiteralsAndIndexing(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("fn f(): !i32 {\n return error(\"bad\")\n}", "(fn f () !i32 (return (call error \"bad\")))")]
+    [InlineData("fn f(): !void {\n return\n}", "(fn f () !void (return))")]
+    [InlineData("let r: !u8 = 5", "(let r:!u8 5)")]
+    public void ParsesErrorUnionTypes(string source, string expected) => Assert.Equal(expected, Parse(source));
 }

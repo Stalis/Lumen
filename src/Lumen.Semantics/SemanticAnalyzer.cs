@@ -45,6 +45,7 @@ public static class SemanticAnalyzer
     public const string InvalidConstructor = "LUM1043";
 
     private const string PrintName = "print";
+    private const string ErrorName = "error";
 
     /// <summary>ParameterTypes excludes the receiver; SelfType is set for instance methods.</summary>
     private sealed record Signature(
@@ -103,7 +104,7 @@ public static class SemanticAnalyzer
         // Pass 1: collect top-level functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>())
         {
-            if (declaration.Name == PrintName || hasMath && declaration.Name == "sqrt")
+            if (declaration.Name == PrintName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -289,9 +290,12 @@ public static class SemanticAnalyzer
                 if (analyzer.Statement(statement) is { } typed)
                     body.Add(typed);
 
-            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !AlwaysReturns(declaration.Body))
+            var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
+            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
                 Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span);
 
+            if (isVoidErrorUnion && !AlwaysReturns(declaration.Body))
+                body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
             if (signature.ConstructorType is { } resultType)
                 body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
             functions.Add(new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span));
@@ -349,9 +353,9 @@ public static class SemanticAnalyzer
                 }
 
                 var type = ResolveType(field.Type, diagnostics, types);
-                if (type.IsStruct || type.IsInterface)
+                if (type.IsStruct || type.IsInterface || type.IsErrorUnion)
                 {
-                    Report(diagnostics, StructNotSupported, "Struct fields cannot have struct or interface types.", field.Span);
+                    Report(diagnostics, StructNotSupported, "Struct fields cannot have struct, interface, or error union types.", field.Span);
                     type = LumenType.Error;
                 }
 
@@ -373,9 +377,9 @@ public static class SemanticAnalyzer
 
             case ArrayTypeSyntax array:
                 var element = ResolveType(array.Element, diagnostics, types);
-                if (element.IsStruct || element.IsInterface)
+                if (element.IsStruct || element.IsInterface || element.IsErrorUnion)
                 {
-                    Report(diagnostics, StructNotSupported, "Array elements cannot have struct or interface types.", array.Element.Span);
+                    Report(diagnostics, StructNotSupported, "Array elements cannot have struct, interface, or error union types.", array.Element.Span);
                     element = LumenType.Error;
                 }
                 if (array.Length is not IntegerLiteral lengthLiteral)
@@ -390,6 +394,17 @@ public static class SemanticAnalyzer
                     return LumenType.Error;
                 }
                 return element.Kind == TypeKind.Error ? LumenType.Error : LumenType.Array(element, (int)length);
+
+            case ErrorUnionTypeSyntax errorUnion:
+                if (errorUnion.Payload is NamedTypeSyntax { Name: "void" })
+                    return LumenType.ErrorUnion(LumenType.Void);
+                var payload = ResolveType(errorUnion.Payload, diagnostics, types);
+                if (payload.IsErrorUnion)
+                {
+                    Report(diagnostics, TypeMismatch, "Nested error unions are not supported.", errorUnion.Payload.Span);
+                    return LumenType.Error;
+                }
+                return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload);
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(syntax), syntax.GetType().Name, null);
@@ -563,7 +578,7 @@ public static class SemanticAnalyzer
             else
                 init = Finalize(Infer(let.Initializer, allowVoid: false));
 
-            if (let.Name == PrintName || hasMath && let.Name == "sqrt")
+            if (let.Name == PrintName || let.Name == ErrorName || hasMath && let.Name == "sqrt")
                 Error(BuiltinNameReserved, $"'{let.Name}' is a built-in and cannot be declared.", let.Span);
             else if (_scope.ContainsKey(let.Name))
                 Error(DuplicateName, $"'{let.Name}' is already declared.", let.Span);
@@ -624,6 +639,9 @@ public static class SemanticAnalyzer
                 Error(ReturnOutsideFunction, "'return' is only allowed inside a function.", ret.Span);
                 return null;
             }
+
+            if (returnType.IsErrorUnion && returnType.PayloadType!.Kind == TypeKind.Void && ret.Value is null)
+                return new TypedReturn(new TypedWrapOk(null, returnType, ret.Span), ret.Span);
 
             var returnsValue = returnType.Kind != TypeKind.Void;
             if (returnsValue != (ret.Value is not null))
@@ -871,6 +889,18 @@ public static class SemanticAnalyzer
                 return new TypedSqrt(argument, argument.Type, call.Span);
             }
 
+            if (call.Callee == ErrorName)
+            {
+                if (call.Arguments.Count != 1)
+                {
+                    Error(WrongArgumentCount, $"'{ErrorName}' takes exactly 1 argument, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                var message = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.String);
+                return message is TypedError ? message : new TypedErrorValue(message, LumenType.ErrorValue, call.Span);
+            }
+
             if (call.Callee == PrintName)
             {
                 if (call.Arguments.Count != 1)
@@ -885,9 +915,10 @@ public static class SemanticAnalyzer
                     Error(StructNotSupported, "Cannot print a struct or interface value.", call.Span);
                     return new TypedError(call.Span);
                 }
-                if (argument.Type.IsArray)
+                if (argument.Type.IsArray || argument.Type.Kind == TypeKind.ErrorValue
+                    || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsStruct || argument.Type.PayloadType.IsInterface || argument.Type.PayloadType.IsArray))
                 {
-                    Error(TypeMismatch, "Cannot print an array value.", call.Span);
+                    Error(TypeMismatch, $"Cannot print a value of type '{argument.Type}'.", call.Span);
                     return new TypedError(call.Span);
                 }
 
@@ -1123,8 +1154,15 @@ public static class SemanticAnalyzer
             TypeKind.UntypedInt => Coerce(expression, LumenType.I32),
             TypeKind.UntypedFloat => Coerce(expression, LumenType.F64),
             TypeKind.UntypedArray => FinalizeArray((TypedArrayLiteral)expression),
+            TypeKind.ErrorValue => FinalizeErrorValue(expression),
             _ => expression,
         };
+
+        private TypedExpression FinalizeErrorValue(TypedExpression expression)
+        {
+            Error(TypeMismatch, "An error value must be assigned to or returned as an error union ('!T' or '!void').", expression.Span);
+            return new TypedError(expression.Span);
+        }
 
         private TypedExpression FinalizeArray(TypedArrayLiteral array)
         {
@@ -1158,6 +1196,21 @@ public static class SemanticAnalyzer
         {
             if (expression is TypedError || target.Kind == TypeKind.Error)
                 return new TypedError(expression.Span);
+
+            if (target.IsErrorUnion)
+            {
+                if (expression is TypedErrorValue errorValue)
+                    return errorValue with { Type = target };
+                if (expression.Type == target)
+                    return expression;
+                if (target.PayloadType!.Kind == TypeKind.Void)
+                {
+                    Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);
+                    return new TypedError(expression.Span);
+                }
+                var payload = Coerce(expression, target.PayloadType);
+                return payload is TypedError ? payload : new TypedWrapOk(payload, target, expression.Span);
+            }
 
             if (target.Interface is { } interfaceInfo)
             {

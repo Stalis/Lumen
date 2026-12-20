@@ -54,6 +54,7 @@ public static class LumenTokenizer
             .Match(Span.EqualTo("=>"), TokenKind.FatArrow)
             .Match(Span.EqualTo("=="), TokenKind.EqualsEquals)
             .Match(Span.EqualTo("!="), TokenKind.BangEquals)
+            .Match(Character.EqualTo('!'), TokenKind.Bang)
             .Match(Span.EqualTo("<="), TokenKind.LessEquals)
             .Match(Span.EqualTo(">="), TokenKind.GreaterEquals)
             .Match(Span.EqualTo("+="), TokenKind.PlusEquals)

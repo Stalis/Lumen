@@ -54,6 +54,7 @@ public static class AstPrinter
     {
         NamedTypeSyntax n => n.Name,
         ArrayTypeSyntax a => $"[{Print(a.Length)}]{FormatType(a.Element)}",
+        ErrorUnionTypeSyntax e => $"!{FormatType(e.Payload)}",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type.GetType().Name, null),
     };
 
