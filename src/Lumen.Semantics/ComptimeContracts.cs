@@ -24,7 +24,7 @@ public abstract record ComptimeValue(LumenType Type)
         StringValue s => $"\"{s.Value}\"",
         StructValue st => $"{st.StructType.Name}{{{string.Join(", ", st.Fields.Select(f => f.FormatKey()))}}}",
         ArrayValue a => $"[{string.Join(", ", a.Elements.Select(e => e.FormatKey()))}]",
-        ErrorUnionValue eu => eu.IsError ? $"error(\"{eu.ErrorMessage}\")" : eu.Payload is null ? "ok" : eu.Payload.FormatKey(),
+        ErrorUnionValue eu => eu.IsError ? eu.ErrorMessage! : eu.Payload is null ? "ok" : eu.Payload.FormatKey(),
         _ => throw new ArgumentOutOfRangeException(),
     };
 

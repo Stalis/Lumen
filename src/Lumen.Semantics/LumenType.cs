@@ -5,6 +5,7 @@ public enum TypeKind
     Void,
     Struct,
     Interface,
+    ErrorSet,
     Array,
     ErrorUnion,
     Borrow,
@@ -23,7 +24,7 @@ public enum TypeKind
     /// <summary>Array literal whose element type or length is not finalized yet.</summary>
     UntypedArray,
 
-    /// <summary>Result of <c>error("...")</c> before it is coerced to an error union ('!T' or '!void').</summary>
+    /// <summary>Result of an error tag (<c>FileError.NotFound</c> or <c>error.NotFound</c>) before coercion to an error union.</summary>
     ErrorValue,
 
     /// <summary>Result of an expression that already produced a diagnostic; suppresses cascading errors.</summary>
@@ -67,10 +68,26 @@ public sealed class InterfaceInfo
     public Dictionary<string, InterfaceMethod> Methods { get; } = new(StringComparer.Ordinal);
 }
 
+public sealed class ErrorSetInfo
+{
+    public ErrorSetInfo(string name)
+    {
+        Name = name;
+        Type = new LumenType(name, TypeKind.ErrorSet) { ErrorSet = this };
+    }
+
+    public string Name { get; }
+    public LumenType Type { get; }
+    public HashSet<string> Tags { get; } = new(StringComparer.Ordinal);
+
+    public bool Contains(string tag) => Tags.Contains(tag);
+}
+
 public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Signed = false)
 {
     public StructInfo? Struct { get; init; }
     public InterfaceInfo? Interface { get; init; }
+    public ErrorSetInfo? ErrorSet { get; init; }
     public LumenType? ElementType { get; init; }
     public int ArrayLength { get; init; }
     public LumenType? PayloadType { get; init; }
@@ -101,8 +118,12 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static LumenType Array(LumenType element, int length) =>
         new($"[{length}]{element.Name}", TypeKind.Array) { ElementType = element, ArrayLength = length };
 
-    public static LumenType ErrorUnion(LumenType payload) =>
-        new($"!{payload.Name}", TypeKind.ErrorUnion) { PayloadType = payload };
+    public static LumenType ErrorUnion(LumenType payload, ErrorSetInfo? errorSet = null) =>
+        new(errorSet is null ? $"!{payload.Name}" : $"{errorSet.Name}!{payload.Name}", TypeKind.ErrorUnion)
+        {
+            PayloadType = payload,
+            ErrorSet = errorSet,
+        };
 
     public static LumenType Borrow(LumenType inner, bool isMutable) =>
         new(isMutable ? $"&mut {inner.Name}" : $"&{inner.Name}", TypeKind.Borrow) { InnerType = inner, IsMutable = isMutable };
@@ -111,6 +132,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;
+    public bool IsErrorSet => Kind == TypeKind.ErrorSet;
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
     public bool IsBorrow => Kind == TypeKind.Borrow;

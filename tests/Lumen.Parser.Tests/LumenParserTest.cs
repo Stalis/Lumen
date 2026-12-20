@@ -166,7 +166,9 @@ public class LumenParserTests
     public void ParsesArrayTypesLiteralsAndIndexing(string source, string expected) => Assert.Equal(expected, Parse(source));
 
     [Theory]
-    [InlineData("fn f(): !i32 {\n return error(\"bad\")\n}", "(fn f () !i32 (return (call error \"bad\")))")]
+    [InlineData("const E = error {\n NotFound\n Denied\n}", "(const E (error NotFound Denied))")]
+    [InlineData("const E = error { NotFound, Denied }", "(const E (error NotFound Denied))")]
+    [InlineData("fn f(): E!i32 {\n return error.Bad\n}", "(fn f () E!i32 (return error.Bad))")]
     [InlineData("fn f(): !void {\n return\n}", "(fn f () !void (return))")]
     [InlineData("let r: !u8 = 5", "(let r:!u8 5)")]
     public void ParsesErrorUnionTypes(string source, string expected) => Assert.Equal(expected, Parse(source));

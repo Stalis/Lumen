@@ -22,7 +22,7 @@ public class ComptimeTests
 
                     pub const fn get(index: usize): !T {
                         if (index >= Length) {
-                            return error("Index out of bounds")
+                            return error.IndexOutOfBounds
                         }
                         return arr[index]
                     }

@@ -103,15 +103,25 @@ internal sealed class ComptimeContext(
                 return element.Kind == TypeKind.Error ? LumenType.Error : LumenType.Array(element, (int)intLength.Value);
 
             case ErrorUnionTypeSyntax errorUnion:
+                ErrorSetInfo? errorSet = null;
+                if (errorUnion.ErrorSetName is { } setName)
+                {
+                    if (!types.TryGetValue(setName, out var setType) || setType.ErrorSet is not { } info)
+                    {
+                        Report(SemanticAnalyzer.TypeMismatch, $"'{setName}' is not an error set.", errorUnion.Span);
+                        return LumenType.Error;
+                    }
+                    errorSet = info;
+                }
                 if (errorUnion.Payload is NamedTypeSyntax { Name: "void" })
-                    return LumenType.ErrorUnion(LumenType.Void);
+                    return LumenType.ErrorUnion(LumenType.Void, errorSet);
                 var payload = ResolveType(errorUnion.Payload, env);
                 if (payload.IsErrorUnion)
                 {
                     Report(SemanticAnalyzer.TypeMismatch, "Nested error unions are not supported.", errorUnion.Payload.Span);
                     return LumenType.Error;
                 }
-                return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload);
+                return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload, errorSet);
 
             case BorrowTypeSyntax borrow:
                 var inner = ResolveType(borrow.Target, env);

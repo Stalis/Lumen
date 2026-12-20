@@ -33,9 +33,13 @@ fn swap(x: &mut i32, y: &mut i32) {
     *y = tmp
 }
 
-fn open(ok: bool, id: i32): !Buffer {
+const BufferError = error {
+    Unavailable
+}
+
+fn open(ok: bool, id: i32): BufferError!Buffer {
     if (ok == false) {
-        return error("unavailable")
+        return BufferError.Unavailable
     }
     return Buffer{id, 8}
 }

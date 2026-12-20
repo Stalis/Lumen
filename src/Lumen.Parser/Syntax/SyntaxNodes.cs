@@ -12,8 +12,8 @@ public sealed record NamedTypeSyntax(string Name, TextSpan Span) : TypeSyntax(Sp
 /// <summary>Fixed-size array type: '[Length]Element', where Length is a literal or compile-time name.</summary>
 public sealed record ArrayTypeSyntax(Expression Length, TypeSyntax Element, TextSpan Span) : TypeSyntax(Span);
 
-/// <summary>Error union type: '!Payload' (including '!void').</summary>
-public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span) : TypeSyntax(Span);
+/// <summary>Error union type: '!Payload' (including '!void') or 'ErrorSet!Payload'.</summary>
+public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span, string? ErrorSetName = null) : TypeSyntax(Span);
 
 /// <summary>Borrow type: '&Target' or '&mut Target'.</summary>
 public sealed record BorrowTypeSyntax(TypeSyntax Target, bool IsMutable, TextSpan Span) : TypeSyntax(Span);
@@ -163,6 +163,14 @@ public sealed record InterfaceTypeExpression(
     IReadOnlyList<InterfaceMethodSignature> Methods,
     TextSpan Span,
     IReadOnlyList<Parameter>? TypeParameters = null) : Expression(Span);
+
+public sealed record ErrorTagDeclaration(string Name, TextSpan Span) : SyntaxNode(Span);
+
+public sealed record ErrorSetTypeExpression(
+    IReadOnlyList<ErrorTagDeclaration> Tags,
+    TextSpan Span) : Expression(Span);
+
+public sealed record ErrorTagExpression(string Name, TextSpan Span) : Expression(Span);
 
 public sealed record TypeExpression(TypeSyntax Type, TextSpan Span) : Expression(Span);
 

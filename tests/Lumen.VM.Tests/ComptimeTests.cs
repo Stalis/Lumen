@@ -22,14 +22,14 @@ public class ComptimeTests
 
                     pub const fn get(index: usize): !T {
                         if (index >= Length) {
-                            return error("Index out of bounds")
+                            return error.IndexOutOfBounds
                         }
                         return arr[index]
                     }
 
                     pub fn set(index: usize, value: T): !void {
                         if (index >= Length) {
-                            return error("Index out of bounds")
+                            return error.IndexOutOfBounds
                         }
                         arr[index] = value
                     }
@@ -58,7 +58,7 @@ public class ComptimeTests
         var (output, diagnostics) = Pipeline.Run(source);
 
         Assert.Empty(diagnostics);
-        Assert.Equal("4\n20\nok\n99\nerror(Index out of bounds)\nhello\n", output);
+        Assert.Equal("4\n20\nok\n99\nerror.IndexOutOfBounds\nhello\n", output);
     }
 
     [Fact]
@@ -92,7 +92,7 @@ public class ComptimeTests
         var (output, diagnostics) = Pipeline.Run(source);
 
         Assert.Empty(diagnostics);
-        Assert.Equal("4\n30\nok\n300\nerror(Index out of bounds)\nbeta\nok!\n", output);
+        Assert.Equal("4\n30\nok\n300\nSpanError.IndexOutOfBounds\nbeta\nok!\n", output);
     }
 
     [Fact]
@@ -168,7 +168,7 @@ public class ComptimeTests
                         return i
                     }
                 }
-                return error("Field not found")
+                return error.FieldNotFound
             }
 
             comptime fn HasConstMethod(T: type, target: string): bool {
@@ -208,6 +208,6 @@ public class ComptimeTests
         var (output, diagnostics) = Pipeline.Run(source);
 
         Assert.Empty(diagnostics);
-        Assert.Equal("Span<i32, 4>\ni32\n4\ny\nf32\n1\nerror(Field not found)\ntrue\ntrue\ntrue\ntrue\n", output);
+        Assert.Equal("Span<i32, 4>\ni32\n4\ny\nf32\n1\nerror.FieldNotFound\ntrue\ntrue\ntrue\ntrue\n", output);
     }
 }

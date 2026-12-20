@@ -36,7 +36,18 @@ public static class IrLowerer
         var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, mainBorrowedScalars, strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
-        main.DropCurrentScope(program.TopLevel.Count > 0 ? program.TopLevel[^1].Span : default);
+        var entryReturnsErrorUnion = false;
+        if (program.EntryFunctionIndex >= 0 && indexMap[program.EntryFunctionIndex] >= 0)
+        {
+            var entryFn = program.Functions[program.EntryFunctionIndex];
+            entryReturnsErrorUnion = entryFn.ReturnType.IsErrorUnion;
+            var entryResult = main.EmitEntryCall(indexMap[program.EntryFunctionIndex], entryFn.ReturnType, entryFn.Span);
+            main.DropCurrentScope(entryFn.Span);
+            if (entryReturnsErrorUnion)
+                main.Emit(Opcode.Ret, default, entryResult, default, 0, entryFn.Span);
+        }
+        else
+            main.DropCurrentScope(program.TopLevel.Count > 0 ? program.TopLevel[^1].Span : default);
         functions.Add(main.Build());
 
         for (var i = 0; i < program.Functions.Count; i++)
@@ -55,7 +66,7 @@ public static class IrLowerer
         }
 
         var destructors = CollectDestructors(program, indexMap);
-        return new IrProgram(functions, strings, types, destructors);
+        return new IrProgram(functions, strings, types, destructors, entryReturnsErrorUnion);
     }
 
     private static Dictionary<LumenType, int> CollectDestructors(TypedProgram program, int[] indexMap)
@@ -294,6 +305,13 @@ public static class IrLowerer
         public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime);
 
         public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span);
+
+        public Register EmitEntryCall(int irIndex, LumenType returnType, TextSpan span)
+        {
+            var dst = NewRegister(null, returnType);
+            _instructions.Add(new Instruction(Opcode.Call, dst, default, default, irIndex, span, []));
+            return dst;
+        }
 
         public void DropAllScopes(TextSpan span) => EmitDropToDepth(0, span);
 
@@ -649,10 +667,11 @@ public static class IrLowerer
             PushScope();
             if (catchStatement.ErrorName is { } errorName)
             {
-                var errReg = NewRegister(errorName, LumenType.String);
+                var errType = catchStatement.Target.Type.ErrorSet?.Type ?? LumenType.ErrorValue;
+                var errReg = NewRegister(errorName, errType);
                 Emit(Opcode.UnwrapErr, errReg, eu, default, 0, catchStatement.Span);
                 _scope[errorName] = errReg;
-                var errEntry = new ScopeEntry(errorName, errReg, LumenType.String, null);
+                var errEntry = new ScopeEntry(errorName, errReg, errType, null);
                 _entries[errorName] = errEntry;
                 _scopes[^1].Add(errEntry);
             }
@@ -721,6 +740,17 @@ public static class IrLowerer
                     var str = NewRegister(null, s.Type);
                     Emit(Opcode.LoadConst, str, default, default, stringIndex, s.Span);
                     return str;
+
+                case TypedErrorTag errorTag:
+                    if (!_stringIndices.TryGetValue(errorTag.FullName, out var errorIndex))
+                    {
+                        errorIndex = _strings.Count;
+                        _strings.Add(errorTag.FullName);
+                        _stringIndices[errorTag.FullName] = errorIndex;
+                    }
+                    var errorTagReg = NewRegister(null, errorTag.Type);
+                    Emit(Opcode.LoadConst, errorTagReg, default, default, errorIndex, errorTag.Span);
+                    return errorTagReg;
 
                 case TypedName name:
                     if (_refCells.TryGetValue(name.Name, out var loadedCell))

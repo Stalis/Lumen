@@ -4,7 +4,10 @@ using Lumen.Parser.Syntax;
 namespace Lumen.Semantics;
 
 /// <summary>Typed high-level representation produced by <see cref="SemanticAnalyzer"/>. Names and types are resolved.</summary>
-public sealed record TypedProgram(IReadOnlyList<TypedFunction> Functions, IReadOnlyList<TypedStatement> TopLevel);
+public sealed record TypedProgram(
+    IReadOnlyList<TypedFunction> Functions,
+    IReadOnlyList<TypedStatement> TopLevel,
+    int EntryFunctionIndex = -1);
 
 public sealed record TypedParameter(string Name, LumenType Type);
 
@@ -106,6 +109,8 @@ public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpa
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);
 
 public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedErrorTag(string FullName, string TagName, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedWrapOk(TypedExpression? Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 

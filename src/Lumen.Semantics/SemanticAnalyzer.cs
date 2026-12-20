@@ -80,7 +80,7 @@ public static class SemanticAnalyzer
         var comptimeFunctions = new Dictionary<string, FunctionDeclaration>(StringComparer.Ordinal);
         var pendingImplements = new List<(StructInfo Info, IReadOnlyList<InterfaceReference> Implements, IReadOnlyDictionary<string, ComptimeValue>? Env)>();
         var topLevelComptimeEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-        var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var otherConsts, out var types);
+        var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var declaredErrorSets, out var otherConsts, out var types);
         var pendingConsts = otherConsts.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var evaluatingConsts = new HashSet<string>(StringComparer.Ordinal);
         var evaluatedConsts = new HashSet<string>(StringComparer.Ordinal);
@@ -514,6 +514,16 @@ public static class SemanticAnalyzer
             }
         }
 
+        foreach (var (declaration, expr) in declaredErrorSets)
+        {
+            var info = types[declaration.Name].ErrorSet!;
+            foreach (var tag in expr.Tags)
+            {
+                if (!info.Tags.Add(tag.Name))
+                    Report(diagnostics, DuplicateMember, $"Error tag '{tag.Name}' is already declared in '{info.Name}'.", tag.Span);
+            }
+        }
+
         // Register declared struct fields and interface/struct methods before evaluating consts that construct or call them.
         // Scalar/type consts referenced by field types (e.g. 'const Size = 4; arr: [Size]u8') resolve lazily on demand.
         foreach (var (declaration, expr) in declaredStructs)
@@ -603,17 +613,30 @@ public static class SemanticAnalyzer
             }
         }
 
+        var entryFunctionIndex = -1;
+        if (signatures.TryGetValue("main", out var mainSig))
+        {
+            if (mainSig.ParameterTypes.Count != 0)
+                Report(diagnostics, TypeMismatch, "'main' must not take any parameters.", mainSig.Declaration.Span);
+            var validMainReturn = mainSig.ReturnType.Kind == TypeKind.Void
+                || (mainSig.ReturnType.IsErrorUnion && mainSig.ReturnType.PayloadType!.Kind == TypeKind.Void);
+            if (!validMainReturn)
+                Report(diagnostics, TypeMismatch, "'main' must return 'void' or '!void'.", mainSig.Declaration.Span);
+            entryFunctionIndex = mainSig.Index;
+        }
+
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)
-            : new AnalysisResult(new TypedProgram(functions, topLevel), []);
+            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex), []);
     }
 
-    // Declares top-level const struct and interface names before resolving fields, methods, or comptime calls.
+    // Declares top-level const struct, interface, and error set names before resolving fields, methods, or comptime calls.
     private static Dictionary<string, StructInfo> DeclareTypes(
         ProgramSyntax program,
         List<Diagnostic> diagnostics,
         out List<(ConstStatement Declaration, StructTypeExpression Expression)> declaredStructs,
         out List<(ConstStatement Declaration, InterfaceTypeExpression Expression)> declaredInterfaces,
+        out List<(ConstStatement Declaration, ErrorSetTypeExpression Expression)> declaredErrorSets,
         out List<ConstStatement> otherConsts,
         out Dictionary<string, LumenType> types)
     {
@@ -621,6 +644,7 @@ public static class SemanticAnalyzer
         types = new Dictionary<string, LumenType>(StringComparer.Ordinal);
         declaredStructs = [];
         declaredInterfaces = [];
+        declaredErrorSets = [];
         otherConsts = [];
         var constNames = new HashSet<string>(StringComparer.Ordinal);
 
@@ -649,6 +673,12 @@ public static class SemanticAnalyzer
                 var info = new InterfaceInfo(name);
                 types.Add(name, info.Type);
                 declaredInterfaces.Add((declaration, interfaceExpr));
+            }
+            else if (declaration.Initializer is ErrorSetTypeExpression errorSetExpr)
+            {
+                var info = new ErrorSetInfo(name);
+                types.Add(name, info.Type);
+                declaredErrorSets.Add((declaration, errorSetExpr));
             }
             else
                 otherConsts.Add(declaration);
@@ -1019,7 +1049,7 @@ public static class SemanticAnalyzer
                     Error(NestedFunction, "Functions can only be declared at the top level.", nested.Span);
                     return null;
                 case ConstStatement nestedConst:
-                    if (nestedConst.Initializer is StructTypeExpression or InterfaceTypeExpression)
+                    if (nestedConst.Initializer is StructTypeExpression or InterfaceTypeExpression or ErrorSetTypeExpression)
                         Error(NestedFunction, "Types can only be declared at the top level.", nestedConst.Span);
                     else
                         Error(ComptimeError, "'const' declarations are currently only supported at the top level.", nestedConst.Span);
@@ -1327,9 +1357,10 @@ public static class SemanticAnalyzer
             {
                 if (catchStatement.ErrorName is { } errorName)
                 {
+                    var errType = target.Type.ErrorSet?.Type ?? LumenType.ErrorValue;
                     if (errorName == PrintName || errorName == ErrorName || hasMath && errorName == "sqrt")
                         Error(BuiltinNameReserved, $"'{errorName}' is a built-in and cannot be declared.", catchStatement.Span);
-                    else if (!_scope.TryAdd(errorName, LumenType.String))
+                    else if (!_scope.TryAdd(errorName, errType))
                         Error(DuplicateName, $"'{errorName}' is already declared.", catchStatement.Span);
                     else
                         added.Add(errorName);
@@ -1505,6 +1536,13 @@ public static class SemanticAnalyzer
                 case IndexExpression index:
                     return Index(index);
 
+                case ErrorTagExpression errorTag:
+                    return new TypedErrorTag($"error.{errorTag.Name}", errorTag.Name, LumenType.ErrorValue, errorTag.Span);
+
+                case ErrorSetTypeExpression:
+                    Error(NestedFunction, "Error sets can only be declared at the top level.", expression.Span);
+                    return new TypedError(expression.Span);
+
                 case StructTypeExpression or InterfaceTypeExpression:
                     if (!isComptime)
                     {
@@ -1612,6 +1650,14 @@ public static class SemanticAnalyzer
                 Error(TryOutsideErrorFunction, "'try' can only be used inside a function returning an error union.", tryExpr.Span);
                 return new TypedError(tryExpr.Span);
             }
+            if (returnType.ErrorSet is { } targetSet)
+            {
+                if (operand.Type.ErrorSet is not { } sourceSet || !sourceSet.Tags.IsSubsetOf(targetSet.Tags))
+                {
+                    Error(TypeMismatch, $"Cannot propagate error from '{operand.Type}' into '{returnType}'.", tryExpr.Span);
+                    return new TypedError(tryExpr.Span);
+                }
+            }
             var payload = operand.Type.PayloadType!;
             if (payload.Kind == TypeKind.Void && !allowVoid)
             {
@@ -1715,7 +1761,9 @@ public static class SemanticAnalyzer
                 return new TypedError(binary.Span);
             }
 
-            if (left.Type != right.Type)
+            var bothErrors = (left.Type.IsErrorSet || left.Type.Kind == TypeKind.ErrorValue)
+                && (right.Type.IsErrorSet || right.Type.Kind == TypeKind.ErrorValue);
+            if (left.Type != right.Type && !(IsEquality(binary.Operator) && bothErrors))
             {
                 Error(OperandMismatch, $"Operands have different types '{left.Type}' and '{right.Type}'.", binary.Span);
                 return new TypedError(binary.Span);
@@ -1724,6 +1772,7 @@ public static class SemanticAnalyzer
             if (IsEquality(binary.Operator))
             {
                 if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsBool && !left.Type.IsString
+                    && !bothErrors
                     && !(isComptime && left.Type.IsMetaType))
                 {
                     Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for type '{left.Type}'.", binary.Span);
@@ -1770,18 +1819,6 @@ public static class SemanticAnalyzer
                 return new TypedSqrt(argument, argument.Type, call.Span);
             }
 
-            if (call.Callee == ErrorName)
-            {
-                if (call.Arguments.Count != 1)
-                {
-                    Error(WrongArgumentCount, $"'{ErrorName}' takes exactly 1 argument, got {call.Arguments.Count}.", call.Span);
-                    return new TypedError(call.Span);
-                }
-
-                var message = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.String);
-                return message is TypedError ? message : new TypedErrorValue(message, LumenType.ErrorValue, call.Span);
-            }
-
             if (call.Callee == PrintName)
             {
                 if (isComptime)
@@ -1801,7 +1838,7 @@ public static class SemanticAnalyzer
                     Error(StructNotSupported, "Cannot print a struct, interface, or borrow value.", call.Span);
                     return new TypedError(call.Span);
                 }
-                if (argument.Type.IsArray || argument.Type.Kind == TypeKind.ErrorValue
+                if (argument.Type.IsArray
                     || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsStruct || argument.Type.PayloadType.IsInterface || argument.Type.PayloadType.IsArray))
                 {
                     Error(TypeMismatch, $"Cannot print a value of type '{argument.Type}'.", call.Span);
@@ -1902,6 +1939,19 @@ public static class SemanticAnalyzer
 
         private TypedExpression Member(MemberExpression member)
         {
+            if (member.Target is NameExpression setName
+                && !_scope.ContainsKey(setName.Name)
+                && comptime.TryResolveTypeValue(setName.Name, out var setType)
+                && setType.ErrorSet is { } errorSet)
+            {
+                if (!errorSet.Contains(member.Member))
+                {
+                    Error(UnknownField, $"Error set '{errorSet.Name}' has no error '{member.Member}'.", member.Span);
+                    return new TypedError(member.Span);
+                }
+                return new TypedErrorTag($"{errorSet.Name}.{member.Member}", member.Member, errorSet.Type, member.Span);
+            }
+
             var savedInPlace = _inPlaceExpr;
             _inPlaceExpr = true;
             TypedExpression target;
@@ -2215,8 +2265,12 @@ public static class SemanticAnalyzer
 
         private TypedExpression FinalizeErrorValue(TypedExpression expression)
         {
-            Error(TypeMismatch, "An error value must be assigned to or returned as an error union ('!T' or '!void').", expression.Span);
-            return new TypedError(expression.Span);
+            if (expression is TypedErrorTag)
+            {
+                Error(TypeMismatch, "An untyped error tag must be assigned to or returned as an error union ('!T' or '!void').", expression.Span);
+                return new TypedError(expression.Span);
+            }
+            return expression;
         }
 
         private TypedExpression FinalizeArray(TypedArrayLiteral array)
@@ -2259,10 +2313,27 @@ public static class SemanticAnalyzer
                     Error(StructNotSupported, $"Error unions cannot hold '{target.PayloadType}'.", expression.Span);
                     return new TypedError(expression.Span);
                 }
+                if (expression is TypedErrorTag errorTag)
+                {
+                    if (target.ErrorSet is { } targetSet && !targetSet.Contains(errorTag.TagName))
+                    {
+                        Error(TypeMismatch, $"Error '{errorTag.FullName}' is not a member of error set '{targetSet.Name}'.", expression.Span);
+                        return new TypedError(expression.Span);
+                    }
+                    return new TypedErrorValue(new TypedString(errorTag.FullName, expression.Span), target, expression.Span);
+                }
                 if (expression is TypedErrorValue errorValue)
                     return errorValue with { Type = target };
                 if (expression.Type == target)
                     return expression;
+                if (expression.Type.IsErrorUnion && expression.Type.PayloadType == target.PayloadType)
+                {
+                    if (target.ErrorSet is null
+                        || (expression.Type.ErrorSet is { } sourceSet && sourceSet.Tags.IsSubsetOf(target.ErrorSet.Tags)))
+                        return expression;
+                    Error(TypeMismatch, $"Cannot convert '{expression.Type}' to '{target}'.", expression.Span);
+                    return new TypedError(expression.Span);
+                }
                 if (target.PayloadType!.Kind == TypeKind.Void)
                 {
                     Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);

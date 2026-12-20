@@ -109,6 +109,8 @@ public static class LumenParser
             .Or(Call.Try())
             .Or(Parse.Ref(() => StructTypeExpr!))
             .Or(Parse.Ref(() => InterfaceTypeExpr!))
+            .Or(Parse.Ref(() => ErrorSetTypeExpr!).Try())
+            .Or(Parse.Ref(() => ErrorTagExpr!))
             .Or(ArrayTypeExpr.Try())
             .Or(Name)
             .Or(Integer)
@@ -223,6 +225,10 @@ public static class LumenParser
         .Or(from bang in Token.EqualTo(TokenKind.Bang)
             from payload in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
+        .Or((from errorSet in Token.EqualTo(TokenKind.Identifier)
+             from bang in Token.EqualTo(TokenKind.Bang)
+             from payload in Parse.Ref(() => TypeParser!)
+             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(errorSet), payload.Span), errorSet.ToStringValue())).Try())
         .Or(from open in Token.EqualTo(TokenKind.LeftBracket)
             from length in ArrayLength
             from close in Token.EqualTo(TokenKind.RightBracket)
@@ -551,6 +557,34 @@ public static class LumenParser
         from genericParams in GenericParams.Select(p => (Parameter[]?)p).OptionalOrDefault()
         from body in InterfaceBodyParser
         select (Expression)new InterfaceTypeExpression(body.Methods, Cover(SpanOf(kw), body.End), genericParams);
+
+    private static readonly TokenListParser<TokenKind, ErrorTagDeclaration> ErrorTagDeclParser =
+        Token.EqualTo(TokenKind.Identifier)
+             .Select(t => new ErrorTagDeclaration(t.ToStringValue(), SpanOf(t)));
+
+    private static readonly TokenListParser<TokenKind, ErrorTagDeclaration[]> ErrorTagList =
+        ErrorTagDeclParser.Then(first =>
+                Token.EqualTo(TokenKind.Comma).Or(Token.EqualTo(TokenKind.NewLine)).AtLeastOnce()
+                    .IgnoreThen(ErrorTagDeclParser)
+                    .Try()
+                    .Many()
+                    .Select(rest => rest.Prepend(first).ToArray()))
+            .OptionalOrDefault(Array.Empty<ErrorTagDeclaration>());
+
+    private static readonly TokenListParser<TokenKind, Expression> ErrorSetTypeExpr =
+        from kw in Token.EqualTo(TokenKind.Error)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from tags in ErrorTagList
+        from __ in Token.EqualTo(TokenKind.NewLine).Or(Token.EqualTo(TokenKind.Comma)).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Expression)new ErrorSetTypeExpression(tags, Cover(SpanOf(kw), SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, Expression> ErrorTagExpr =
+        from kw in Token.EqualTo(TokenKind.Error)
+        from dot in Token.EqualTo(TokenKind.Dot)
+        from tag in Token.EqualTo(TokenKind.Identifier)
+        select (Expression)new ErrorTagExpression(tag.ToStringValue(), Cover(SpanOf(kw), SpanOf(tag)));
 
     // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
 

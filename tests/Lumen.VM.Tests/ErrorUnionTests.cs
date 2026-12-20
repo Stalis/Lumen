@@ -6,19 +6,23 @@ public class ErrorUnionTests
     public void EvaluatesAndPrintsErrorUnionValues()
     {
         const string source = """
+            const BufferError = error {
+                IndexOutOfBounds
+            }
+
             const Buffer = struct {
                 arr: [2]i32
 
-                pub const fn get(index: usize): !i32 {
+                pub const fn get(index: usize): BufferError!i32 {
                     if (index >= 2) {
-                        return error("Index out of bounds")
+                        return BufferError.IndexOutOfBounds
                     }
                     return arr[index]
                 }
 
-                pub fn set(index: usize, value: i32): !void {
+                pub fn set(index: usize, value: i32): BufferError!void {
                     if (index >= 2) {
-                        return error("Index out of bounds")
+                        return BufferError.IndexOutOfBounds
                     }
                     arr[index] = value
                 }
@@ -35,7 +39,7 @@ public class ErrorUnionTests
         var (output, diagnostics) = Pipeline.Run(source);
 
         Assert.Empty(diagnostics);
-        Assert.Equal("10\nerror(Index out of bounds)\nok\n99\nerror(Index out of bounds)\n", output);
+        Assert.Equal("10\nBufferError.IndexOutOfBounds\nok\n99\nBufferError.IndexOutOfBounds\n", output);
     }
 
     [Fact]
@@ -71,6 +75,7 @@ public class ErrorUnionTests
             print(addAt(s, 5))
             copyFirst(s, 5) catch (err) {
                 print(err)
+                print(err == SpanError.IndexOutOfBounds)
             }
             print(copyFirst(s, 1))
             print(ComptimeSafeGet(1))
@@ -80,6 +85,42 @@ public class ErrorUnionTests
         var (output, diagnostics) = Pipeline.Run(source);
 
         Assert.Empty(diagnostics);
-        Assert.Equal("10\nfallback\n-1\n21\nerror(Index out of bounds)\nIndex out of bounds\nok\n200\n77\n", output);
+        Assert.Equal("10\nfallback\n-1\n21\nSpanError.IndexOutOfBounds\nSpanError.IndexOutOfBounds\ntrue\nok\n200\n77\n", output);
+    }
+
+    [Fact]
+    public void MainReturningErrorPrintsFullyQualifiedNameAndFails()
+    {
+        const string source = """
+            const FileError = error {
+                NotFound
+                AccessDenied
+            }
+
+            const Guard = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            fn open(): FileError!i32 {
+                return FileError.NotFound
+            }
+
+            fn main(): !void {
+                let g = Guard{77}
+                let f = try open()
+                print(f)
+            }
+            """;
+
+        var writer = new StringWriter();
+        var result = Interpreter.IrInterpreter.Run(Pipeline.Lower(source), writer);
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal("FileError.NotFound", result.UnhandledError);
+        Assert.Equal("77\nFileError.NotFound\n", writer.ToString());
     }
 }

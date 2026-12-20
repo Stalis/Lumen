@@ -5,9 +5,9 @@ using Lumen.VM.Ir;
 
 namespace Lumen.VM.Interpreter;
 
-public sealed record InterpretResult(IReadOnlyList<Diagnostic> Diagnostics)
+public sealed record InterpretResult(IReadOnlyList<Diagnostic> Diagnostics, string? UnhandledError = null)
 {
-    public bool Succeeded => Diagnostics.Count == 0;
+    public bool Succeeded => Diagnostics.Count == 0 && UnhandledError is null;
 }
 
 /// <summary>Reference interpreter for the linear IR. Integers trap on overflow at their type width (provisional).</summary>
@@ -67,14 +67,26 @@ public static class IrInterpreter
         var runtime = new Runtime(program, output);
         try
         {
-            Execute(runtime, program.Main, [], 0);
+            var entryResult = Execute(runtime, program.Main, [], 0);
+            string? unhandledError = null;
+            if (program.EntryReturnsErrorUnion)
+            {
+                var eu = runtime.ErrorUnions[(int)entryResult];
+                if (eu.IsError)
+                {
+                    unhandledError = runtime.Strings[(int)eu.Value];
+                    runtime.Output.Write(unhandledError);
+                    runtime.Output.Write('\n');
+                }
+                eu.Alive = false;
+            }
             if (runtime.OwnedAllocations.Count > 0)
                 return new InterpretResult([new Diagnostic(
                     MemoryLeak,
                     $"Resource leak detected: {runtime.OwnedAllocations.Count} owning value(s) were not dropped.",
                     DiagnosticSeverity.Error,
                     default)]);
-            return new InterpretResult([]);
+            return new InterpretResult([], unhandledError);
         }
         catch (RuntimeFailure failure)
         {
@@ -244,11 +256,13 @@ public static class IrInterpreter
                 {
                     var eu = runtime.ErrorUnions[(int)registers[i.A.Index]];
                     text = eu.IsError
-                        ? $"error({runtime.Strings[(int)eu.Value]})"
+                        ? runtime.Strings[(int)eu.Value]
                         : eu.PayloadType.Kind == TypeKind.Void
                             ? "ok"
                             : Values.Format(eu.Value, eu.PayloadType, runtime.Strings);
                 }
+                else if (valueType.IsErrorSet || valueType.Kind == TypeKind.ErrorValue)
+                    text = runtime.Strings[(int)registers[i.A.Index]];
                 else
                     text = Values.Format(registers[i.A.Index], valueType, runtime.Strings);
                 runtime.Output.Write(text);
@@ -699,7 +713,7 @@ public static class IrInterpreter
             var b = registers[i.B.Index] != 0;
             result = i.Opcode == Opcode.Eq ? a == b : a != b;
         }
-        else if (type.IsString)
+        else if (type.IsString || type.IsErrorSet || type.Kind == TypeKind.ErrorValue)
         {
             var equal = string.Equals(strings[(int)registers[i.A.Index]], strings[(int)registers[i.B.Index]], StringComparison.Ordinal);
             result = i.Opcode == Opcode.Eq ? equal : !equal;

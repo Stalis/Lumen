@@ -1,17 +1,21 @@
+const SpanError = error {
+    IndexOutOfBounds
+}
+
 const Span = struct<T: type, Length: usize> {
     arr: [Length]T
 
-    pub const fn get(index: usize): !T {
+    pub const fn get(index: usize): SpanError!T {
         if (index >= Length) {
-            return error("Index out of bounds")
+            return SpanError.IndexOutOfBounds
         }
 
         return arr[index]
     }
 
-    pub fn set(index: usize, value: T): !void {
+    pub fn set(index: usize, value: T): SpanError!void {
         if (index >= Length) {
-            return error("Index out of bounds")
+            return SpanError.IndexOutOfBounds
         }
 
         arr[index] = value

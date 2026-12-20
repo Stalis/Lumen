@@ -45,6 +45,9 @@ public static class AstPrinter
             + string.Concat(e.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
         InterfaceTypeExpression e =>
             "(interface" + string.Concat(e.Methods.Select(m => " " + Print(m))) + ")",
+        ErrorSetTypeExpression e =>
+            "(error" + string.Concat(e.Tags.Select(t => " " + t.Name)) + ")",
+        ErrorTagExpression e => $"error.{e.Name}",
         TypeExpression e => FormatType(e.Type),
         ArrayLiteral e => e.Elements.Count == 0
             ? "(array)"
@@ -72,7 +75,7 @@ public static class AstPrinter
     {
         NamedTypeSyntax n => n.Name,
         ArrayTypeSyntax a => $"[{Print(a.Length)}]{FormatType(a.Element)}",
-        ErrorUnionTypeSyntax e => $"!{FormatType(e.Payload)}",
+        ErrorUnionTypeSyntax e => $"{e.ErrorSetName}!{FormatType(e.Payload)}",
         BorrowTypeSyntax b => $"{(b.IsMutable ? "&mut " : "&")}{FormatType(b.Target)}",
         CallTypeSyntax c => $"{c.Callee}({string.Join(" ", c.Arguments.Select(Print))})",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type.GetType().Name, null),

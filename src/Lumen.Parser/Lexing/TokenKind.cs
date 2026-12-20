@@ -10,6 +10,7 @@ public enum TokenKind
     Type,
     Struct,
     Interface,
+    Error,
     Return,
     Try,
     Catch,

@@ -141,7 +141,7 @@ public class OwnershipTests
             }
 
             fn fail(): !i32 {
-                return error("boom")
+                return error.Boom
             }
 
             fn work(): !i32 {
@@ -155,7 +155,7 @@ public class OwnershipTests
 
         var (output, diagnostics) = Pipeline.Run(source);
         Assert.Empty(diagnostics);
-        Assert.Equal("42\nerror(boom)\n", output);
+        Assert.Equal("42\nerror.Boom\n", output);
     }
 
     [Fact]
@@ -728,9 +728,13 @@ public class OwnershipTests
                 }
             }
 
-            fn open(ok: bool, fd: i32): !File {
+            const FileError = error {
+                Missing
+            }
+
+            fn open(ok: bool, fd: i32): FileError!File {
                 if (ok == false) {
-                    return error("missing")
+                    return FileError.Missing
                 }
                 return File{fd}
             }
@@ -753,7 +757,7 @@ public class OwnershipTests
 
         var (output, diagnostics) = Pipeline.Run(source);
         Assert.Empty(diagnostics);
-        Assert.Equal("10\n90\n10\n90\nerror(missing)\n30\n50\n40\n30\n", output);
+        Assert.Equal("10\n90\n10\n90\nFileError.Missing\n30\n50\n40\n30\n", output);
 
         const string useAfterTryMove = """
             const File = struct {

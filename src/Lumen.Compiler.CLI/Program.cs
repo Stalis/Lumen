@@ -118,6 +118,8 @@ public class RunCommand : Command<RunSettings>
 
         Console.Out.Flush();
         var result = IrInterpreter.Run(ir, Console.Out);
+        if (result.UnhandledError is not null)
+            return 1;
         return result.Succeeded ? 0 : Report(source, result.Diagnostics);
     }
 
