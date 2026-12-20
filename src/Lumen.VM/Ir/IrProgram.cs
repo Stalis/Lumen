@@ -18,7 +18,8 @@ public readonly record struct Instruction(
     long Constant,
     TextSpan Span,
     IReadOnlyList<Register>? Args = null,
-    string? Method = null);
+    string? Method = null,
+    IReadOnlyList<string>? CapturedNames = null);
 
 /// <summary>
 /// Linear IR of one function. Parameters occupy registers r0..r(ParameterCount-1). Each register has a fixed type;
@@ -36,9 +37,13 @@ public sealed record IrFunction(
 }
 
 /// <summary>All functions of a program; index 0 is the implicit <c>main</c> holding the top-level statements.</summary>
-public sealed record IrProgram(IReadOnlyList<IrFunction> Functions, IReadOnlyList<string>? StringConstants = null)
+public sealed record IrProgram(
+    IReadOnlyList<IrFunction> Functions,
+    IReadOnlyList<string>? StringConstants = null,
+    IReadOnlyList<LumenType>? TypeConstants = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
+    public IReadOnlyList<LumenType> Types => TypeConstants ?? [];
     public IrFunction Main => Functions[0];
     public IReadOnlyList<Instruction> Instructions => Main.Instructions;
     public IReadOnlyList<string?> RegisterNames => Main.RegisterNames;

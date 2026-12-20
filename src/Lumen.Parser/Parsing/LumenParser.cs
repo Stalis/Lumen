@@ -182,7 +182,7 @@ public static class LumenParser
     // ---- Statements --------------------------------------------------------------------------
 
     private static readonly TokenListParser<TokenKind, Expression> ArrayLength =
-        Call.Try().Or(Parenthesized).Or(Integer).Or(Name);
+        Parse.Ref(() => Additive!);
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> CallTypeParser =
         from name in Token.EqualTo(TokenKind.Identifier)

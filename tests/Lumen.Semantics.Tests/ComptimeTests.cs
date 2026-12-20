@@ -89,7 +89,7 @@ public class ComptimeTests
     [InlineData("comptime fn F(): type { return struct {} }\nlet x = F()", SemanticAnalyzer.TypeMismatch)]
     [InlineData("comptime fn Boom(n: usize): usize { return Boom(n + 1) }\nlet x: usize = Boom(0)", SemanticAnalyzer.ComptimeDepthExceeded)]
     [InlineData("comptime fn Bad(n: usize): usize { print(n)\n return n }\nlet x: usize = Bad(1)", SemanticAnalyzer.ComptimeError)]
-    [InlineData("fn runtime(n: usize): usize { return n }\nlet a: [runtime(2)]i32 = [1, 2]", SemanticAnalyzer.ComptimeError)]
+    [InlineData("fn sideEffect(n: usize): usize { print(n)\n return n }\nlet a: [sideEffect(2)]i32 = [1, 2]", SemanticAnalyzer.ComptimeError)]
     [InlineData("comptime fn MyType(T: type): type {\n return interface {\n const fn foo(): T\n }\n}\nconst Bad = struct implements MyType {}\n", SemanticAnalyzer.UnknownType)]
     public void RejectsInvalidComptimeUsage(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
@@ -139,5 +139,46 @@ public class ComptimeTests
             ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct,
             ((TypedLet)program.TopLevel[2]).Initializer.Type.Struct);
         Assert.Equal(4, Assert.IsType<TypedInt>(((TypedLet)program.TopLevel[3]).Initializer).Value);
+    }
+
+    [Fact]
+    public void PureFunctionsAndComptimeStructsExecuteOnSharedInterpreter()
+    {
+        const string source = """
+            const BufferConfig = struct {
+                size: usize
+                doubled: bool
+
+                const fn capacity(): usize {
+                    if (doubled) {
+                        return size * 2
+                    }
+                    return size
+                }
+            }
+
+            fn pureAdd(a: usize, b: usize): usize {
+                return a + b
+            }
+
+            comptime fn MakeBuffer(T: type, cfg: BufferConfig): type {
+                return struct {
+                    data: [cfg.capacity()]T
+
+                    const fn cap(): usize {
+                        return cfg.capacity()
+                    }
+                }
+            }
+
+            const Cfg = BufferConfig{3, true}
+            const Buf = MakeBuffer(i32, Cfg)
+            let arr: [pureAdd(2, 4)]i32 = [1, 2, 3, 4, 5, 6]
+            let b: Buf = Buf{arr}
+            """;
+
+        var program = Analyze.Ok(source);
+        Assert.Equal("[6]i32", ((TypedLet)program.TopLevel[0]).Initializer.Type.Name);
+        Assert.Equal("[6]i32", ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct!.Fields[0].Type.Name);
     }
 }

@@ -67,6 +67,8 @@ public static class IrPrinter
             Opcode.BoxInterface => $"{dst} = boxinterface r{i.A.Index}",
             Opcode.CopyInterface => $"{dst} = copyinterface r{i.A.Index}",
             Opcode.CallInterface => $"{dst} = callinterface r{i.A.Index}.{i.Method}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
+            Opcode.LoadType => $"{dst} = type {program.Types[(int)i.Constant].Name}",
+            Opcode.MakeType => $"{dst} = maketype({i.Constant}, [{string.Join(", ", (i.CapturedNames ?? []).Select((n, idx) => $"{n}=r{i.Args![idx].Index}"))}])",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

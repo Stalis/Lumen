@@ -1,4 +1,5 @@
 using Lumen.Parser.Parsing;
+using Lumen.VM;
 
 namespace Lumen.Semantics.Tests;
 
@@ -8,7 +9,7 @@ internal static class Analyze
     {
         var parsed = LumenParser.ParseProgram(source);
         Assert.True(parsed.Succeeded, string.Join("; ", parsed.Diagnostics.Select(d => d.Message)));
-        return SemanticAnalyzer.Analyze(parsed.Program!);
+        return SemanticAnalyzer.Analyze(parsed.Program!, IrComptimeExecutor.Instance);
     }
 
     public static TypedProgram Ok(string source)

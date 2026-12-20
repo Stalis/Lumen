@@ -59,17 +59,40 @@ public static class SemanticAnalyzer
         LumenType? SelfType = null,
         bool IsConst = false,
         LumenType? ConstructorType = null,
-        IReadOnlyDictionary<string, ComptimeValue>? ComptimeEnv = null);
+        IReadOnlyDictionary<string, ComptimeValue>? ComptimeEnv = null,
+        bool IsComptime = false);
 
-    public static AnalysisResult Analyze(ProgramSyntax program)
+    public static AnalysisResult Analyze(ProgramSyntax program, IComptimeExecutor? comptimeExecutor = null)
     {
         var diagnostics = new List<Diagnostic>();
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
+        var compiled = new List<TypedFunction?>();
+        var pendingCompile = new Queue<int>();
+        var queuedForCompile = new HashSet<int>();
         var comptimeFunctions = new Dictionary<string, FunctionDeclaration>(StringComparer.Ordinal);
         var pendingImplements = new List<(StructInfo Info, IReadOnlyList<InterfaceReference> Implements, IReadOnlyDictionary<string, ComptimeValue>? Env)>();
         var topLevelComptimeEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
         var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var otherConsts, out var types);
+        var pendingConsts = otherConsts.ToDictionary(c => c.Name, StringComparer.Ordinal);
+        var evaluatingConsts = new HashSet<string>(StringComparer.Ordinal);
+        var evaluatedConsts = new HashSet<string>(StringComparer.Ordinal);
+
+        int AddSignature(Signature signature)
+        {
+            var idx = ordered.Count;
+            signature = signature with { Index = idx };
+            ordered.Add(signature);
+            compiled.Add(null);
+            signatures[signature.Name] = signature;
+            return idx;
+        }
+
+        void EnqueueCompile(int signatureIndex)
+        {
+            if (queuedForCompile.Add(signatureIndex))
+                pendingCompile.Enqueue(signatureIndex);
+        }
 
         var hasMath = false;
         foreach (var import in program.Statements.OfType<ImportDeclaration>())
@@ -137,9 +160,8 @@ public static class SemanticAnalyzer
                     ordered.Count, qualified, function, parameterTypes, returnType,
                     method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
                     isConstructor ? info.Type : null, env);
-                signatures[qualified] = signature;
-                ordered.Add(signature);
-                info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, signature.Index, method.IsPublic, method.IsConst);
+                var methodIndex = AddSignature(signature);
+                info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst);
             }
         }
 
@@ -183,106 +205,6 @@ public static class SemanticAnalyzer
             }
         }
 
-        comptime = new ComptimeContext(
-            comptimeFunctions,
-            structs,
-            types,
-            diagnostics,
-            (info, expr, env) =>
-            {
-                RegisterStructFields(info, expr.Fields, env);
-                RegisterStructMethods(info.Name, info, expr.Methods, env);
-                if (expr.Implements is { Count: > 0 })
-                    pendingImplements.Add((info, expr.Implements, env));
-            },
-            (info, expr, env) => RegisterInterfaceMethods(info, expr.Methods, env));
-
-        // Validate comptime function parameter declarations up front (even without call sites).
-        foreach (var declaration in comptimeFunctions.Values)
-        {
-            var paramNames = new HashSet<string>(StringComparer.Ordinal);
-            var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-            foreach (var parameter in declaration.Parameters)
-            {
-                if (!paramNames.Add(parameter.Name))
-                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
-                if (paramType.Kind == TypeKind.MetaType)
-                    paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
-            }
-            if (declaration.ReturnType is not null)
-                comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
-        }
-
-        // Evaluate top-level const aliases and compile-time values before resolving fields and signatures.
-        foreach (var constant in otherConsts)
-        {
-            var value = comptime.EvaluateValue(constant.Initializer, topLevelComptimeEnv);
-            if (value is null)
-                continue;
-            if (constant.Type is not null)
-            {
-                var declared = comptime.ResolveType(constant.Type, topLevelComptimeEnv, allowMetaType: true);
-                if (declared.Kind == TypeKind.Error)
-                    continue;
-                value = comptime.CoerceValue(value, declared, constant.Span);
-            }
-            else
-                value = comptime.FinalizeValue(value, constant.Span);
-            if (value is null)
-                continue;
-            if (value is ComptimeValue.TypeValue typeValue)
-            {
-                types[constant.Name] = typeValue.Value;
-                if (typeValue.Value.Struct is { } aliasedStruct)
-                    structs[constant.Name] = aliasedStruct;
-            }
-            else
-                topLevelComptimeEnv[constant.Name] = value;
-        }
-
-        foreach (var (declaration, expr) in declaredStructs)
-            RegisterStructFields(structs[declaration.Name], expr.Fields, topLevelComptimeEnv);
-
-        foreach (var (declaration, expr) in declaredInterfaces)
-            RegisterInterfaceMethods(types[declaration.Name].Interface!, expr.Methods, topLevelComptimeEnv);
-
-        // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
-        foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
-        {
-            if (declaration.Name == PrintName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
-            {
-                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
-                continue;
-            }
-
-            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name))
-            {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
-                continue;
-            }
-
-            var parameterTypes = declaration.Parameters
-                .Select(p => comptime.ResolveType(p.Type, env: null))
-                .ToArray();
-            var returnType = declaration.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(declaration.ReturnType, env: null);
-
-            var signature = new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType);
-            signatures[declaration.Name] = signature;
-            ordered.Add(signature);
-        }
-
-        // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
-        foreach (var (declaration, expr) in declaredStructs)
-        {
-            var info = structs[declaration.Name];
-            RegisterStructMethods(declaration.Name, info, expr.Methods, topLevelComptimeEnv);
-            if (expr.Implements is { Count: > 0 })
-                pendingImplements.Add((info, expr.Implements, topLevelComptimeEnv));
-        }
-
         var resolving = new HashSet<int>();
         var resolved = new HashSet<int>();
         Signature ResolveSignature(Signature signature)
@@ -297,7 +219,7 @@ public static class SemanticAnalyzer
             }
 
             var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
-                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv);
+                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile);
             if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
             for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
                 inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
@@ -309,22 +231,16 @@ public static class SemanticAnalyzer
             resolved.Add(signature.Index);
             return signature;
         }
-        for (var i = 0; i < ordered.Count; i++)
-            ResolveSignature(ordered[i]);
 
-        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv);
-        var topLevel = new List<TypedStatement>();
-        foreach (var statement in program.Statements)
-            if (statement is not (FunctionDeclaration or ConstStatement or ImportDeclaration) && main.Statement(statement) is { } typed)
-                topLevel.Add(typed);
-
-        var functions = new List<TypedFunction>();
-        for (var fnIndex = 0; fnIndex < ordered.Count; fnIndex++)
+        TypedFunction CompileFunction(int fnIndex)
         {
+            if (compiled[fnIndex] is { } existing)
+                return existing;
             var signature = ResolveSignature(ordered[fnIndex]);
             var declaration = signature.Declaration;
             var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
-                signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv);
+                signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
+                ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile);
 
             var parameters = new List<TypedParameter>();
             if (signature.SelfType is { } selfType)
@@ -389,8 +305,251 @@ public static class SemanticAnalyzer
                 body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
             if (signature.ConstructorType is { } resultType)
                 body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
-            functions.Add(new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span));
+
+            var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime);
+            compiled[fnIndex] = result;
+            return result;
         }
+
+        void DrainCompileQueue()
+        {
+            while (pendingCompile.Count > 0)
+                CompileFunction(pendingCompile.Dequeue());
+        }
+
+        TypedProgram BuildComptimeProgram()
+        {
+            DrainCompileQueue();
+            var list = new List<TypedFunction>(ordered.Count);
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                if (compiled[i] is { } fn)
+                    list.Add(fn);
+                else
+                {
+                    var sig = ordered[i];
+                    var dummyParams = new List<TypedParameter>();
+                    if (sig.SelfType is { } st) dummyParams.Add(new TypedParameter("self", st));
+                    for (var p = 0; p < sig.Declaration.Parameters.Count; p++)
+                        dummyParams.Add(new TypedParameter(sig.Declaration.Parameters[p].Name, sig.ParameterTypes[p]));
+                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime));
+                }
+            }
+            return new TypedProgram(list, []);
+        }
+
+        int EnsureComptimeFunction(string callee, LumenType? returnType, IReadOnlyDictionary<string, ComptimeValue>? paramEnv)
+        {
+            if (signatures.TryGetValue(callee, out var existing))
+            {
+                EnqueueCompile(existing.Index);
+                if (returnType is not null)
+                    CompileFunction(existing.Index);
+                return existing.Index;
+            }
+            var decl = comptimeFunctions[callee];
+            var paramTypes = new List<LumenType>(decl.Parameters.Count);
+            var localEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+            foreach (var p in decl.Parameters)
+            {
+                var pt = comptime.ResolveType(p.Type, localEnv, allowMetaType: true);
+                paramTypes.Add(pt);
+                if (paramEnv is not null && paramEnv.TryGetValue(p.Name, out var boundVal))
+                    localEnv[p.Name] = boundVal;
+            }
+            var resolvedReturn = returnType ?? (decl.ReturnType is null
+                ? LumenType.Void
+                : comptime.ResolveType(decl.ReturnType, localEnv, allowMetaType: true));
+            var sig = new Signature(ordered.Count, callee, decl, paramTypes, resolvedReturn, IsComptime: true);
+            var idx = AddSignature(sig);
+            EnqueueCompile(idx);
+            if (returnType is not null)
+                CompileFunction(idx);
+            return idx;
+        }
+
+        (int Index, LumenType ReturnType)? CompileThunk(
+            Expression expression,
+            LumenType? expectedType,
+            IReadOnlyDictionary<string, ComptimeValue>? env)
+        {
+            var diagnosticsBefore = diagnostics.Count;
+            var thunkDecl = new FunctionDeclaration("$comptime", [], null, [], expression.Span, expression, IsComptime: true);
+            var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, thunkDecl,
+                expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile);
+
+            TypedExpression typedExpr;
+            LumenType returnType;
+            if (expectedType is not null)
+            {
+                typedExpr = analyzer.Initializer(expression, expectedType);
+                returnType = expectedType;
+            }
+            else
+            {
+                typedExpr = analyzer.FinalizeExpression(expression);
+                returnType = typedExpr.Type;
+            }
+
+            if (diagnostics.Count > diagnosticsBefore || returnType.Kind == TypeKind.Error)
+                return null;
+
+            var sig = new Signature(ordered.Count, "$comptime", thunkDecl, [], returnType, ComptimeEnv: env, IsComptime: true);
+            var idx = AddSignature(sig);
+            compiled[idx] = new TypedFunction("$comptime", [], returnType, [new TypedReturn(typedExpr, expression.Span)], expression.Span, IsComptime: true);
+            return (idx, returnType);
+        }
+
+        comptime = new ComptimeContext(
+            comptimeExecutor,
+            comptimeFunctions,
+            types,
+            diagnostics,
+            EnsureComptimeFunction,
+            CompileThunk,
+            BuildComptimeProgram,
+            (info, expr, env) =>
+            {
+                structs[info.Name] = info;
+                RegisterStructFields(info, expr.Fields, env);
+                RegisterStructMethods(info.Name, info, expr.Methods, env);
+                if (expr.Implements is { Count: > 0 })
+                    pendingImplements.Add((info, expr.Implements, env));
+            },
+            (info, expr, env) => RegisterInterfaceMethods(info, expr.Methods, env),
+            (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal));
+
+        // Validate comptime function parameter declarations up front (even without call sites).
+        foreach (var declaration in comptimeFunctions.Values)
+        {
+            var paramNames = new HashSet<string>(StringComparer.Ordinal);
+            var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+            foreach (var parameter in declaration.Parameters)
+            {
+                if (!paramNames.Add(parameter.Name))
+                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
+                var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
+                if (paramType.Kind == TypeKind.MetaType)
+                    paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
+            }
+            if (declaration.ReturnType is not null)
+                comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
+        }
+
+        bool TryEvaluateConst(string name, out ComptimeValue? value)
+        {
+            if (topLevelComptimeEnv.TryGetValue(name, out value))
+                return true;
+            if (evaluatedConsts.Contains(name))
+            {
+                value = null;
+                return false;
+            }
+            if (!pendingConsts.TryGetValue(name, out var constant))
+            {
+                value = null;
+                return false;
+            }
+            if (!evaluatingConsts.Add(name))
+            {
+                Report(diagnostics, ComptimeDepthExceeded, $"Cyclic const declaration '{name}'.", constant.Span);
+                value = null;
+                return false;
+            }
+            try
+            {
+                var declared = constant.Type is null
+                    ? null
+                    : comptime.ResolveType(constant.Type, topLevelComptimeEnv, allowMetaType: true);
+                if (declared is { Kind: TypeKind.Error })
+                {
+                    evaluatedConsts.Add(name);
+                    value = null;
+                    return false;
+                }
+                var evaluated = comptime.EvaluateValue(constant.Initializer, topLevelComptimeEnv, declared);
+                evaluatedConsts.Add(name);
+                if (evaluated is null)
+                {
+                    value = null;
+                    return false;
+                }
+                if (evaluated is ComptimeValue.TypeValue typeValue)
+                {
+                    types[constant.Name] = typeValue.Value;
+                    if (typeValue.Value.Struct is { } aliasedStruct)
+                        structs[constant.Name] = aliasedStruct;
+                    value = evaluated;
+                    return true;
+                }
+                topLevelComptimeEnv[constant.Name] = evaluated;
+                value = evaluated;
+                return true;
+            }
+            finally
+            {
+                evaluatingConsts.Remove(name);
+            }
+        }
+
+        // Register declared struct fields and interface/struct methods before evaluating consts that construct or call them.
+        // Scalar/type consts referenced by field types (e.g. 'const Size = 4; arr: [Size]u8') resolve lazily on demand.
+        foreach (var (declaration, expr) in declaredStructs)
+            RegisterStructFields(structs[declaration.Name], expr.Fields, topLevelComptimeEnv);
+
+        foreach (var (declaration, expr) in declaredInterfaces)
+            RegisterInterfaceMethods(types[declaration.Name].Interface!, expr.Methods, topLevelComptimeEnv);
+
+        // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
+        foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
+        {
+            if (declaration.Name == PrintName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
+            {
+                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
+                continue;
+            }
+
+            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name))
+            {
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                continue;
+            }
+
+            var parameterTypes = declaration.Parameters
+                .Select(p => comptime.ResolveType(p.Type, env: topLevelComptimeEnv))
+                .ToArray();
+            var returnType = declaration.ReturnType is null
+                ? LumenType.Void
+                : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
+
+            AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
+        }
+
+        // Methods become ordinary functions named 'Type.method'; instance methods get an explicit receiver.
+        foreach (var (declaration, expr) in declaredStructs)
+        {
+            var info = structs[declaration.Name];
+            RegisterStructMethods(declaration.Name, info, expr.Methods, topLevelComptimeEnv);
+            if (expr.Implements is { Count: > 0 })
+                pendingImplements.Add((info, expr.Implements, topLevelComptimeEnv));
+        }
+
+        foreach (var constant in otherConsts)
+            TryEvaluateConst(constant.Name, out _);
+
+        for (var i = 0; i < ordered.Count; i++)
+            ResolveSignature(ordered[i]);
+
+        var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
+        var topLevel = new List<TypedStatement>();
+        foreach (var statement in program.Statements)
+            if (statement is not (FunctionDeclaration or ConstStatement or ImportDeclaration) && main.Statement(statement) is { } typed)
+                topLevel.Add(typed);
+
+        for (var fnIndex = 0; fnIndex < ordered.Count; fnIndex++)
+            CompileFunction(fnIndex);
+
+        var functions = compiled.Select(f => f!).ToList();
 
         // Check implements clauses after all declared and comptime-generated structs/methods have been analyzed.
         foreach (var (info, implemented, env) in pendingImplements)
@@ -562,7 +721,9 @@ public static class SemanticAnalyzer
         bool hasMath,
         bool isConst = false,
         Func<Signature, Signature>? resolveSignature = null,
-        IReadOnlyDictionary<string, ComptimeValue>? comptimeEnv = null)
+        IReadOnlyDictionary<string, ComptimeValue>? comptimeEnv = null,
+        bool isComptime = false,
+        Action<int>? enqueueCompile = null)
     {
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
         private readonly Stack<List<string>> _blockLocals = new();
@@ -580,6 +741,8 @@ public static class SemanticAnalyzer
         private void Error(string code, string message, TextSpan span) => Report(diagnostics, code, message, span);
 
         public LumenType ExpressionType(Expression expression) => Finalize(Infer(expression, allowVoid: false)).Type;
+
+        public TypedExpression FinalizeExpression(Expression expression) => Finalize(Infer(expression, allowVoid: false));
 
         public TypedExpression Initializer(Expression expression, LumenType type) =>
             Coerce(Infer(expression, allowVoid: false), type);
@@ -624,7 +787,7 @@ public static class SemanticAnalyzer
             LumenType? declared = null;
             if (let.Type is not null)
             {
-                declared = comptime.ResolveType(let.Type, comptimeEnv);
+                declared = comptime.ResolveType(let.Type, comptimeEnv, allowMetaType: isComptime);
                 init = Coerce(Infer(let.Initializer, allowVoid: false), declared);
             }
             else
@@ -776,13 +939,23 @@ public static class SemanticAnalyzer
                         }
                         if (comptimeEnv is not null && comptimeEnv.TryGetValue(name.Name, out var bound))
                         {
-                            if (bound is ComptimeValue.TypeValue)
+                            if (bound is ComptimeValue.TypeValue boundType)
                             {
+                                if (isComptime)
+                                    return new TypedLoadType(boundType.Value, name.Span);
                                 Error(TypeMismatch, $"Type '{name.Name}' cannot be used as a runtime value.", name.Span);
                                 return new TypedError(name.Span);
                             }
                             return bound.ToTypedExpression(name.Span);
                         }
+                        if (isComptime && comptime.TryResolveConst(name.Name, out var lazyConst))
+                        {
+                            if (lazyConst is ComptimeValue.TypeValue lazyType)
+                                return new TypedLoadType(lazyType.Value, name.Span);
+                            return lazyConst.ToTypedExpression(name.Span);
+                        }
+                        if (isComptime && comptime.TryResolveTypeValue(name.Name, out var resolvedType))
+                            return new TypedLoadType(resolvedType, name.Span);
                         if (name.Name == "self")
                         {
                             Error(SelfOutsideMethod, "'self' is only available inside instance methods.", name.Span);
@@ -822,8 +995,33 @@ public static class SemanticAnalyzer
                     return Index(index);
 
                 case StructTypeExpression or InterfaceTypeExpression:
-                    Error(ComptimeError, "Type expressions can only be used in comptime contexts.", expression.Span);
-                    return new TypedError(expression.Span);
+                    if (!isComptime)
+                    {
+                        Error(ComptimeError, "Type expressions can only be used in comptime contexts.", expression.Span);
+                        return new TypedError(expression.Span);
+                    }
+                    var typeExprId = comptime.RegisterTypeExpression(expression);
+                    var capturedNames = new List<string>();
+                    var capturedValues = new List<TypedExpression>();
+                    foreach (var (varName, varType) in _scope)
+                    {
+                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface)
+                            continue;
+                        capturedNames.Add(varName);
+                        capturedValues.Add(new TypedName(varName, varType, expression.Span));
+                    }
+                    return new TypedMakeType(typeExprId, capturedNames, capturedValues, expression.Span);
+
+                case TypeExpression typeExpr:
+                    if (!isComptime)
+                    {
+                        Error(ComptimeError, "Type expressions can only be used in comptime contexts.", expression.Span);
+                        return new TypedError(expression.Span);
+                    }
+                    var resolvedTypeExpr = comptime.ResolveType(typeExpr.Type, comptimeEnv);
+                    return resolvedTypeExpr.Kind == TypeKind.Error
+                        ? new TypedError(typeExpr.Span)
+                        : new TypedLoadType(resolvedTypeExpr, typeExpr.Span);
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
@@ -908,7 +1106,8 @@ public static class SemanticAnalyzer
 
             if (IsEquality(binary.Operator))
             {
-                if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsBool && !left.Type.IsString)
+                if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsBool && !left.Type.IsString
+                    && !(isComptime && left.Type.IsMetaType))
                 {
                     Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for type '{left.Type}'.", binary.Span);
                     return new TypedError(binary.Span);
@@ -968,6 +1167,11 @@ public static class SemanticAnalyzer
 
             if (call.Callee == PrintName)
             {
+                if (isComptime)
+                {
+                    Error(ComptimeError, "'print' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
                 if (call.Arguments.Count != 1)
                 {
                     Error(WrongArgumentCount, $"'{PrintName}' takes exactly 1 argument, got {call.Arguments.Count}.", call.Span);
@@ -998,6 +1202,11 @@ public static class SemanticAnalyzer
 
             if (comptime.IsComptimeFunction(call.Callee))
             {
+                if (isComptime)
+                {
+                    comptime.EnsureComptimeSignature(call.Callee);
+                    return FinishCall(signatures[call.Callee], call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
+                }
                 var evaluated = comptime.EvaluateCall(call.Callee, call.Arguments, call.Span, comptimeEnv);
                 if (evaluated is null)
                     return new TypedError(call.Span);
@@ -1015,6 +1224,8 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
+            if (isComptime)
+                enqueueCompile?.Invoke(signature.Index);
             return FinishCall(signature, call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
         }
 
@@ -1089,6 +1300,8 @@ public static class SemanticAnalyzer
                     return new TypedError(call.Span);
                 }
 
+                if (isComptime)
+                    enqueueCompile?.Invoke(signatures[$"{staticInfo.Name}.{call.Method}"].Index);
                 return FinishCall(
                     signatures[$"{staticInfo.Name}.{call.Method}"], $"{staticInfo.Name}.{call.Method}",
                     call.Arguments, receiver: null, call.Span, allowVoid);
@@ -1155,13 +1368,16 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            // The receiver is passed by reference, so it must be a variable rather than a temporary.
-            if (target is not TypedName)
+            // Non-const receivers are passed by reference and must be variables.
+            // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
+            if (target is not TypedName && !(method.IsConst && target is TypedStructLiteral))
             {
                 Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
                 return new TypedError(call.Span);
             }
 
+            if (isComptime)
+                enqueueCompile?.Invoke(signatures[$"{info.Name}.{call.Method}"].Index);
             return FinishCall(
                 signatures[$"{info.Name}.{call.Method}"], $"{info.Name}.{call.Method}",
                 call.Arguments, target, call.Span, allowVoid);

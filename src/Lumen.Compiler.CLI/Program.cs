@@ -4,6 +4,7 @@ using Lumen.Parser;
 using Lumen.Parser.Parsing;
 using Lumen.Parser.Syntax;
 using Lumen.Semantics;
+using Lumen.VM;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
 using Lumen.VM.Lowering;
@@ -103,7 +104,7 @@ public class RunCommand : Command<RunSettings>
             return 0;
         }
 
-        var analyzed = SemanticAnalyzer.Analyze(program);
+        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
         if (analyzed.Program is not { } typed)
             return Report(source, analyzed.Diagnostics);
 

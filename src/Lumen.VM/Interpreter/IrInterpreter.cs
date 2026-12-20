@@ -29,10 +29,18 @@ public static class IrInterpreter
 
     private sealed record ErrorUnionValue(bool IsError, long Value, LumenType PayloadType);
 
-    private sealed class Runtime(IrProgram program, TextWriter output)
+    private sealed class ComptimeAbort : Exception;
+
+    private sealed class Runtime(
+        IrProgram program,
+        TextWriter output,
+        IComptimeHost? comptimeHost = null)
     {
         public IrProgram Program { get; } = program;
         public TextWriter Output { get; } = output;
+        public IComptimeHost? ComptimeHost { get; } = comptimeHost;
+        public List<string> Strings { get; } = [.. program.Strings];
+        public List<LumenType> Types { get; } = [.. program.Types];
         public List<long[]> Arena { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
@@ -48,6 +56,32 @@ public static class IrInterpreter
         catch (RuntimeFailure failure)
         {
             return new InterpretResult([failure.Diagnostic]);
+        }
+    }
+
+    internal static ComptimeExecutionResult ExecuteComptime(
+        IrProgram program,
+        int entryFunctionIndex,
+        IReadOnlyList<ComptimeValue> arguments,
+        LumenType returnType,
+        IComptimeHost host,
+        TextSpan callSpan)
+    {
+        var runtime = new Runtime(program, TextWriter.Null, host);
+        try
+        {
+            var args = arguments.Select(a => Encode(runtime, a)).ToArray();
+            var rawResult = Execute(runtime, program.Functions[entryFunctionIndex + 1], args, 0);
+            var value = returnType.Kind == TypeKind.Void ? null : Decode(runtime, rawResult, returnType);
+            return new ComptimeExecutionResult(value, []);
+        }
+        catch (ComptimeAbort)
+        {
+            return new ComptimeExecutionResult(null, []);
+        }
+        catch (RuntimeFailure failure)
+        {
+            return new ComptimeExecutionResult(null, [failure.Diagnostic]);
         }
     }
 
@@ -76,12 +110,18 @@ public static class IrInterpreter
                         break;
                     case Opcode.Call:
                         if (depth + 1 >= MaxCallDepth)
-                            throw Fail(CallDepthExceeded, "Maximum call depth exceeded.", i.Span);
+                            throw Fail(
+                                runtime.ComptimeHost is null ? CallDepthExceeded : SemanticAnalyzer.ComptimeDepthExceeded,
+                                runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
+                                i.Span);
                         registers[i.Dst.Index] = ExecuteCall(runtime, i, registers, depth + 1);
                         break;
                     case Opcode.CallInterface:
                         if (depth + 1 >= MaxCallDepth)
-                            throw Fail(CallDepthExceeded, "Maximum call depth exceeded.", i.Span);
+                            throw Fail(
+                                runtime.ComptimeHost is null ? CallDepthExceeded : SemanticAnalyzer.ComptimeDepthExceeded,
+                                runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
+                                i.Span);
                         registers[i.Dst.Index] = ExecuteInterfaceCall(runtime, i, registers, depth + 1);
                         break;
                     default:
@@ -138,7 +178,7 @@ public static class IrInterpreter
             case Opcode.Le:
             case Opcode.Gt:
             case Opcode.Ge:
-                registers[i.Dst.Index] = Compare(i, registers, function.RegisterTypes[i.A.Index], runtime.Program.Strings);
+                registers[i.Dst.Index] = Compare(i, registers, function.RegisterTypes[i.A.Index], runtime.Strings, runtime.Types);
                 break;
             case Opcode.Sqrt:
                 registers[i.Dst.Index] = Values.FromDouble(
@@ -146,19 +186,21 @@ public static class IrInterpreter
                 break;
             case Opcode.Print:
             {
+                if (runtime.ComptimeHost is not null)
+                    throw Fail(SemanticAnalyzer.ComptimeError, "'print' cannot be called during comptime evaluation.", i.Span);
                 var valueType = function.RegisterTypes[i.A.Index];
                 string text;
                 if (valueType.IsErrorUnion)
                 {
                     var eu = runtime.ErrorUnions[(int)registers[i.A.Index]];
                     text = eu.IsError
-                        ? $"error({runtime.Program.Strings[(int)eu.Value]})"
+                        ? $"error({runtime.Strings[(int)eu.Value]})"
                         : eu.PayloadType.Kind == TypeKind.Void
                             ? "ok"
-                            : Values.Format(eu.Value, eu.PayloadType, runtime.Program.Strings);
+                            : Values.Format(eu.Value, eu.PayloadType, runtime.Strings);
                 }
                 else
-                    text = Values.Format(registers[i.A.Index], valueType, runtime.Program.Strings);
+                    text = Values.Format(registers[i.A.Index], valueType, runtime.Strings);
                 runtime.Output.Write(text);
                 runtime.Output.Write('\n');
                 break;
@@ -233,6 +275,24 @@ public static class IrInterpreter
                 runtime.Interfaces.Add(new InterfaceValue(original.Type, payload));
                 registers[i.Dst.Index] = runtime.Interfaces.Count - 1;
                 break;
+            case Opcode.LoadType:
+                registers[i.Dst.Index] = i.Constant;
+                break;
+            case Opcode.MakeType:
+            {
+                if (runtime.ComptimeHost is null)
+                    throw Fail(SemanticAnalyzer.ComptimeError, "Type construction is only valid during comptime evaluation.", i.Span);
+                var names = i.CapturedNames ?? [];
+                var args = i.Args ?? [];
+                var values = new ComptimeValue[args.Count];
+                for (var idx = 0; idx < args.Count; idx++)
+                    values[idx] = Decode(runtime, registers[args[idx].Index], function.RegisterTypes[args[idx].Index]);
+                var created = runtime.ComptimeHost.CreateType((int)i.Constant, names, values, i.Span)
+                    ?? throw new ComptimeAbort();
+                runtime.Types.Add(created);
+                registers[i.Dst.Index] = runtime.Types.Count - 1;
+                break;
+            }
             default:
                 throw new InvalidOperationException($"Unknown opcode {i.Opcode}.");
         }
@@ -276,10 +336,102 @@ public static class IrInterpreter
         return Values.FromInteger(result, type);
     }
 
-    private static long Compare(Instruction i, long[] registers, LumenType type, IReadOnlyList<string> strings)
+    private static long Encode(Runtime runtime, ComptimeValue value) => value switch
+    {
+        ComptimeValue.TypeValue t => InternType(runtime, t.Value),
+        ComptimeValue.IntValue i => Values.FromInteger(i.Value, i.IntType),
+        ComptimeValue.FloatValue f => Values.FromDouble(f.Value, f.FloatType),
+        ComptimeValue.BoolValue b => b.Value ? 1L : 0L,
+        ComptimeValue.StringValue s => InternString(runtime, s.Value),
+        ComptimeValue.StructValue st => AllocArena(runtime, st.Fields.Select(f => Encode(runtime, f)).ToArray()),
+        ComptimeValue.ArrayValue a => AllocArena(runtime, a.Elements.Select(e => Encode(runtime, e)).ToArray()),
+        ComptimeValue.ErrorUnionValue eu => AllocErrorUnion(runtime, eu),
+        _ => throw new ArgumentOutOfRangeException(nameof(value), value.GetType().Name, null),
+    };
+
+    private static ComptimeValue Decode(Runtime runtime, long raw, LumenType type)
+    {
+        if (type.IsMetaType)
+            return new ComptimeValue.TypeValue(runtime.Types[(int)raw]);
+        if (type.IsBool)
+            return new ComptimeValue.BoolValue(raw != 0);
+        if (type.IsString)
+            return new ComptimeValue.StringValue(runtime.Strings[(int)raw]);
+        if (type.IsFloat)
+            return new ComptimeValue.FloatValue(Values.ToDouble(raw), type);
+        if (type.IsInteger)
+            return new ComptimeValue.IntValue(Values.ToInteger(raw, type), type);
+        if (type.Struct is { } info)
+        {
+            var data = runtime.Arena[(int)raw];
+            var fields = info.Fields.Select((f, idx) => Decode(runtime, data[idx], f.Type)).ToArray();
+            return new ComptimeValue.StructValue(type, fields);
+        }
+        if (type.IsArray && type.ElementType is { } element)
+        {
+            var data = runtime.Arena[(int)raw];
+            var elements = data.Select(item => Decode(runtime, item, element)).ToArray();
+            return new ComptimeValue.ArrayValue(type, elements);
+        }
+        if (type.IsErrorUnion)
+        {
+            var eu = runtime.ErrorUnions[(int)raw];
+            return eu.IsError
+                ? new ComptimeValue.ErrorUnionValue(true, null, runtime.Strings[(int)eu.Value], type)
+                : new ComptimeValue.ErrorUnionValue(
+                    false,
+                    eu.PayloadType.Kind == TypeKind.Void ? null : Decode(runtime, eu.Value, eu.PayloadType),
+                    null,
+                    type);
+        }
+        throw new InvalidOperationException($"Cannot decode comptime value of type '{type}'.");
+    }
+
+    private static long InternString(Runtime runtime, string value)
+    {
+        var existing = runtime.Strings.IndexOf(value);
+        if (existing >= 0) return existing;
+        runtime.Strings.Add(value);
+        return runtime.Strings.Count - 1;
+    }
+
+    private static long InternType(Runtime runtime, LumenType type)
+    {
+        var existing = runtime.Types.IndexOf(type);
+        if (existing >= 0) return existing;
+        runtime.Types.Add(type);
+        return runtime.Types.Count - 1;
+    }
+
+    private static long AllocArena(Runtime runtime, long[] data)
+    {
+        runtime.Arena.Add(data);
+        return runtime.Arena.Count - 1;
+    }
+
+    private static long AllocErrorUnion(Runtime runtime, ComptimeValue.ErrorUnionValue eu)
+    {
+        var value = eu.IsError
+            ? InternString(runtime, eu.ErrorMessage!)
+            : eu.Payload is null ? 0L : Encode(runtime, eu.Payload);
+        runtime.ErrorUnions.Add(new ErrorUnionValue(eu.IsError, value, eu.UnionType.PayloadType!));
+        return runtime.ErrorUnions.Count - 1;
+    }
+
+    private static long Compare(
+        Instruction i,
+        long[] registers,
+        LumenType type,
+        IReadOnlyList<string> strings,
+        IReadOnlyList<LumenType> types)
     {
         bool result;
-        if (type.IsBool)
+        if (type.IsMetaType)
+        {
+            var equal = types[(int)registers[i.A.Index]] == types[(int)registers[i.B.Index]];
+            result = i.Opcode == Opcode.Eq ? equal : !equal;
+        }
+        else if (type.IsBool)
         {
             var a = registers[i.A.Index] != 0;
             var b = registers[i.B.Index] != 0;

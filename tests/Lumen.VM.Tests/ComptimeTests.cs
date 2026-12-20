@@ -94,4 +94,52 @@ public class ComptimeTests
         Assert.Empty(diagnostics);
         Assert.Equal("4\n30\nok\n300\nerror(Index out of bounds)\nbeta\nok!\n", output);
     }
+
+    [Fact]
+    public void ComptimeStructsMethodsArraysAndPureHelpersRunEndToEnd()
+    {
+        const string source = """
+            const BufferConfig = struct {
+                size: usize
+                doubled: bool
+
+                const fn capacity(): usize {
+                    if (doubled) {
+                        return size * 2
+                    }
+                    return size
+                }
+            }
+
+            fn sum(a: usize, b: usize): usize {
+                return a + b
+            }
+
+            comptime fn MakeBuffer(T: type, cfg: BufferConfig): type {
+                return struct {
+                    data: [cfg.capacity()]T
+
+                    const fn cap(): usize {
+                        return cfg.capacity()
+                    }
+
+                    const fn at(i: usize): T {
+                        return data[i]
+                    }
+                }
+            }
+
+            const Cfg = BufferConfig{sum(1, 2), true}
+            const Buf = MakeBuffer(i32, Cfg)
+            let b = Buf{[10, 20, 30, 40, 50, 60]}
+            print(b.cap())
+            print(b.at(0))
+            print(b.at(5))
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("6\n10\n60\n", output);
+    }
 }

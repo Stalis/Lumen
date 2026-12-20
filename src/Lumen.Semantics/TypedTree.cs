@@ -14,7 +14,8 @@ public sealed record TypedFunction(
     IReadOnlyList<TypedParameter> Parameters,
     LumenType ReturnType,
     IReadOnlyList<TypedStatement> Body,
-    TextSpan Span);
+    TextSpan Span,
+    bool IsComptime = false);
 
 public abstract record TypedStatement(TextSpan Span);
 
@@ -91,5 +92,13 @@ public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : Typed
 public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedWrapOk(TypedExpression? Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedLoadType(LumenType Value, TextSpan Span) : TypedExpression(LumenType.MetaType, Span);
+
+public sealed record TypedMakeType(
+    int TypeExprId,
+    IReadOnlyList<string> CapturedNames,
+    IReadOnlyList<TypedExpression> CapturedValues,
+    TextSpan Span) : TypedExpression(LumenType.MetaType, Span);
 
 public sealed record TypedError(TextSpan Span) : TypedExpression(LumenType.Error, Span);

@@ -20,7 +20,7 @@ internal static class Pipeline
     {
         var parsed = LumenParser.ParseProgram(source);
         Assert.True(parsed.Succeeded, string.Join("; ", parsed.Diagnostics.Select(d => d.Message)));
-        var analyzed = SemanticAnalyzer.Analyze(parsed.Program!);
+        var analyzed = SemanticAnalyzer.Analyze(parsed.Program!, IrComptimeExecutor.Instance);
         return analyzed.Program is { } typed
             ? new LoweringResult(IrLowerer.Lower(typed), [])
             : new LoweringResult(null, analyzed.Diagnostics);

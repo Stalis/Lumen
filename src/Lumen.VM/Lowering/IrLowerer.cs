@@ -12,28 +12,44 @@ public sealed record LoweringResult(IrProgram? Program, IReadOnlyList<Diagnostic
 /// <summary>Translates the typed HIR (already checked by the semantic analyzer) to linear IR.</summary>
 public static class IrLowerer
 {
-    public static IrProgram Lower(TypedProgram program)
+    public static IrProgram Lower(TypedProgram program) => Lower(program, includeComptime: false);
+
+    public static IrProgram Lower(TypedProgram program, bool includeComptime)
     {
         var functions = new List<IrFunction>();
         var strings = new List<string>();
         var stringIndices = new Dictionary<string, int>(StringComparer.Ordinal);
+        var types = new List<LumenType>();
+        var typeIndices = new Dictionary<LumenType, int>();
 
-        var main = new Builder("main", program, parameters: [], strings, stringIndices);
+        var indexMap = new int[program.Functions.Count];
+        var nextIrIndex = 1;
+        for (var i = 0; i < program.Functions.Count; i++)
+        {
+            if (includeComptime || !program.Functions[i].IsComptime)
+                indexMap[i] = nextIrIndex++;
+            else
+                indexMap[i] = -1;
+        }
+
+        var main = new Builder("main", program, parameters: [], strings, stringIndices, types, typeIndices, indexMap);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
         functions.Add(main.Build());
 
-        foreach (var function in program.Functions)
+        for (var i = 0; i < program.Functions.Count; i++)
         {
-            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices);
+            var function = program.Functions[i];
+            if (!includeComptime && function.IsComptime)
+                continue;
+            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices, types, typeIndices, indexMap);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.Emit(Opcode.RetVoid, default, default, default, 0, function.Span);
             functions.Add(builder.Build());
         }
 
-        // Index 0 is main; HIR function i is IR function i + 1.
-        return new IrProgram(functions, strings);
+        return new IrProgram(functions, strings, types);
     }
 
     private sealed class Builder
@@ -43,6 +59,9 @@ public static class IrLowerer
         private readonly int _parameterCount;
         private readonly List<string> _strings;
         private readonly Dictionary<string, int> _stringIndices;
+        private readonly List<LumenType> _typesList;
+        private readonly Dictionary<LumenType, int> _typeIndices;
+        private readonly int[] _indexMap;
         private readonly List<Instruction> _instructions = [];
         private readonly List<string?> _names = [];
         private readonly List<LumenType> _types = [];
@@ -54,13 +73,19 @@ public static class IrLowerer
             TypedProgram program,
             IReadOnlyList<TypedParameter> parameters,
             List<string> strings,
-            Dictionary<string, int> stringIndices)
+            Dictionary<string, int> stringIndices,
+            List<LumenType> typesList,
+            Dictionary<LumenType, int> typeIndices,
+            int[] indexMap)
         {
             _name = name;
             _program = program;
             _parameterCount = parameters.Count;
             _strings = strings;
             _stringIndices = stringIndices;
+            _typesList = typesList;
+            _typeIndices = typeIndices;
+            _indexMap = indexMap;
             foreach (var parameter in parameters)
                 _scope[parameter.Name] = NewRegister(parameter.Name, parameter.Type);
         }
@@ -284,7 +309,7 @@ public static class IrLowerer
                         .ToArray();
                     var destination = NewRegister(null, call.Type);
                     _instructions.Add(new Instruction(
-                        Opcode.Call, destination, default, default, call.FunctionIndex + 1, call.Span, arguments));
+                        Opcode.Call, destination, default, default, _indexMap[call.FunctionIndex], call.Span, arguments));
                     return call.Type.Kind == TypeKind.Void ? null : destination;
 
                 case TypedInterfaceConvert convert:
@@ -345,6 +370,25 @@ public static class IrLowerer
                     else
                         Emit(Opcode.MakeOk, okReg, Value(wrapOk.Value), default, 1, wrapOk.Span);
                     return okReg;
+
+                case TypedLoadType loadType:
+                    if (!_typeIndices.TryGetValue(loadType.Value, out var typeIndex))
+                    {
+                        typeIndex = _typesList.Count;
+                        _typesList.Add(loadType.Value);
+                        _typeIndices[loadType.Value] = typeIndex;
+                    }
+                    var typeReg = NewRegister(null, loadType.Type);
+                    Emit(Opcode.LoadType, typeReg, default, default, typeIndex, loadType.Span);
+                    return typeReg;
+
+                case TypedMakeType makeType:
+                    var capturedArgs = makeType.CapturedValues.Select(Value).ToArray();
+                    var createdTypeReg = NewRegister(null, makeType.Type);
+                    _instructions.Add(new Instruction(
+                        Opcode.MakeType, createdTypeReg, default, default, makeType.TypeExprId,
+                        makeType.Span, capturedArgs, CapturedNames: makeType.CapturedNames));
+                    return createdTypeReg;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);

@@ -98,4 +98,10 @@ public enum Opcode
     BoxInterface,
     CopyInterface,
     CallInterface,
+
+    /// <summary>Dst (type) = Types[Constant].</summary>
+    LoadType,
+
+    /// <summary>Dst (type) = host.CreateType(Constant, CapturedNames, Args).</summary>
+    MakeType,
 }
