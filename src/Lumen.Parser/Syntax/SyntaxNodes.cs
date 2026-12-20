@@ -4,10 +4,18 @@ public abstract record SyntaxNode(TextSpan Span);
 
 public sealed record ProgramSyntax(IReadOnlyList<Statement> Statements, TextSpan Span) : SyntaxNode(Span);
 
+// Type annotations
+public abstract record TypeSyntax(TextSpan Span) : SyntaxNode(Span);
+
+public sealed record NamedTypeSyntax(string Name, TextSpan Span) : TypeSyntax(Span);
+
+/// <summary>Fixed-size array type: '[Length]Element', where Length is a literal or compile-time name.</summary>
+public sealed record ArrayTypeSyntax(Expression Length, TypeSyntax Element, TextSpan Span) : TypeSyntax(Span);
+
 // Statements
 public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 
-public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span, string? Type = null) : Statement(Span);
+public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null) : Statement(Span);
 
 public sealed record ExpressionStatement(Expression Expression, TextSpan Span) : Statement(Span);
 
@@ -53,12 +61,12 @@ public sealed record BinaryExpression(BinaryOperator Operator, Expression Left, 
 public sealed record CallExpression(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span)
     : Expression(Span);
 
-public sealed record Parameter(string Name, string Type, TextSpan Span) : SyntaxNode(Span);
+public sealed record Parameter(string Name, TypeSyntax Type, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record FunctionDeclaration(
     string Name,
     IReadOnlyList<Parameter> Parameters,
-    string? ReturnType,
+    TypeSyntax? ReturnType,
     IReadOnlyList<Statement> Body,
     TextSpan Span,
     Expression? ExpressionBody = null,
@@ -74,12 +82,12 @@ public sealed record IfStatement(
     IReadOnlyList<Statement>? ElseBody,
     TextSpan Span) : Statement(Span);
 
-public sealed record FieldDeclaration(string Name, string Type, TextSpan Span) : SyntaxNode(Span);
+public sealed record FieldDeclaration(string Name, TypeSyntax Type, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false) : SyntaxNode(Span);
 
 public sealed record InterfaceMethodSignature(
-    string Name, IReadOnlyList<Parameter> Parameters, string? ReturnType,
+    string Name, IReadOnlyList<Parameter> Parameters, TypeSyntax? ReturnType,
     bool IsPublic, bool IsConst, TextSpan Span) : SyntaxNode(Span);
 
 public sealed record InterfaceDeclaration(
@@ -108,3 +116,7 @@ public sealed record MethodCallExpression(
 
 /// <summary>Positional struct literal: values in field declaration order.</summary>
 public sealed record StructLiteral(string TypeName, IReadOnlyList<Expression> Values, TextSpan Span) : Expression(Span);
+
+public sealed record ArrayLiteral(IReadOnlyList<Expression> Elements, TextSpan Span) : Expression(Span);
+
+public sealed record IndexExpression(Expression Target, Expression Index, TextSpan Span) : Expression(Span);

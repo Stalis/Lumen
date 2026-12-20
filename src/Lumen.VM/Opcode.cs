@@ -74,6 +74,18 @@ public enum Opcode
     /// <summary>Dst = handle of a fresh copy of the struct A refers to.</summary>
     CopyStruct,
 
+    /// <summary>Dst = handle of a new zeroed array with Constant elements.</summary>
+    NewArray,
+
+    /// <summary>Dst = A[B] (bounds-checked against array length).</summary>
+    LoadIndex,
+
+    /// <summary>A[B] = Dst (bounds-checked against array length).</summary>
+    StoreIndex,
+
+    /// <summary>Dst = handle of a deep copy of the array A refers to.</summary>
+    CopyArray,
+
     BoxInterface,
     CopyInterface,
     CallInterface,

@@ -78,6 +78,12 @@ public sealed record TypedField(TypedExpression Target, int Index, LumenType Typ
 public sealed record TypedStructLiteral(IReadOnlyList<TypedExpression> Values, LumenType Type, TextSpan Span)
     : TypedExpression(Type, Span);
 
+public sealed record TypedArrayLiteral(IReadOnlyList<TypedExpression> Elements, LumenType Type, TextSpan Span)
+    : TypedExpression(Type, Span);
+
+public sealed record TypedIndex(TypedExpression Target, TypedExpression Index, LumenType Type, TextSpan Span)
+    : TypedExpression(Type, Span);
+
 public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);

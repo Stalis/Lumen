@@ -79,8 +79,8 @@ public static class SemanticAnalyzer
                 foreach (var parameter in method.Parameters)
                     if (!names.Add(parameter.Name))
                         Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                var parameters = method.Parameters.Select(p => ResolveType(p.Type, p.Span, diagnostics, types)).ToArray();
-                var result = method.ReturnType is null ? LumenType.Void : ResolveType(method.ReturnType, method.Span, diagnostics, types);
+                var parameters = method.Parameters.Select(p => ResolveType(p.Type, diagnostics, types)).ToArray();
+                var result = method.ReturnType is null ? LumenType.Void : ResolveType(method.ReturnType, diagnostics, types);
                 info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
             }
         }
@@ -116,11 +116,11 @@ public static class SemanticAnalyzer
             }
 
             var parameterTypes = declaration.Parameters
-                .Select(p => ResolveType(p.Type, p.Span, diagnostics, types))
+                .Select(p => ResolveType(p.Type, diagnostics, types))
                 .ToArray();
             var returnType = declaration.ReturnType is null
                 ? LumenType.Void
-                : ResolveType(declaration.ReturnType, declaration.Span, diagnostics, types);
+                : ResolveType(declaration.ReturnType, diagnostics, types);
 
             var signature = new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType);
             signatures[declaration.Name] = signature;
@@ -150,11 +150,11 @@ public static class SemanticAnalyzer
                 }
 
                 var parameterTypes = function.Parameters
-                    .Select(p => ResolveType(p.Type, p.Span, diagnostics, types))
+                    .Select(p => ResolveType(p.Type, diagnostics, types))
                     .ToArray();
                 var returnType = isConstructor ? info.Type : function.ReturnType is null
                     ? LumenType.Void
-                    : ResolveType(function.ReturnType, function.Span, diagnostics, types);
+                    : ResolveType(function.ReturnType, diagnostics, types);
 
                 var qualified = $"{declaration.Name}.{function.Name}";
                 var signature = new Signature(
@@ -348,10 +348,10 @@ public static class SemanticAnalyzer
                     continue;
                 }
 
-                var type = ResolveType(field.Type, field.Span, diagnostics, types);
+                var type = ResolveType(field.Type, diagnostics, types);
                 if (type.IsStruct || type.IsInterface)
                 {
-                    Report(diagnostics, StructNotSupported, "Struct fields must have numeric types.", field.Span);
+                    Report(diagnostics, StructNotSupported, "Struct fields cannot have struct or interface types.", field.Span);
                     type = LumenType.Error;
                 }
 
@@ -361,6 +361,39 @@ public static class SemanticAnalyzer
 
         accepted = declared.Select(d => d.Declaration).ToHashSet();
         return structs;
+    }
+
+    private static LumenType ResolveType(
+        TypeSyntax syntax, List<Diagnostic> diagnostics, Dictionary<string, LumenType> types)
+    {
+        switch (syntax)
+        {
+            case NamedTypeSyntax named:
+                return ResolveType(named.Name, named.Span, diagnostics, types);
+
+            case ArrayTypeSyntax array:
+                var element = ResolveType(array.Element, diagnostics, types);
+                if (element.IsStruct || element.IsInterface)
+                {
+                    Report(diagnostics, StructNotSupported, "Array elements cannot have struct or interface types.", array.Element.Span);
+                    element = LumenType.Error;
+                }
+                if (array.Length is not IntegerLiteral lengthLiteral)
+                {
+                    Report(diagnostics, TypeMismatch, "Array length must be a constant usize integer literal.", array.Length.Span);
+                    return LumenType.Error;
+                }
+                if (!Int128.TryParse(lengthLiteral.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var length)
+                    || length < 0 || length > int.MaxValue)
+                {
+                    Report(diagnostics, LiteralOutOfRange, $"Array length '{lengthLiteral.Text}' is out of range.", lengthLiteral.Span);
+                    return LumenType.Error;
+                }
+                return element.Kind == TypeKind.Error ? LumenType.Error : LumenType.Array(element, (int)length);
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(syntax), syntax.GetType().Name, null);
+        }
     }
 
     private static LumenType ResolveType(
@@ -524,7 +557,7 @@ public static class SemanticAnalyzer
             LumenType? declared = null;
             if (let.Type is not null)
             {
-                declared = ResolveType(let.Type, let.Span, diagnostics, types);
+                declared = ResolveType(let.Type, diagnostics, types);
                 init = Coerce(Infer(let.Initializer, allowVoid: false), declared);
             }
             else
@@ -554,13 +587,13 @@ public static class SemanticAnalyzer
             if (target is TypedError)
                 return null;
 
-            if (target is not (TypedName or TypedField) || target is TypedName { Name: "self" } && _hasSelf)
+            if (target is not (TypedName or TypedField or TypedIndex) || target is TypedName { Name: "self" } && _hasSelf)
             {
-                Error(NotAssignable, "The left side of an assignment must be a variable or a field.", assign.Target.Span);
+                Error(NotAssignable, "The left side of an assignment must be a variable, field, or array element.", assign.Target.Span);
                 return null;
             }
 
-            if (isConst && target is TypedField { Target: TypedName { Name: "self" } })
+            if (isConst && target is TypedField or TypedIndex && IsOnSelf(target))
             {
                 Error(ConstViolation, "A const method cannot modify receiver fields.", assign.Target.Span);
                 return null;
@@ -703,6 +736,12 @@ public static class SemanticAnalyzer
                 case StructLiteral literal:
                     return Literal(literal);
 
+                case ArrayLiteral literal:
+                    return Array(literal);
+
+                case IndexExpression index:
+                    return Index(index);
+
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
             }
@@ -725,7 +764,7 @@ public static class SemanticAnalyzer
                     return f with { Value = -f.Value, Span = unary.Span };
             }
 
-            if (!operand.Type.IsInteger && !operand.Type.IsFloat && !operand.Type.IsUntyped)
+            if (operand.Type.IsArray || (!operand.Type.IsInteger && !operand.Type.IsFloat && !operand.Type.IsUntyped) || operand.Type.Kind == TypeKind.UntypedArray)
             {
                 Error(TypeMismatch, $"Cannot negate a value of type '{operand.Type}'.", unary.Span);
                 return new TypedError(unary.Span);
@@ -769,6 +808,12 @@ public static class SemanticAnalyzer
             if (left.Type.IsStruct || right.Type.IsStruct)
             {
                 Error(StructNotSupported, "Operators are not supported for struct values.", binary.Span);
+                return new TypedError(binary.Span);
+            }
+
+            if (left.Type.Kind is TypeKind.UntypedArray || right.Type.Kind is TypeKind.UntypedArray || left.Type.IsArray || right.Type.IsArray)
+            {
+                Error(TypeMismatch, $"Operator '{binary.Operator}' is not supported for array values.", binary.Span);
                 return new TypedError(binary.Span);
             }
 
@@ -838,6 +883,11 @@ public static class SemanticAnalyzer
                 if (argument.Type.IsStruct || argument.Type.IsInterface)
                 {
                     Error(StructNotSupported, "Cannot print a struct or interface value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (argument.Type.IsArray)
+                {
+                    Error(TypeMismatch, "Cannot print an array value.", call.Span);
                     return new TypedError(call.Span);
                 }
 
@@ -1033,6 +1083,38 @@ public static class SemanticAnalyzer
                 : new TypedStructLiteral(values, info.Type, literal.Span);
         }
 
+        private TypedExpression Array(ArrayLiteral literal)
+        {
+            var elements = literal.Elements.Select(e => Infer(e, allowVoid: false)).ToArray();
+            return elements.Any(e => e is TypedError)
+                ? new TypedError(literal.Span)
+                : new TypedArrayLiteral(elements, LumenType.UntypedArray, literal.Span);
+        }
+
+        private TypedExpression Index(IndexExpression expression)
+        {
+            var target = Infer(expression.Target, allowVoid: false);
+            var index = Coerce(Infer(expression.Index, allowVoid: false), LumenType.Usize);
+            if (target is TypedError || index is TypedError)
+                return new TypedError(expression.Span);
+
+            if (!target.Type.IsArray)
+            {
+                Error(TypeMismatch, $"Cannot index value of type '{target.Type}'.", expression.Target.Span);
+                return new TypedError(expression.Span);
+            }
+
+            return new TypedIndex(target, index, target.Type.ElementType!, expression.Span);
+        }
+
+        private static bool IsOnSelf(TypedExpression expression) => expression switch
+        {
+            TypedName { Name: "self" } => true,
+            TypedField f => IsOnSelf(f.Target),
+            TypedIndex i => IsOnSelf(i.Target),
+            _ => false,
+        };
+
         // ---- Typing of literals --------------------------------------------------------------
 
         // Untyped literals take their default type: i32 / f64.
@@ -1040,8 +1122,33 @@ public static class SemanticAnalyzer
         {
             TypeKind.UntypedInt => Coerce(expression, LumenType.I32),
             TypeKind.UntypedFloat => Coerce(expression, LumenType.F64),
+            TypeKind.UntypedArray => FinalizeArray((TypedArrayLiteral)expression),
             _ => expression,
         };
+
+        private TypedExpression FinalizeArray(TypedArrayLiteral array)
+        {
+            if (array.Elements.Count == 0)
+            {
+                Error(TypeMismatch, "Cannot infer element type of an empty array literal.", array.Span);
+                return new TypedError(array.Span);
+            }
+
+            var template = array.Elements.FirstOrDefault(e => !e.Type.IsUntyped) ?? array.Elements[0];
+            var elementType = Finalize(template).Type;
+            if (elementType.Kind == TypeKind.Error)
+                return new TypedError(array.Span);
+            if (elementType.IsStruct || elementType.IsInterface)
+            {
+                Error(StructNotSupported, "Array elements cannot have struct or interface types.", template.Span);
+                return new TypedError(array.Span);
+            }
+
+            var elements = array.Elements.Select(e => Coerce(e, elementType)).ToArray();
+            return elements.Any(e => e is TypedError)
+                ? new TypedError(array.Span)
+                : new TypedArrayLiteral(elements, LumenType.Array(elementType, elements.Length), array.Span);
+        }
 
         private bool Implements(LumenType source, InterfaceInfo target) =>
             SemanticAnalyzer.Implements(source, target, signatures, resolveSignature);
@@ -1060,6 +1167,20 @@ public static class SemanticAnalyzer
                     return new TypedInterfaceConvert(expression, target, expression.Span);
                 Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);
                 return new TypedError(expression.Span);
+            }
+
+            if (expression is TypedArrayLiteral array && target.IsArray)
+            {
+                if (array.Elements.Count != target.ArrayLength)
+                {
+                    Error(TypeMismatch, $"Array literal has {array.Elements.Count} element(s), expected {target.ArrayLength}.", array.Span);
+                    return new TypedError(array.Span);
+                }
+
+                var elements = array.Elements.Select(e => Coerce(e, target.ElementType!)).ToArray();
+                return elements.Any(e => e is TypedError)
+                    ? new TypedError(array.Span)
+                    : new TypedArrayLiteral(elements, target, array.Span);
             }
 
             var compatible = expression.Type.Kind switch

@@ -13,7 +13,7 @@ type RGBColor struct {
 | Topic | Rule |
 | --- | --- |
 | Declaration | Top-level only. Members (fields, `fn`, `static fn`) are newline-separated. Struct types are nominal. Names may not clash with builtin types or other structs (`LUM1002`); duplicate fields/methods are `LUM1036`. |
-| Fields | Scalar types (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `string`); nested struct fields are `LUM1035` (not supported yet). |
+| Fields | Scalar types (`i8..i64`, `u8..u64`, `usize`, `f32`, `f64`, `bool`, `string`) and fixed-size arrays `[N]T`; nested struct/interface fields are `LUM1035` (not supported yet). |
 | Literal | `T{a, b, c}` is positional: all fields, in declaration order (`LUM1032` otherwise). Values are typed like `let` initializers (literals take the field type). |
 | Access | `value.field`, unknown field `LUM1030`. Instance methods also resolve bare field names after parameters and locals; these shadow fields. |
 | Methods | Lowered to functions named `Type.method`. `Type.method()` calls a static method, `value.method()` an instance method (`LUM1031` unknown, `LUM1034` static/instance mix-up). `pub` is preserved but has no access effect within the current single source unit; cross-module visibility is not enforced. Expression bodies infer their return type; unannotated block bodies remain void. Cyclic inference is rejected. |

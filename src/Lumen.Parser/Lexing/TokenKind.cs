@@ -52,6 +52,8 @@ public enum TokenKind
     Comma,
     LeftBrace,
     RightBrace,
+    LeftBracket,
+    RightBracket,
     Colon,
     Dot,
 

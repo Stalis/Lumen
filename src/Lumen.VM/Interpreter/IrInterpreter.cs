@@ -16,6 +16,7 @@ public static class IrInterpreter
     public const string Overflow = "LUM2001";
     public const string DivisionByZero = "LUM2002";
     public const string CallDepthExceeded = "LUM2003";
+    public const string IndexOutOfBounds = "LUM2004";
 
     private const int MaxCallDepth = 1000;
 
@@ -151,8 +152,28 @@ public static class IrInterpreter
             case Opcode.LoadField: registers[i.Dst.Index] = runtime.Arena[(int)registers[i.A.Index]][i.Constant]; break;
             case Opcode.StoreField: runtime.Arena[(int)registers[i.A.Index]][i.Constant] = registers[i.B.Index]; break;
             case Opcode.CopyStruct:
-                runtime.Arena.Add((long[])runtime.Arena[(int)registers[i.A.Index]].Clone());
+                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index]);
+                break;
+            case Opcode.NewArray:
+                runtime.Arena.Add(new long[i.Constant]);
                 registers[i.Dst.Index] = runtime.Arena.Count - 1;
+                break;
+            case Opcode.LoadIndex:
+            {
+                var array = runtime.Arena[(int)registers[i.A.Index]];
+                var index = CheckBounds(array.Length, registers[i.B.Index], i.Span);
+                registers[i.Dst.Index] = array[index];
+                break;
+            }
+            case Opcode.StoreIndex:
+            {
+                var array = runtime.Arena[(int)registers[i.A.Index]];
+                var index = CheckBounds(array.Length, registers[i.B.Index], i.Span);
+                array[index] = registers[i.Dst.Index];
+                break;
+            }
+            case Opcode.CopyArray:
+                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index]);
                 break;
             case Opcode.BoxInterface:
                 var sourceType = function.RegisterTypes[i.A.Index];
@@ -164,12 +185,9 @@ public static class IrInterpreter
                 break;
             case Opcode.CopyInterface:
                 var original = runtime.Interfaces[(int)registers[i.A.Index]];
-                var payload = original.Value;
-                if (original.Type.IsStruct)
-                {
-                    runtime.Arena.Add((long[])runtime.Arena[(int)payload].Clone());
-                    payload = runtime.Arena.Count - 1;
-                }
+                var payload = original.Type.IsStruct || original.Type.IsArray
+                    ? DeepCopy(runtime, original.Value, original.Type)
+                    : original.Value;
                 runtime.Interfaces.Add(new InterfaceValue(original.Type, payload));
                 registers[i.Dst.Index] = runtime.Interfaces.Count - 1;
                 break;
@@ -259,6 +277,35 @@ public static class IrInterpreter
             };
         }
         return result ? 1L : 0L;
+    }
+
+    private static int CheckBounds(int length, long rawIndex, TextSpan span)
+    {
+        var index = Values.ToInteger(rawIndex, LumenType.Usize);
+        if (index < 0 || index >= length)
+            throw Fail(IndexOutOfBounds, $"Array index {index} is out of bounds for length {length}.", span);
+        return (int)index;
+    }
+
+    private static long DeepCopy(Runtime runtime, long handle, LumenType type)
+    {
+        var copy = (long[])runtime.Arena[(int)handle].Clone();
+        if (type.IsArray && type.ElementType is { } element && (element.IsArray || element.IsStruct))
+        {
+            for (var i = 0; i < copy.Length; i++)
+                copy[i] = DeepCopy(runtime, copy[i], element);
+        }
+        else if (type.Struct is { } info)
+        {
+            for (var i = 0; i < info.Fields.Count; i++)
+            {
+                var fieldType = info.Fields[i].Type;
+                if (fieldType.IsArray || fieldType.IsStruct)
+                    copy[i] = DeepCopy(runtime, copy[i], fieldType);
+            }
+        }
+        runtime.Arena.Add(copy);
+        return runtime.Arena.Count - 1;
     }
 
     private static RuntimeFailure Fail(string code, string message, TextSpan span) =>

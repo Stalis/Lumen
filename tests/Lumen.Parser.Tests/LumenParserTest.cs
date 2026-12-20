@@ -155,4 +155,13 @@ public class LumenParserTests
     [InlineData("if (a == 1) {\n print(1)\n} else {\n print(2)\n}", "(if (== a 1) (block (call print 1)) (else (call print 2)))")]
     [InlineData("if (a == 1) {\n print(1)\n} else if (a == 2) {\n print(2)\n} else {\n print(3)\n}", "(if (== a 1) (block (call print 1)) (else (if (== a 2) (block (call print 2)) (else (call print 3)))))")]
     public void ParsesComparisonsAndIfStatements(string source, string expected) => Assert.Equal(expected, Parse(source));
+
+    [Theory]
+    [InlineData("let a: [3]i32 = [1, 2, 3]", "(let a:[3]i32 (array 1 2 3))")]
+    [InlineData("let a: [0]u8 = []", "(let a:[0]u8 (array))")]
+    [InlineData("let a: [2][3]f32 = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]", "(let a:[2][3]f32 (array (array 1.0 2.0 3.0) (array 4.0 5.0 6.0)))")]
+    [InlineData("a[0]", "(index a 0)")]
+    [InlineData("s.arr[i] = 4", "(= (index (. s arr) i) 4)")]
+    [InlineData("fn f(x: [Length]i32): [2]i32 {\n return x\n}", "(fn f (x:[Length]i32) [2]i32 (return x))")]
+    public void ParsesArrayTypesLiteralsAndIndexing(string source, string expected) => Assert.Equal(expected, Parse(source));
 }

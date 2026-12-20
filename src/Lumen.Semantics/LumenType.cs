@@ -5,6 +5,7 @@ public enum TypeKind
     Void,
     Struct,
     Interface,
+    Array,
     Bool,
     String,
     Int,
@@ -15,6 +16,9 @@ public enum TypeKind
 
     /// <summary>Float literal (or arithmetic on literals) whose type is not decided yet.</summary>
     UntypedFloat,
+
+    /// <summary>Array literal whose element type or length is not finalized yet.</summary>
+    UntypedArray,
 
     /// <summary>Result of an expression that already produced a diagnostic; suppresses cascading errors.</summary>
     Error,
@@ -62,6 +66,8 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 {
     public StructInfo? Struct { get; init; }
     public InterfaceInfo? Interface { get; init; }
+    public LumenType? ElementType { get; init; }
+    public int ArrayLength { get; init; }
 
     public static readonly LumenType I8 = new("i8", TypeKind.Int, 8, true);
     public static readonly LumenType I16 = new("i16", TypeKind.Int, 16, true);
@@ -79,17 +85,22 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType Void = new("void", TypeKind.Void);
     public static readonly LumenType UntypedInt = new("integer literal", TypeKind.UntypedInt);
     public static readonly LumenType UntypedFloat = new("float literal", TypeKind.UntypedFloat);
+    public static readonly LumenType UntypedArray = new("array literal", TypeKind.UntypedArray);
     public static readonly LumenType Error = new("<error>", TypeKind.Error);
+
+    public static LumenType Array(LumenType element, int length) =>
+        new($"[{length}]{element.Name}", TypeKind.Array) { ElementType = element, ArrayLength = length };
 
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;
+    public bool IsArray => Kind == TypeKind.Array;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
     public bool IsInteger => Kind == TypeKind.Int;
     public bool IsFloat => Kind == TypeKind.Float;
-    public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat;
+    public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat or TypeKind.UntypedArray;
 
     public Int128 MinValue => Signed ? -(Int128.One << (Bits - 1)) : Int128.Zero;
     public Int128 MaxValue => Signed ? (Int128.One << (Bits - 1)) - 1 : (Int128.One << Bits) - 1;

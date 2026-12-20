@@ -52,6 +52,12 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightBrace)
         select (Expression)new StructLiteral(name.ToStringValue(), values, Cover(SpanOf(name), SpanOf(close)));
 
+    private static readonly TokenListParser<TokenKind, Expression> ArrayLiteralParser =
+        from open in Token.EqualTo(TokenKind.LeftBracket)
+        from elements in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightBracket)
+        select (Expression)new ArrayLiteral(elements, Cover(SpanOf(open), SpanOf(close)));
+
     private static readonly TokenListParser<TokenKind, Expression> Parenthesized =
         from open in Token.EqualTo(TokenKind.LeftParen)
         from inner in Parse.Ref(() => Expr)
@@ -59,7 +65,7 @@ public static class LumenParser
         select inner;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Bool).Or(String).Or(Parenthesized);
+        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Bool).Or(String).Or(ArrayLiteralParser).Or(Parenthesized);
 
     private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
 
@@ -75,8 +81,15 @@ public static class LumenParser
             ? new MemberExpression(target, member.ToStringValue(), Cover(target.Span, SpanOf(member)))
             : new MethodCallExpression(target, member.ToStringValue(), call.Arguments, Cover(target.Span, call.End)));
 
+    private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> IndexSuffix =
+        from open in Token.EqualTo(TokenKind.LeftBracket)
+        from index in Parse.Ref(() => Expr)
+        from close in Token.EqualTo(TokenKind.RightBracket)
+        select (Func<Expression, Expression>)(target =>
+            new IndexExpression(target, index, Cover(target.Span, SpanOf(close))));
+
     private static readonly TokenListParser<TokenKind, Expression> Postfix =
-        Operand.Then(operand => MemberSuffix.Many().Select(suffixes =>
+        Operand.Then(operand => MemberSuffix.Or(IndexSuffix).Many().Select(suffixes =>
             suffixes.Aggregate(operand, (current, apply) => apply(current))));
 
     private static TokenListParser<TokenKind, Expression> Unary =
@@ -117,11 +130,23 @@ public static class LumenParser
 
     // ---- Statements --------------------------------------------------------------------------
 
-    // Optional ': TypeName'.
-    private static readonly TokenListParser<TokenKind, string?> TypeAnnotation =
+    private static readonly TokenListParser<TokenKind, Expression> ArrayLength =
+        Integer.Or(Name);
+
+    private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
+        (from open in Token.EqualTo(TokenKind.LeftBracket)
+         from length in ArrayLength
+         from close in Token.EqualTo(TokenKind.RightBracket)
+         from element in Parse.Ref(() => TypeParser!)
+         select (TypeSyntax)new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)))
+        .Or(Token.EqualTo(TokenKind.Identifier)
+                 .Select(t => (TypeSyntax)new NamedTypeSyntax(t.ToStringValue(), SpanOf(t))));
+
+    // Optional ': Type'.
+    private static readonly TokenListParser<TokenKind, TypeSyntax?> TypeAnnotation =
         Token.EqualTo(TokenKind.Colon)
-             .IgnoreThen(Token.EqualTo(TokenKind.Identifier))
-             .Select(t => (string?)t.ToStringValue())
+             .IgnoreThen(TypeParser)
+             .Select(t => (TypeSyntax?)t)
              .OptionalOrDefault();
 
     private static readonly TokenListParser<TokenKind, Statement> Let =
@@ -171,10 +196,10 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
         from name in Token.EqualTo(TokenKind.Identifier)
         from colon in Token.EqualTo(TokenKind.Colon)
-        from type in Token.EqualTo(TokenKind.Identifier)
-        select new Parameter(name.ToStringValue(), type.ToStringValue(), Cover(SpanOf(name), SpanOf(type)));
+        from type in TypeParser
+        select new Parameter(name.ToStringValue(), type, Cover(SpanOf(name), type.Span));
 
-    private static readonly TokenListParser<TokenKind, string?> ReturnType = TypeAnnotation;
+    private static readonly TokenListParser<TokenKind, TypeSyntax?> ReturnType = TypeAnnotation;
 
     private sealed record FunctionBody(IReadOnlyList<Statement> Statements, Expression? Expression, TextSpan End);
 
@@ -191,7 +216,7 @@ public static class LumenParser
          from entries in InitializerParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
          select entries).Try().OptionalOrDefault(Array.Empty<FieldInitializer>());
 
-    private sealed record FunctionHeader(string? ReturnType, FieldInitializer[] Initializers);
+    private sealed record FunctionHeader(TypeSyntax? ReturnType, FieldInitializer[] Initializers);
 
     private static readonly TokenListParser<TokenKind, FunctionHeader> FunctionHeaderParser =
         (from colon in Token.EqualTo(TokenKind.Colon)
@@ -235,9 +260,9 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Member> FieldParser =
         from name in Token.EqualTo(TokenKind.Identifier)
         from colon in Token.EqualTo(TokenKind.Colon)
-        from type in Token.EqualTo(TokenKind.Identifier)
+        from type in TypeParser
         select (Member)new FieldMember(new FieldDeclaration(
-            name.ToStringValue(), type.ToStringValue(), Cover(SpanOf(name), SpanOf(type))));
+            name.ToStringValue(), type, Cover(SpanOf(name), type.Span)));
 
     private static readonly TokenListParser<TokenKind, Member> MethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
@@ -298,14 +323,12 @@ public static class LumenParser
         from open in Token.EqualTo(TokenKind.LeftParen)
         from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightParen)
-        from result in (from colon in Token.EqualTo(TokenKind.Colon)
-                        from resultType in Token.EqualTo(TokenKind.Identifier)
-                        select resultType).OptionalOrDefault()
+        from result in TypeAnnotation
         select new InterfaceMethodSignature(
-            name.ToStringValue(), parameters, result.HasValue ? result.ToStringValue() : null,
+            name.ToStringValue(), parameters, result,
             pub.HasValue, constant.HasValue,
             Cover(pub.HasValue ? SpanOf(pub) : constant.HasValue ? SpanOf(constant) : SpanOf(fn),
-                result.HasValue ? SpanOf(result) : SpanOf(close)));
+                result?.Span ?? SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, InterfaceMethodSignature[]> InterfaceMemberList =
         InterfaceMethodParser.Then(first =>

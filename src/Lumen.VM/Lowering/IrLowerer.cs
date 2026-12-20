@@ -99,17 +99,23 @@ public static class IrLowerer
             }
         }
 
-        // Evaluates an expression whose result is stored somewhere. Struct values are copied when read from a
-        // variable; temporaries (literals, call results) are already fresh.
+        // Evaluates an expression whose result is stored somewhere. Aggregate values are copied when read from a
+        // variable or container; temporaries (literals, call results) are already fresh.
         private Register Value(TypedExpression expression)
         {
             var register = Expression(expression)!.Value;
+            if (expression.Type.IsArray && expression is TypedName or TypedField or TypedIndex)
+            {
+                var copy = NewRegister(null, expression.Type);
+                Emit(Opcode.CopyArray, copy, register, default, 0, expression.Span);
+                return copy;
+            }
             if (expression is not TypedName || !(expression.Type.IsStruct || expression.Type.IsInterface))
                 return register;
 
-            var copy = NewRegister(null, expression.Type);
-            Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, copy, register, default, 0, expression.Span);
-            return copy;
+            var structCopy = NewRegister(null, expression.Type);
+            Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, structCopy, register, default, 0, expression.Span);
+            return structCopy;
         }
 
         private void Assign(TypedAssign assign)
@@ -138,6 +144,22 @@ public static class IrLowerer
                     }
 
                     Emit(Opcode.StoreField, default, obj, operand, field.Index, assign.Span);
+                    break;
+
+                case TypedIndex index:
+                    var arr = Expression(index.Target)!.Value;
+                    var idx = Expression(index.Index)!.Value;
+                    var elem = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
+                    if (assign.Operator is { } indexOp)
+                    {
+                        var current = NewRegister(null, index.Type);
+                        Emit(Opcode.LoadIndex, current, arr, idx, 0, assign.Span);
+                        var updated = NewRegister(null, index.Type);
+                        Emit(OpcodeOf(indexOp), updated, current, elem, 0, assign.Span);
+                        elem = updated;
+                    }
+
+                    Emit(Opcode.StoreIndex, elem, arr, idx, 0, assign.Span);
                     break;
 
                 default:
@@ -285,6 +307,24 @@ public static class IrLowerer
                     for (var index = 0; index < literal.Values.Count; index++)
                         Emit(Opcode.StoreField, default, created, Value(literal.Values[index]), index, literal.Span);
                     return created;
+
+                case TypedArrayLiteral array:
+                    var createdArray = NewRegister(null, array.Type);
+                    Emit(Opcode.NewArray, createdArray, default, default, array.Elements.Count, array.Span);
+                    for (var elementIndex = 0; elementIndex < array.Elements.Count; elementIndex++)
+                    {
+                        var idxReg = NewRegister(null, LumenType.Usize);
+                        Emit(Opcode.LoadConst, idxReg, default, default, elementIndex, array.Span);
+                        Emit(Opcode.StoreIndex, Value(array.Elements[elementIndex]), createdArray, idxReg, 0, array.Span);
+                    }
+                    return createdArray;
+
+                case TypedIndex index:
+                    var arrayReg = Expression(index.Target)!.Value;
+                    var indexReg = Expression(index.Index)!.Value;
+                    var element = NewRegister(null, index.Type);
+                    Emit(Opcode.LoadIndex, element, arrayReg, indexReg, 0, index.Span);
+                    return element;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
