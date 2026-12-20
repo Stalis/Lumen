@@ -488,6 +488,7 @@ public class OwnershipTests
             let r = Res{1}
             let a = &r
             let b = &mut r
+            print(a.id)
             """;
         Assert.Contains(Pipeline.LowerResult(aliasMutAndRead).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 
@@ -509,6 +510,7 @@ public class OwnershipTests
             let r = Res{1}
             let b = &r
             take(r)
+            print(b.id)
             """;
         Assert.Contains(Pipeline.LowerResult(moveWhileBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
 
@@ -516,6 +518,7 @@ public class OwnershipTests
             let x = 1
             let b = &x
             x = 2
+            print(*b)
             """;
         Assert.Contains(Pipeline.LowerResult(mutateWhileBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 
@@ -567,6 +570,7 @@ public class OwnershipTests
             let x = 1
             let r = &mut x
             print(x)
+            *r = 2
             """;
         Assert.Contains(Pipeline.LowerResult(readScalarWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 
@@ -577,6 +581,7 @@ public class OwnershipTests
             let b = Box{1}
             let r = &mut b
             print(b.v)
+            r.v = 2
             """;
         Assert.Contains(Pipeline.LowerResult(readStructFieldWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 
@@ -590,6 +595,7 @@ public class OwnershipTests
             let b = Box{1}
             let r = &mut b
             print(b.get())
+            r.v = 2
             """;
         Assert.Contains(Pipeline.LowerResult(callConstWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 
@@ -619,6 +625,7 @@ public class OwnershipTests
                     r = &y
                 }
                 x = 99
+                print(*r)
             }
             """;
         Assert.Contains(Pipeline.LowerResult(branchReassignKeepsOriginalBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
@@ -631,6 +638,7 @@ public class OwnershipTests
             let p = Pair{1, 2}
             let a = &mut p.x
             let b = &p
+            print(*a)
             """;
         Assert.Contains(Pipeline.LowerResult(overlappingFieldAndWhole).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
 

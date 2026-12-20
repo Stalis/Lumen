@@ -48,12 +48,23 @@ For an **inferred** `Borrow` or `BorrowMut` parameter:
 - Temporaries passed directly to an inferred borrow parameter (`inspect(make(1))`) are borrowed for the call and dropped at statement exit.
 - All M4 aliasing and mutability rules apply: e.g. passing the same variable to two inferred `BorrowMut` parameters in one call (`both(a, a)`) is rejected with `LUM1064`.
 
-## 4. Inspection (`--dump ownership`)
+## 4. Inspection (`--dump ownership` and `--dump ir`)
 
 `lumen run <file> --dump ownership` prints deterministic explanations of every ownership decision:
 
 ```text
-inspect(r: Buffer) -> &Buffer [inferred: read-only, never mutated or moved]
-grow(b: Buffer) -> &mut Buffer [inferred: mutated without moving]
-close(r: Buffer) -> Buffer [explicit: move]
+inspect(b: Buffer) -> &Buffer [inferred: read-only: never mutated or moved]
+grow(b: Buffer) -> &mut Buffer [inferred: mutated via non-const method 'resize']
+close(b: Buffer) -> Buffer [explicit: move annotation]
 ```
+
+`lumen run <file> --dump ir` annotates function headers, live flags, moves, auto-borrows, drops (with exact reason), ref cells, and POD deep copies inline with `// ...`.
+
+## 5. Non-Lexical Lifetimes (M5b)
+
+Borrows end at their **last use** rather than the closing `}` of their lexical block:
+
+- A backward liveness pass (`NllLiveness`) computes which variables may still be used after each statement, propagating through `if`/`else`, `catch`, and `loop` (loop bodies conservatively keep any variable used in the loop condition, step, or body live across iterations).
+- Before checking each statement, any active borrow whose borrow variable is neither read in that statement nor live afterward is released immediately — including reborrows (`let sub = &*refR`).
+- Unused dead borrows do not artificially block later reads, writes, or moves.
+- Real conflicts (using the borrow in the same statement or after the conflicting mutation/move, including inside `if`/`else` and loops) are still rejected with `LUM1063` / `LUM1064`.

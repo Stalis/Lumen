@@ -371,3 +371,190 @@ internal static class OwnershipInference
         return null;
     }
 }
+
+/// <summary>
+/// Computes conservative variable liveness over statement lists for non-lexical lifetimes (NLL).
+/// A borrow variable is kept active only while it may still be used later in control flow.
+/// </summary>
+internal static class NllLiveness
+{
+    public static HashSet<string> LiveAfter(
+        IReadOnlyList<Statement> statements,
+        int startIndex,
+        HashSet<string>? liveAfterBlock)
+    {
+        var live = liveAfterBlock is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(liveAfterBlock, StringComparer.Ordinal);
+        for (var i = statements.Count - 1; i >= startIndex; i--)
+            UpdateForStatement(statements[i], live);
+        return live;
+    }
+
+    public static HashSet<string> CollectStatementVars(Statement? statement)
+    {
+        var vars = new HashSet<string>(StringComparer.Ordinal);
+        if (statement is not null)
+            CollectStatement(statement, vars);
+        return vars;
+    }
+
+    public static HashSet<string> CollectExpressionVars(Expression? expression)
+    {
+        var vars = new HashSet<string>(StringComparer.Ordinal);
+        if (expression is not null)
+            CollectExpr(expression, vars);
+        return vars;
+    }
+
+    public static HashSet<string> CollectBlockVars(IReadOnlyList<Statement> statements)
+    {
+        var vars = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var stmt in statements)
+            CollectStatement(stmt, vars);
+        return vars;
+    }
+
+    private static void UpdateForStatement(Statement stmt, HashSet<string> live)
+    {
+        switch (stmt)
+        {
+            case LetStatement let:
+                live.Remove(let.Name);
+                CollectExpr(let.Initializer, live);
+                break;
+            case AssignStatement assign:
+                if (assign.Target is NameExpression lhs && assign.Operator is null)
+                    live.Remove(lhs.Name);
+                else
+                    CollectExpr(assign.Target, live);
+                CollectExpr(assign.Value, live);
+                break;
+            case IfStatement ifs:
+                var thenLive = new HashSet<string>(live, StringComparer.Ordinal);
+                for (var i = ifs.ThenBody.Count - 1; i >= 0; i--)
+                    UpdateForStatement(ifs.ThenBody[i], thenLive);
+                var elseLive = new HashSet<string>(live, StringComparer.Ordinal);
+                if (ifs.ElseBody is not null)
+                {
+                    for (var i = ifs.ElseBody.Count - 1; i >= 0; i--)
+                        UpdateForStatement(ifs.ElseBody[i], elseLive);
+                }
+                live.Clear();
+                live.UnionWith(thenLive);
+                live.UnionWith(elseLive);
+                CollectExpr(ifs.Condition, live);
+                break;
+            case LoopStatement lp:
+                // Conservative: any variable used anywhere in the loop may be read on a subsequent iteration.
+                if (lp.Condition is not null) CollectExpr(lp.Condition, live);
+                if (lp.Step is not null) CollectStatement(lp.Step, live);
+                foreach (var bodyStmt in lp.Body)
+                    CollectStatement(bodyStmt, live);
+                if (lp.Init is not null)
+                    UpdateForStatement(lp.Init, live);
+                break;
+            case CatchStatement cs:
+                CollectExpr(cs.Target, live);
+                foreach (var bodyStmt in cs.Body)
+                    CollectStatement(bodyStmt, live);
+                break;
+            case ReturnStatement ret:
+                // Early return exits the block; anything read by the return value is live here.
+                live.Clear();
+                if (ret.Value is not null)
+                    CollectExpr(ret.Value, live);
+                break;
+            case ExpressionStatement es:
+                CollectExpr(es.Expression, live);
+                break;
+        }
+    }
+
+    private static void CollectStatement(Statement stmt, HashSet<string> vars)
+    {
+        switch (stmt)
+        {
+            case LetStatement let:
+                CollectExpr(let.Initializer, vars);
+                break;
+            case AssignStatement assign:
+                if (assign.Target is not NameExpression || assign.Operator is not null)
+                    CollectExpr(assign.Target, vars);
+                CollectExpr(assign.Value, vars);
+                break;
+            case ReturnStatement ret:
+                if (ret.Value is not null) CollectExpr(ret.Value, vars);
+                break;
+            case IfStatement ifs:
+                CollectExpr(ifs.Condition, vars);
+                foreach (var s in ifs.ThenBody) CollectStatement(s, vars);
+                if (ifs.ElseBody is not null)
+                    foreach (var s in ifs.ElseBody) CollectStatement(s, vars);
+                break;
+            case LoopStatement lp:
+                if (lp.Init is not null) CollectStatement(lp.Init, vars);
+                if (lp.Condition is not null) CollectExpr(lp.Condition, vars);
+                if (lp.Step is not null) CollectStatement(lp.Step, vars);
+                foreach (var s in lp.Body) CollectStatement(s, vars);
+                break;
+            case CatchStatement cs:
+                CollectExpr(cs.Target, vars);
+                foreach (var s in cs.Body) CollectStatement(s, vars);
+                break;
+            case ExpressionStatement es:
+                CollectExpr(es.Expression, vars);
+                break;
+        }
+    }
+
+    private static void CollectExpr(Expression expr, HashSet<string> vars)
+    {
+        switch (expr)
+        {
+            case NameExpression n:
+                vars.Add(n.Name);
+                break;
+            case BorrowExpression b:
+                CollectExpr(b.Operand, vars);
+                break;
+            case DerefExpression d:
+                CollectExpr(d.Operand, vars);
+                break;
+            case UnaryExpression u:
+                CollectExpr(u.Operand, vars);
+                break;
+            case BinaryExpression bin:
+                CollectExpr(bin.Left, vars);
+                CollectExpr(bin.Right, vars);
+                break;
+            case TryExpression t:
+                CollectExpr(t.Operand, vars);
+                break;
+            case CatchExpression ce:
+                CollectExpr(ce.Target, vars);
+                CollectExpr(ce.Fallback, vars);
+                break;
+            case CallExpression call:
+                foreach (var a in call.Arguments) CollectExpr(a, vars);
+                break;
+            case MemberExpression m:
+                CollectExpr(m.Target, vars);
+                break;
+            case MethodCallExpression mc:
+                CollectExpr(mc.Target, vars);
+                foreach (var a in mc.Arguments) CollectExpr(a, vars);
+                break;
+            case StructLiteral sl:
+                foreach (var v in sl.Values) CollectExpr(v, vars);
+                break;
+            case ArrayLiteral al:
+                foreach (var e in al.Elements) CollectExpr(e, vars);
+                break;
+            case IndexExpression ix:
+                CollectExpr(ix.Target, vars);
+                CollectExpr(ix.Index, vars);
+                break;
+        }
+    }
+}

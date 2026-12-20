@@ -194,4 +194,87 @@ public class OwnershipInferenceTests
         Assert.Contains("// move 'a' (clear live flag)", ir);
         Assert.Contains("// drop 'a' (scope exit)", ir);
     }
+
+    [Fact]
+    public void NonLexicalLifetimesEndBorrowsAtLastUseAndRejectRealConflicts()
+    {
+        const string validNll = """
+            const Res = struct {
+                id: i32
+                fn set(v: i32) {
+                    self.id = v
+                }
+                fn deinit() {}
+            }
+
+            let x = 1
+            let r1 = &x
+            print(*r1)
+            let r2 = &mut x
+            *r2 = 2
+            print(*r2)
+            x = 3
+            print(x)
+
+            let r = Res{10}
+            let refR = &mut r
+            let sub = &*refR
+            print(sub.id)
+            refR.set(20)
+            print(refR.id)
+            print(r.id)
+
+            fn branchOk(cond: bool) {
+                let v = 5
+                let b = &v
+                if (cond) {
+                    print(*b)
+                }
+                v = 6
+                print(v)
+            }
+            branchOk(true)
+
+            let lv = 1
+            let lb = &mut lv
+            for (let i = 0; i < 2; i += 1) {
+                *lb += 1
+            }
+            lv += 10
+            print(lv)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(validNll);
+        Assert.Empty(diagnostics);
+        Assert.Equal("1\n2\n3\n10\n20\n20\n5\n6\n13\n", output);
+
+        const string conflictInsideIfBeforeUse = """
+            fn bad(cond: bool) {
+                let x = 1
+                let r = &x
+                if (cond) {
+                    x = 2
+                }
+                print(*r)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(conflictInsideIfBeforeUse).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string conflictInsideLoop = """
+            let x = 1
+            let r = &mut x
+            for (let i = 0; i < 2; i += 1) {
+                x = 2
+                print(*r)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(conflictInsideLoop).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string conflictMutReadSameStatement = """
+            let x = 1
+            let r = &mut x
+            print(*r + x)
+            """;
+        Assert.Contains(Pipeline.LowerResult(conflictMutReadSameStatement).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+    }
 }

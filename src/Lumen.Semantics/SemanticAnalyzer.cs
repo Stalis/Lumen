@@ -315,9 +315,7 @@ public static class SemanticAnalyzer
             }
             if (declaration.ExpressionBody is { } expression)
                 body.Add(analyzer.ExpressionReturn(expression));
-            foreach (var statement in declaration.Body)
-                if (analyzer.Statement(statement) is { } typed)
-                    body.Add(typed);
+            body.AddRange(analyzer.AnalyzeStatements(declaration.Body));
 
             var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
             if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
@@ -609,10 +607,10 @@ public static class SemanticAnalyzer
         }
 
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
-        var topLevel = new List<TypedStatement>();
-        foreach (var statement in program.Statements)
-            if (statement is not (FunctionDeclaration or ConstStatement or ImportDeclaration) && main.Statement(statement) is { } typed)
-                topLevel.Add(typed);
+        var topLevelStatements = program.Statements
+            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration))
+            .ToList();
+        var topLevel = main.AnalyzeStatements(topLevelStatements);
 
         for (var fnIndex = 0; fnIndex < ordered.Count; fnIndex++)
             CompileFunction(fnIndex);
@@ -845,6 +843,37 @@ public static class SemanticAnalyzer
 
         private bool _hasSelf;
         private int _loopDepth;
+        private HashSet<string> _liveAfterCurrentStmt = new(StringComparer.Ordinal);
+
+        private void ReleaseDeadBorrows(Statement currentStatement)
+        {
+            if (_activeBorrows.Count == 0)
+                return;
+            var usedInCurrent = NllLiveness.CollectStatementVars(currentStatement);
+            _activeBorrows.RemoveAll(b =>
+                !_liveAfterCurrentStmt.Contains(b.BorrowVar) && !usedInCurrent.Contains(b.BorrowVar));
+        }
+
+        public List<TypedStatement> AnalyzeStatements(IReadOnlyList<Statement> statements, HashSet<string>? liveAfterBlock = null)
+        {
+            var savedLive = _liveAfterCurrentStmt;
+            var typed = new List<TypedStatement>();
+            try
+            {
+                for (var i = 0; i < statements.Count; i++)
+                {
+                    _liveAfterCurrentStmt = NllLiveness.LiveAfter(statements, i + 1, liveAfterBlock);
+                    ReleaseDeadBorrows(statements[i]);
+                    if (Statement(statements[i]) is { } result)
+                        typed.Add(result);
+                }
+            }
+            finally
+            {
+                _liveAfterCurrentStmt = savedLive;
+            }
+            return typed;
+        }
 
         private int CurrentDepth => _blockLocals.Count;
 
@@ -1341,13 +1370,18 @@ public static class SemanticAnalyzer
                 var condition = loop.Condition is null
                     ? null
                     : Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+                var loopLiveAfter = new HashSet<string>(_liveAfterCurrentStmt, StringComparer.Ordinal);
+                if (loop.Condition is not null) loopLiveAfter.UnionWith(NllLiveness.CollectExpressionVars(loop.Condition));
+                if (loop.Step is not null) loopLiveAfter.UnionWith(NllLiveness.CollectStatementVars(loop.Step));
+                loopLiveAfter.UnionWith(NllLiveness.CollectBlockVars(loop.Body));
+
                 var outerSnapshot = new HashSet<string>(_scope.Keys, StringComparer.Ordinal);
                 _loopOuterVars.Push(outerSnapshot);
                 _loopDepth++;
                 List<TypedStatement> body;
                 try
                 {
-                    body = Block(loop.Body);
+                    body = Block(loop.Body, loopLiveAfter);
                 }
                 finally
                 {
@@ -1399,10 +1433,7 @@ public static class SemanticAnalyzer
                         added.Add(errorName);
                 }
 
-                var body = new List<TypedStatement>();
-                foreach (var statement in catchStatement.Body)
-                    if (Statement(statement) is { } typed)
-                        body.Add(typed);
+                var body = AnalyzeStatements(catchStatement.Body, _liveAfterCurrentStmt);
                 if (AlwaysReturns(catchStatement.Body))
                 {
                     _moved = before;
@@ -1430,14 +1461,11 @@ public static class SemanticAnalyzer
             }
         }
 
-        private List<TypedStatement> Block(IReadOnlyList<Statement> statements)
+        private List<TypedStatement> Block(IReadOnlyList<Statement> statements, HashSet<string>? liveAfterBlock = null)
         {
             var added = new List<string>();
             _blockLocals.Push(added);
-            var typed = new List<TypedStatement>();
-            foreach (var statement in statements)
-                if (Statement(statement) is { } result)
-                    typed.Add(result);
+            var typed = AnalyzeStatements(statements, liveAfterBlock ?? _liveAfterCurrentStmt);
             _blockLocals.Pop();
             foreach (var name in added)
             {
