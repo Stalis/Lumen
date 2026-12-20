@@ -1,0 +1,96 @@
+namespace Lumen.Semantics.Tests;
+
+public class ComptimeTests
+{
+    [Fact]
+    public void ComptimeFunctionsReturnCachedTypesAndValues()
+    {
+        const string source = """
+            comptime fn Double(n: usize): usize {
+                return n * 2
+            }
+
+            comptime fn MyType(T: type): type {
+                return interface {
+                    const fn foo(): T
+                }
+            }
+
+            comptime fn Span(T: type, Length: usize): type {
+                return struct {
+                    arr: [Length]T
+
+                    pub const fn get(index: usize): !T {
+                        if (index >= Length) {
+                            return error("Index out of bounds")
+                        }
+                        return arr[index]
+                    }
+
+                    pub const fn length(): usize {
+                        return Length
+                    }
+                }
+            }
+
+            type IntBox struct {
+                const fn foo(): i32 => 42
+            }
+
+            let arr: [Double(2)]i32 = [1, 2, 3, 4]
+            let a: Span(i32, 4) = Span(i32, 4){arr}
+            let b: Span(i32, 4) = a
+            let boxed: MyType(i32) = IntBox{}
+            let n: usize = Double(3)
+            """;
+
+        var program = Analyze.Ok(source);
+        var aType = ((TypedLet)program.TopLevel[1]).Initializer.Type;
+        var bType = ((TypedLet)program.TopLevel[2]).Initializer.Type;
+        Assert.Same(aType.Struct, bType.Struct);
+        Assert.Equal("Span<i32, 4>", aType.Name);
+        Assert.Equal("MyType<i32>", ((TypedLet)program.TopLevel[3]).Initializer.Type.Name);
+        Assert.Equal(6, Assert.IsType<TypedInt>(((TypedLet)program.TopLevel[4]).Initializer).Value);
+    }
+
+    [Fact]
+    public void ComptimeSupportsTypeBranchingAndDistinctInstantiations()
+    {
+        const string source = """
+            comptime fn Pick(T: type): type {
+                if (T == i32) {
+                    return struct {
+                        value: i32
+                    }
+                } else {
+                    return struct {
+                        text: string
+                    }
+                }
+            }
+
+            let a: Pick(i32) = Pick(i32){1}
+            let b: Pick(string) = Pick(string){"hi"}
+            let c: Pick(i32) = a
+            """;
+
+        var program = Analyze.Ok(source);
+        Assert.NotSame(
+            ((TypedLet)program.TopLevel[0]).Initializer.Type.Struct,
+            ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct);
+        Assert.Same(
+            ((TypedLet)program.TopLevel[0]).Initializer.Type.Struct,
+            ((TypedLet)program.TopLevel[2]).Initializer.Type.Struct);
+    }
+
+    [Theory]
+    [InlineData("let x: type = i32", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("fn f(T: type) {}", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("comptime fn F(): type { return struct {} }\nlet x = F()", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("comptime fn Boom(n: usize): usize { return Boom(n + 1) }\nlet x: usize = Boom(0)", SemanticAnalyzer.ComptimeDepthExceeded)]
+    [InlineData("comptime fn Bad(n: usize): usize { print(n)\n return n }\nlet x: usize = Bad(1)", SemanticAnalyzer.ComptimeError)]
+    [InlineData("fn runtime(n: usize): usize { return n }\nlet a: [runtime(2)]i32 = [1, 2]", SemanticAnalyzer.ComptimeError)]
+    [InlineData("comptime fn MyType(T: type): type {\n return interface {\n const fn foo(): T\n }\n}\ntype Bad struct implements MyType {}\n", SemanticAnalyzer.UnknownType)]
+    public void RejectsInvalidComptimeUsage(string source, string code) =>
+        Assert.Contains(code, Analyze.Codes(source));
+}

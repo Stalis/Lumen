@@ -47,10 +47,15 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, Expression> StructLiteralParser =
         from name in Token.EqualTo(TokenKind.Identifier)
+        from typeArgs in (from openArg in Token.EqualTo(TokenKind.LeftParen)
+                          from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+                          from closeArg in Token.EqualTo(TokenKind.RightParen)
+                          select args).Try().OptionalOrDefault()
         from open in Token.EqualTo(TokenKind.LeftBrace)
         from values in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightBrace)
-        select (Expression)new StructLiteral(name.ToStringValue(), values, Cover(SpanOf(name), SpanOf(close)));
+        select (Expression)new StructLiteral(
+            name.ToStringValue(), values, Cover(SpanOf(name), SpanOf(close)), typeArgs);
 
     private static readonly TokenListParser<TokenKind, Expression> ArrayLiteralParser =
         from open in Token.EqualTo(TokenKind.LeftBracket)
@@ -65,7 +70,17 @@ public static class LumenParser
         select inner;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        Call.Try().Or(StructLiteralParser.Try()).Or(Name).Or(Integer).Or(Float).Or(Bool).Or(String).Or(ArrayLiteralParser).Or(Parenthesized);
+        StructLiteralParser.Try()
+            .Or(Call.Try())
+            .Or(Parse.Ref(() => StructTypeExpr!))
+            .Or(Parse.Ref(() => InterfaceTypeExpr!))
+            .Or(Name)
+            .Or(Integer)
+            .Or(Float)
+            .Or(Bool)
+            .Or(String)
+            .Or(ArrayLiteralParser)
+            .Or(Parenthesized);
 
     private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
 
@@ -131,7 +146,14 @@ public static class LumenParser
     // ---- Statements --------------------------------------------------------------------------
 
     private static readonly TokenListParser<TokenKind, Expression> ArrayLength =
-        Integer.Or(Name);
+        Call.Try().Or(Parenthesized).Or(Integer).Or(Name);
+
+    private static readonly TokenListParser<TokenKind, TypeSyntax> CallTypeParser =
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        select (TypeSyntax)new CallTypeSyntax(name.ToStringValue(), args, Cover(SpanOf(name), SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
         (from bang in Token.EqualTo(TokenKind.Bang)
@@ -142,6 +164,9 @@ public static class LumenParser
             from close in Token.EqualTo(TokenKind.RightBracket)
             from element in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)))
+        .Or(CallTypeParser.Try())
+        .Or(Token.EqualTo(TokenKind.Type)
+                 .Select(t => (TypeSyntax)new NamedTypeSyntax("type", SpanOf(t))))
         .Or(Token.EqualTo(TokenKind.Identifier)
                  .Select(t => (TypeSyntax)new NamedTypeSyntax(t.ToStringValue(), SpanOf(t))));
 
@@ -252,6 +277,11 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Statement> Function =
         FunctionDeclarationParser.Select(f => (Statement)f);
 
+    private static readonly TokenListParser<TokenKind, Statement> ComptimeFunction =
+        from comptime in Token.EqualTo(TokenKind.Comptime)
+        from function in FunctionDeclarationParser
+        select (Statement)(function with { Span = Cover(SpanOf(comptime), function.Span), IsComptime = true });
+
     // ---- Structs: 'type Name struct { field: Type | [static] fn ... }' -------------------------
 
     private abstract record Member;
@@ -301,22 +331,38 @@ public static class LumenParser
         .IgnoreThen(InterfaceReferenceParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma)))
         .Or(Parse.Return<TokenKind, InterfaceReference[]>([]));
 
-    private static readonly TokenListParser<TokenKind, Statement> StructParser =
-        from type in Token.EqualTo(TokenKind.Type)
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from kw in Token.EqualTo(TokenKind.Struct)
+    private sealed record StructBody(
+        InterfaceReference[] Implements,
+        FieldDeclaration[] Fields,
+        MethodDeclaration[] Methods,
+        TextSpan End);
+
+    private static readonly TokenListParser<TokenKind, StructBody> StructBodyParser =
         from implements in ImplementsClause
         from open in Token.EqualTo(TokenKind.LeftBrace)
         from _ in Token.EqualTo(TokenKind.NewLine).Many()
         from members in MemberList
         from __ in Token.EqualTo(TokenKind.NewLine).Many()
         from close in Token.EqualTo(TokenKind.RightBrace)
-        select (Statement)new StructDeclaration(
-            name.ToStringValue(),
+        select new StructBody(
+            implements,
             members.OfType<FieldMember>().Select(m => m.Field).ToArray(),
             members.OfType<MethodMember>().Select(m => m.Method).ToArray(),
-            Cover(SpanOf(type), SpanOf(close)),
-            implements);
+            SpanOf(close));
+
+    private static readonly TokenListParser<TokenKind, Expression> StructTypeExpr =
+        from kw in Token.EqualTo(TokenKind.Struct)
+        from body in StructBodyParser
+        select (Expression)new StructTypeExpression(
+            body.Fields, body.Methods, Cover(SpanOf(kw), body.End), body.Implements);
+
+    private static readonly TokenListParser<TokenKind, Statement> StructParser =
+        from type in Token.EqualTo(TokenKind.Type)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from kw in Token.EqualTo(TokenKind.Struct)
+        from body in StructBodyParser
+        select (Statement)new StructDeclaration(
+            name.ToStringValue(), body.Fields, body.Methods, Cover(SpanOf(type), body.End), body.Implements);
 
     private static readonly TokenListParser<TokenKind, InterfaceMethodSignature> InterfaceMethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
@@ -342,16 +388,27 @@ public static class LumenParser
                     .Select(rest => rest.Prepend(first).ToArray()))
             .OptionalOrDefault(Array.Empty<InterfaceMethodSignature>());
 
-    private static readonly TokenListParser<TokenKind, Statement> InterfaceParser =
-        from type in Token.EqualTo(TokenKind.Type)
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from kw in Token.EqualTo(TokenKind.Interface)
+    private sealed record InterfaceBody(InterfaceMethodSignature[] Methods, TextSpan End);
+
+    private static readonly TokenListParser<TokenKind, InterfaceBody> InterfaceBodyParser =
         from open in Token.EqualTo(TokenKind.LeftBrace)
         from _ in Token.EqualTo(TokenKind.NewLine).Many()
         from methods in InterfaceMemberList
         from __ in Token.EqualTo(TokenKind.NewLine).Many()
         from close in Token.EqualTo(TokenKind.RightBrace)
-        select (Statement)new InterfaceDeclaration(name.ToStringValue(), methods, Cover(SpanOf(type), SpanOf(close)));
+        select new InterfaceBody(methods, SpanOf(close));
+
+    private static readonly TokenListParser<TokenKind, Expression> InterfaceTypeExpr =
+        from kw in Token.EqualTo(TokenKind.Interface)
+        from body in InterfaceBodyParser
+        select (Expression)new InterfaceTypeExpression(body.Methods, Cover(SpanOf(kw), body.End));
+
+    private static readonly TokenListParser<TokenKind, Statement> InterfaceParser =
+        from type in Token.EqualTo(TokenKind.Type)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from kw in Token.EqualTo(TokenKind.Interface)
+        from body in InterfaceBodyParser
+        select (Statement)new InterfaceDeclaration(name.ToStringValue(), body.Methods, Cover(SpanOf(type), body.End));
 
     // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
 
@@ -376,7 +433,7 @@ public static class LumenParser
         select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
+        Import.Or(Let).Or(ComptimeFunction).Or(Function).Or(StructParser.Try()).Or(InterfaceParser).Or(If).Or(Return).Or(Assignment.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -461,17 +518,37 @@ public static class LumenParser
                     return function;
                 var nested = FindInvalidDeclaration(function.Body, false);
                 if (nested is not null) return nested;
+                if (function.ExpressionBody is StructTypeExpression exprStruct)
+                {
+                    var invalidExprStruct = FindInvalidStructMethods(exprStruct.Methods);
+                    if (invalidExprStruct is not null) return invalidExprStruct;
+                }
+                foreach (var ret in function.Body.OfType<ReturnStatement>())
+                {
+                    if (ret.Value is StructTypeExpression retStruct)
+                    {
+                        var invalidRetStruct = FindInvalidStructMethods(retStruct.Methods);
+                        if (invalidRetStruct is not null) return invalidRetStruct;
+                    }
+                }
             }
             if (statement is StructDeclaration structure)
             {
-                foreach (var method in structure.Methods)
-                {
-                    if (method.Function.Initializers is { Count: > 0 } && method.Function.Name != "construct")
-                        return method;
-                    var nested = FindInvalidDeclaration(method.Function.Body, false);
-                    if (nested is not null) return nested;
-                }
+                var invalidStruct = FindInvalidStructMethods(structure.Methods);
+                if (invalidStruct is not null) return invalidStruct;
             }
+        }
+        return null;
+    }
+
+    private static SyntaxNode? FindInvalidStructMethods(IReadOnlyList<MethodDeclaration> methods)
+    {
+        foreach (var method in methods)
+        {
+            if (method.Function.Initializers is { Count: > 0 } && method.Function.Name != "construct")
+                return method;
+            var nested = FindInvalidDeclaration(method.Function.Body, false);
+            if (nested is not null) return nested;
         }
         return null;
     }

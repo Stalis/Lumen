@@ -1,0 +1,63 @@
+namespace Lumen.VM.Tests;
+
+public class ComptimeTests
+{
+    [Fact]
+    public void ExecutesComptimeGeneratedStructsInterfacesAndValues()
+    {
+        const string source = """
+            comptime fn Double(n: usize): usize {
+                return n * 2
+            }
+
+            comptime fn MyType(T: type): type {
+                return interface {
+                    const fn foo(): T
+                }
+            }
+
+            comptime fn Span(T: type, Length: usize): type {
+                return struct {
+                    arr: [Length]T
+
+                    pub const fn get(index: usize): !T {
+                        if (index >= Length) {
+                            return error("Index out of bounds")
+                        }
+                        return arr[index]
+                    }
+
+                    pub fn set(index: usize, value: T): !void {
+                        if (index >= Length) {
+                            return error("Index out of bounds")
+                        }
+                        arr[index] = value
+                    }
+
+                    pub const fn length(): usize {
+                        return Length
+                    }
+                }
+            }
+
+            type StringProducer struct {
+                const fn foo(): string => "hello"
+            }
+
+            let s = Span(i32, Double(2)){[10, 20, 30, 40]}
+            print(s.length())
+            print(s.get(1))
+            print(s.set(1, 99))
+            print(s.get(1))
+            print(s.get(4))
+
+            let p: MyType(string) = StringProducer{}
+            print(p.foo())
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("4\n20\nok\n99\nerror(Index out of bounds)\nhello\n", output);
+    }
+}

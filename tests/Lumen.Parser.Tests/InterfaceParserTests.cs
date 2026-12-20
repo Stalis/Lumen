@@ -38,7 +38,7 @@ public class InterfaceParserTests
     [InlineData("type I interface {\n x: i32\n}")]
     [InlineData("type I interface {\n static fn f()\n}")]
     [InlineData("type I interface {\n fn f() {}\n}")]
-    [InlineData("type I interface {\n fn f(): x(1)\n}")]
+    [InlineData("type I interface {\n fn f(): x(1), y(2)\n}")]
     [InlineData("type I interface {\n fn f(x i32)\n}")]
     public void InvalidMembersProduceSyntaxDiagnostics(string source)
     {

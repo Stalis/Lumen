@@ -7,6 +7,7 @@ public enum TypeKind
     Interface,
     Array,
     ErrorUnion,
+    MetaType,
     Bool,
     String,
     Int,
@@ -92,6 +93,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static readonly LumenType UntypedFloat = new("float literal", TypeKind.UntypedFloat);
     public static readonly LumenType UntypedArray = new("array literal", TypeKind.UntypedArray);
     public static readonly LumenType ErrorValue = new("error", TypeKind.ErrorValue);
+    public static readonly LumenType MetaType = new("type", TypeKind.MetaType);
     public static readonly LumenType Error = new("<error>", TypeKind.Error);
 
     public static LumenType Array(LumenType element, int length) =>
@@ -106,6 +108,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsInterface => Kind == TypeKind.Interface;
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
+    public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
     public bool IsInteger => Kind == TypeKind.Int;

@@ -15,6 +15,9 @@ public sealed record ArrayTypeSyntax(Expression Length, TypeSyntax Element, Text
 /// <summary>Error union type: '!Payload' (including '!void').</summary>
 public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span) : TypeSyntax(Span);
 
+/// <summary>Type produced by calling a compile-time function, e.g. 'Span(i32, 4)'.</summary>
+public sealed record CallTypeSyntax(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span) : TypeSyntax(Span);
+
 // Statements
 public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 
@@ -73,7 +76,8 @@ public sealed record FunctionDeclaration(
     IReadOnlyList<Statement> Body,
     TextSpan Span,
     Expression? ExpressionBody = null,
-    IReadOnlyList<FieldInitializer>? Initializers = null) : Statement(Span);
+    IReadOnlyList<FieldInitializer>? Initializers = null,
+    bool IsComptime = false) : Statement(Span);
 
 public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 
@@ -118,7 +122,21 @@ public sealed record MethodCallExpression(
     TextSpan Span) : Expression(Span);
 
 /// <summary>Positional struct literal: values in field declaration order.</summary>
-public sealed record StructLiteral(string TypeName, IReadOnlyList<Expression> Values, TextSpan Span) : Expression(Span);
+public sealed record StructLiteral(
+    string TypeName,
+    IReadOnlyList<Expression> Values,
+    TextSpan Span,
+    IReadOnlyList<Expression>? TypeArguments = null) : Expression(Span);
+
+public sealed record StructTypeExpression(
+    IReadOnlyList<FieldDeclaration> Fields,
+    IReadOnlyList<MethodDeclaration> Methods,
+    TextSpan Span,
+    IReadOnlyList<InterfaceReference>? Implements = null) : Expression(Span);
+
+public sealed record InterfaceTypeExpression(
+    IReadOnlyList<InterfaceMethodSignature> Methods,
+    TextSpan Span) : Expression(Span);
 
 public sealed record ArrayLiteral(IReadOnlyList<Expression> Elements, TextSpan Span) : Expression(Span);
 

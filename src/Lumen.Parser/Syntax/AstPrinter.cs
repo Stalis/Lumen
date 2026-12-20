@@ -17,7 +17,7 @@ public static class AstPrinter
             $"(if {Print(s.Condition)} (block{string.Concat(s.ThenBody.Select(b => " " + Print(b)))})"
             + (s.ElseBody is null ? "" : $" (else{string.Concat(s.ElseBody.Select(b => " " + Print(b)))})") + ")",
         FunctionDeclaration s =>
-            $"(fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
+            $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
         InterfaceDeclaration s =>
@@ -32,7 +32,17 @@ public static class AstPrinter
         AssignStatement s => $"({(s.Operator is { } op ? Symbol(op) : "") }= {Print(s.Target)} {Print(s.Value)})",
         MemberExpression e => $"(. {Print(e.Target)} {e.Member})",
         MethodCallExpression e => $"(mcall {Print(e.Target)} {e.Method}" + string.Concat(e.Arguments.Select(a => " " + Print(a))) + ")",
-        StructLiteral e => $"(new {e.TypeName}" + string.Concat(e.Values.Select(v => " " + Print(v))) + ")",
+        StructLiteral e =>
+            $"(new {e.TypeName}"
+            + (e.TypeArguments is { Count: > 0 } ? $" ({string.Join(" ", e.TypeArguments.Select(Print))})" : "")
+            + string.Concat(e.Values.Select(v => " " + Print(v))) + ")",
+        StructTypeExpression e =>
+            "(struct"
+            + (e.Implements is { Count: > 0 } ? $" (implements {string.Join(" ", e.Implements.Select(i => i.Name))})" : "")
+            + string.Concat(e.Fields.Select(f => $" (field {f.Name}:{FormatType(f.Type)})"))
+            + string.Concat(e.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
+        InterfaceTypeExpression e =>
+            "(interface" + string.Concat(e.Methods.Select(m => " " + Print(m))) + ")",
         ArrayLiteral e => e.Elements.Count == 0
             ? "(array)"
             : $"(array {string.Join(" ", e.Elements.Select(Print))})",
@@ -55,6 +65,7 @@ public static class AstPrinter
         NamedTypeSyntax n => n.Name,
         ArrayTypeSyntax a => $"[{Print(a.Length)}]{FormatType(a.Element)}",
         ErrorUnionTypeSyntax e => $"!{FormatType(e.Payload)}",
+        CallTypeSyntax c => $"{c.Callee}({string.Join(" ", c.Arguments.Select(Print))})",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type.GetType().Name, null),
     };
 

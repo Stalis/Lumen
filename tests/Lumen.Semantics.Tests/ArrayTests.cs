@@ -28,7 +28,7 @@ public class ArrayTests
     [InlineData("let a = [1, 2]\nlet b = a + [3, 4]", SemanticAnalyzer.TypeMismatch)]
     [InlineData("let a = [1, 2]\na += [3, 4]", SemanticAnalyzer.TypeMismatch)]
     [InlineData("let a = [1, 2]\nprint(a)", SemanticAnalyzer.TypeMismatch)]
-    [InlineData("let a: [N]i32 = [1]", SemanticAnalyzer.TypeMismatch)]
+    [InlineData("let a: [N]i32 = [1]", SemanticAnalyzer.UnknownName)]
     [InlineData("type S struct {}\nlet a: [1]S = []", SemanticAnalyzer.StructNotSupported)]
     [InlineData("type S struct {\n arr: [2]i32\n const fn bad() {\n arr[0] = 1\n }\n}", SemanticAnalyzer.ConstViolation)]
     public void RejectsInvalidArrayUsage(string source, string code) =>

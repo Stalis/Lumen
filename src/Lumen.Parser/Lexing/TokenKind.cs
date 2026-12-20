@@ -5,6 +5,7 @@ public enum TokenKind
     // Keywords
     Let,
     Fn,
+    Comptime,
     Const,
     Type,
     Struct,

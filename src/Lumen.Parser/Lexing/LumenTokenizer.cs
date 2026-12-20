@@ -12,6 +12,7 @@ public static class LumenTokenizer
         {
             ["let"] = TokenKind.Let,
             ["fn"] = TokenKind.Fn,
+            ["comptime"] = TokenKind.Comptime,
             ["const"] = TokenKind.Const,
             ["type"] = TokenKind.Type,
             ["struct"] = TokenKind.Struct,
