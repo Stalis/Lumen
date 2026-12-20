@@ -1,46 +1,46 @@
-# Lumen — обзор проекта
+# Lumen — Project Overview
 
 > **Automatic by default. Explicit when needed.**
 
-| Параметр | Значение |
+| Parameter | Value |
 | --- | --- |
-| Проект | Lumen |
-| Тип | Нативный статически типизированный язык программирования |
-| Статус | Ранний прототип компилятора |
-| Версия документа | 0.1 (draft) |
-| Язык реализации компилятора | C# / .NET |
+| Project | Lumen |
+| Type | Native statically typed programming language |
+| Status | Early compiler prototype |
+| Document version | 0.1 (draft) |
+| Compiler implementation language | C# / .NET |
 
-Документ описывает видение проекта, основные принципы языка, предполагаемую архитектуру компилятора и последовательность разработки. Это обзор концепции, а не нормативная спецификация: синтаксис и отдельные семантические решения могут изменяться.
+This document describes the project vision, core language principles, intended compiler architecture, and development sequence. It is a conceptual overview, not a normative specification: syntax and individual semantic decisions may change.
 
-## 1. Видение
+## 1. Vision
 
-Lumen — язык общего назначения с акцентом на нативную разработку, автоматическое управление ресурсами, статическую типизацию и полноценное программирование на этапе компиляции.
+Lumen is a general-purpose language focused on native development, automatic resource management, static typing, and full-featured compile-time programming.
 
-Основная идея — перенести на компилятор значительную часть решений об управлении памятью, не лишая разработчика возможности явно контролировать владение, заимствование, размещение объектов и аллокации.
+The core idea is to shift much of the memory-management decision-making onto the compiler without taking away the developer's ability to explicitly control ownership, borrowing, object placement, and allocation.
 
-Lumen стремится объединить концептуальную простоту Go, детерминированное управление ресурсами C++, безопасность владения Rust и compile-time программирование в духе Zig. Эти языки являются источниками отдельных идей, а не целями синтаксической или бинарной совместимости.
+Lumen aims to combine the conceptual simplicity of Go, the deterministic resource management of C++, the ownership safety of Rust, and Zig-style compile-time programming. These languages are sources of individual ideas, not targets for syntactic or binary compatibility.
 
-### Цели
+### Goals
 
-- Автоматическое управление памятью и ресурсами в повседневном коде.
-- Отсутствие обязательного tracing GC и тяжёлого управляемого рантайма в скомпилированных программах.
-- Возможность явно задавать семантику владения и обращаться к низкоуровневым механизмам памяти.
-- Статическая типизация с выводом типов и структурными интерфейсами.
-- Использование самого Lumen для вычислений, рефлексии и генерации типов на этапе компиляции.
-- Предсказуемая семантика, читаемый синтаксис и диагностируемые решения компилятора.
+- Automatic memory and resource management in everyday code.
+- No mandatory tracing GC or heavy managed runtime in compiled programs.
+- The ability to explicitly specify ownership semantics and access low-level memory mechanisms.
+- Static typing with type inference and structural interfaces.
+- Using Lumen itself for computation, reflection, and type generation at compile time.
+- Predictable semantics, readable syntax, and diagnosable compiler decisions.
 
-### Что не является первоочередной целью
+### Non-goals (for now)
 
-- Полноценная стандартная библиотека, менеджер пакетов и собственная IDE.
-- Конкуренция с промышленными компиляторами по скорости компиляции и оптимизации.
-- Самокомпиляция (self-hosting), собственный машинный backend или универсальная runtime VM.
-- Автоматическое освобождение произвольных циклических графов без каких-либо ограничений.
+- A complete standard library, package manager, and custom IDE.
+- Competing with industrial compilers on compilation speed and optimization.
+- Self-hosting, a custom machine backend, or a general-purpose runtime VM.
+- Automatically reclaiming arbitrary cyclic graphs without any restrictions.
 
-## 2. Модель языка
+## 2. Language Model
 
-### 2.1. Синтаксис и типизация
+### 2.1. Syntax and Typing
 
-Предполагается компактный синтаксис с постфиксными аннотациями типов, выводом типов локальных переменных и без обязательных точек с запятой в простых случаях.
+The language aims for compact syntax with postfix type annotations, type inference for local variables, and no required semicolons in simple cases.
 
 ```text
 let a = 10
@@ -50,7 +50,7 @@ let result = a + b * 2
 print(result)
 ```
 
-Пример целевого синтаксиса функций:
+Example of target function syntax:
 
 ```text
 fn multiply(a: i32, b: i32): i32 {
@@ -62,30 +62,30 @@ fn main() {
 }
 ```
 
-Первый фрагмент — целевой сценарий раннего прототипа. Поддержка функций пользователя, правил изменяемости и полного синтаксиса программы будет определяться последующими этапами.
+The first snippet is the target scenario for the early prototype. Support for user-defined functions, mutability rules, and full program syntax will be determined in later stages.
 
-### 2.2. Система типов
+### 2.2. Type System
 
-Lumen предполагает статическую систему типов со следующими возможностями:
+Lumen targets a static type system with the following features:
 
-- Примитивные типы с определёнными характеристиками представления.
-- Пользовательские типы-структуры, методы и композиция типов.
-- Вывод типов там, где компилятор может однозначно определить тип выражения.
-- Структурные интерфейсы (duck typing на этапе компиляции): соответствие определяется наличием требуемых операций и их контрактами, а не обязательным объявлением реализации интерфейса.
-- `const`-методы с ограничением на изменение объекта и доступных через него составляющих; точные правила транзитивности и aliasing ещё предстоит определить.
-- Параметризация типов compile-time значениями, включая сами типы.
+- Primitive types with well-defined representation characteristics.
+- User-defined struct types, methods, and type composition.
+- Type inference wherever the compiler can unambiguously determine an expression's type.
+- Structural interfaces (compile-time duck typing): conformance is determined by the presence of required operations and their contracts, rather than a mandatory declaration of interface implementation.
+- `const` methods that restrict mutation of the receiver and state reachable through it; the exact rules for transitivity and aliasing are still to be defined.
+- Type parameterization by compile-time values, including types themselves.
 
-Динамический полиморфизм не исключён, но его представление, необходимость таблиц диспетчеризации и стоимость вызовов должны проектироваться отдельно от статического структурного полиморфизма.
+Dynamic polymorphism is not ruled out, but its representation, need for dispatch tables, and call overhead should be designed separately from static structural polymorphism.
 
-### 2.3. Compile-time программирование
+### 2.3. Compile-Time Programming
 
-Compile-time программирование — одна из фундаментальных возможностей Lumen, а не только механизм вычисления констант.
+Compile-time programming is one of Lumen's fundamental capabilities, not just a constant-evaluation mechanism.
 
-В целевой модели код на этапе компиляции пишется на самом Lumen. Значение типа `type` представляет метаданные типа, доступные для анализа и построения новых типов. В перспективе compile-time API позволит работать с полями, методами, сигнатурами, ограничениями и другими характеристиками типов.
+In the target model, compile-time code is written in Lumen itself. A value of type `type` represents type metadata available for inspection and for constructing new types. Over time, the compile-time API will allow working with fields, methods, signatures, constraints, and other type characteristics.
 
-Generics рассматриваются как высокоуровневый синтаксис параметризации и специализации, который должен опираться на общую compile-time модель, а не на полностью отдельный механизм языка.
+Generics are viewed as high-level syntax for parameterization and specialization that should build on the shared compile-time model rather than a completely separate language mechanism.
 
-Иллюстрация направления синтаксиса (не зафиксированная грамматика):
+Illustration of the intended syntax direction (not a finalized grammar):
 
 ```text
 type Span<T: type, Length: i32> struct {
@@ -93,58 +93,58 @@ type Span<T: type, Length: i32> struct {
 }
 ```
 
-Для воспроизводимости сборок необходимо определить правила доступных на этапе компиляции эффектов, идентичности сгенерированных типов, специализации и кеширования результатов. Мутация метаданных уже объявленных типов требует отдельных ограничений и правил фаз компиляции.
+For reproducible builds, rules must be defined for permitted compile-time effects, identity of generated types, specialization, and result caching. Mutating metadata of already-declared types requires separate restrictions and compilation-phase rules.
 
-## 3. Управление памятью и ресурсами
+## 3. Memory and Resource Management
 
-### 3.1. Принцип: automatic by default, explicit when needed
+### 3.1. Principle: Automatic by Default, Explicit When Needed
 
-Фундаментальная модель опирается на RAII, владение и детерминированное освобождение ресурсов. Компилятор должен выводить допустимую семантику владения, а разработчик — иметь возможность задать её явно.
+The foundational model relies on RAII, ownership, and deterministic resource release. The compiler should infer valid ownership semantics, while allowing the developer to specify them explicitly.
 
-| Режим | Назначение |
+| Mode | Purpose |
 | --- | --- |
-| Inferred / auto | Вывод владения на этапе компиляции; не отдельное runtime-представление |
-| Value | Семантика значений и их копирования или перемещения согласно правилам типа |
-| Unique | Единственный владелец ресурса |
-| Borrowed | Невладеющий доступ с проверкой времени жизни |
-| Shared | Разделяемое владение, потенциально через reference counting |
-| Weak | Невладеющая слабая ссылка с проверкой доступности объекта |
-| Unsafe / raw | Явные низкоуровневые указатели и операции с памятью |
+| Inferred / auto | Compile-time ownership inference; not a separate runtime representation |
+| Value | Value semantics with copying or moving according to the type's rules |
+| Unique | Single owner of a resource |
+| Borrowed | Non-owning access with lifetime checking |
+| Shared | Shared ownership, potentially via reference counting |
+| Weak | Non-owning weak reference with object-liveness checking |
+| Unsafe / raw | Explicit low-level pointers and memory operations |
 
-Названия режимов и их синтаксис являются рабочими обозначениями. Они не должны обязательно становиться ключевыми словами языка.
+The mode names and their syntax are working labels. They do not necessarily have to become language keywords.
 
-### 3.2. Независимые аспекты модели памяти
+### 3.2. Orthogonal Aspects of the Memory Model
 
-| Аспект | Вопрос |
+| Aspect | Question |
 | --- | --- |
-| Ownership | Кто отвечает за уничтожение ресурса? |
-| Lifetime | Как долго значение или ссылка остаются действительными? |
-| Allocation | Где и каким аллокатором размещены данные? |
-| Access | Кто может читать или изменять данные? |
+| Ownership | Who is responsible for destroying the resource? |
+| Lifetime | How long does a value or reference remain valid? |
+| Allocation | Where and by which allocator is the data placed? |
+| Access | Who can read or mutate the data? |
 
-Например, уникальное владение не обязательно требует heap allocation, а заимствование само по себе не означает неизменяемость объекта.
+For example, unique ownership does not necessarily require heap allocation, and borrowing does not by itself imply immutability.
 
-### 3.3. Автоматический вывод владения
+### 3.3. Automatic Ownership Inference
 
-Компилятор должен уметь анализировать время жизни значений, передачу владения, заимствования, выход ссылок за пределы области видимости и разделяемое использование объектов.
+The compiler should be able to analyze value lifetimes, ownership transfers, borrows, references escaping their scope, and shared object usage.
 
-Предполагаемые механизмы: control-flow analysis, data-flow analysis, liveness analysis, escape analysis, межпроцедурный анализ и memory lowering.
+Planned mechanisms: control-flow analysis, data-flow analysis, liveness analysis, escape analysis, interprocedural analysis, and memory lowering.
 
-Цель — по возможности обходиться значениями, перемещениями и заимствованиями, прибегая к runtime reference counting там, где разделяемое владение предусмотрено контрактом программы.
+The goal is to stick to values, moves, and borrows whenever possible, falling back to runtime reference counting where shared ownership is part of the program's contract.
 
-Важное ограничение: вывод и оптимизация не должны произвольно изменять наблюдаемую семантику. Например, компилятор не должен молча превращать сильную ссылку в слабую, менять ожидаемое копирование на передачу владения или изменять порядок наблюдаемых деструкторов. Если безопасное решение невозможно вывести, допустимо запросить явную аннотацию или выдать ошибку компиляции.
+Important constraint: inference and optimization must not arbitrarily change observable semantics. For example, the compiler must not silently turn a strong reference into a weak one, turn an expected copy into a move, or alter the order of observable destructors. If no safe solution can be inferred, requesting an explicit annotation or emitting a compile error is acceptable.
 
-### 3.4. Минимальный рантайм
+### 3.4. Minimal Runtime
 
-Отсутствие обязательного tracing GC не означает полного отсутствия runtime-кода. При необходимости нативная программа может использовать аллокаторы, reference counting, обработку ошибок и платформенные функции.
+The absence of a mandatory tracing GC does not mean the complete absence of runtime code. When needed, a native program can use allocators, reference counting, error handling, and platform functions.
 
-Подсчёт ссылок имеет накладные расходы и без дополнительных механизмов не освобождает циклические графы. Стратегия работы с циклами — открытый вопрос; возможны слабые ссылки, региональное владение и ограничения безопасного кода.
+Reference counting has overhead and, without additional mechanisms, cannot reclaim cyclic graphs. The strategy for handling cycles is an open question; possibilities include weak references, region-based ownership, and restrictions in safe code.
 
-Долгосрочная цель — предоставить достаточный низкоуровневый инструментарий, чтобы в том числе реализовать опциональный сборщик мусора в виде библиотеки на самом Lumen.
+A long-term goal is to provide sufficient low-level primitives so that even an optional garbage collector can be implemented as a library in Lumen itself.
 
-## 4. Архитектура компилятора
+## 4. Compiler Architecture
 
-Язык реализации компилятора не определяет зависимости генерируемого кода. Компилятор на C# может создавать нативные программы, не требующие .NET.
+The compiler's implementation language does not dictate the dependencies of generated code. A compiler written in C# can produce native programs that do not require .NET.
 
 ```mermaid
 flowchart TD
@@ -165,104 +165,104 @@ flowchart TD
     CT -. specialization / type generation .-> HIR
 ```
 
-Это целевая архитектура. Compile-time вычисления могут выполняться через общее IR, а взаимодействие с анализатором типов потребует уточнения фаз и зависимостей компиляции.
+This is the target architecture. Compile-time evaluation may run through the shared IR, and interaction with the type checker will require clarifying compilation phases and dependencies.
 
-| Компонент | Ответственность |
+| Component | Responsibility |
 | --- | --- |
-| Tokenizer | Формирование токенов с позициями в исходном тексте |
-| Parser | Построение AST, синтаксические ошибки, приоритеты операторов |
-| Semantic analysis | Разрешение имён, символы, типы, проверка контрактов |
-| HIR | Типизированное высокоуровневое представление программы |
-| MIR / CFG | Операции, временные значения и граф потока управления |
-| Ownership analysis | Вывод и проверка владения, заимствований и времени жизни |
-| Memory lowering | Явные операции `move`, `drop`, `retain`, `release` и другие |
-| IR interpreter | Эталонное выполнение, диагностика модели памяти, основа compile-time execution |
-| Native backend | Генерация исполняемого кода из уже разрешённого IR |
+| Tokenizer | Producing tokens with source-text positions |
+| Parser | Building the AST, syntax errors, operator precedence |
+| Semantic analysis | Name resolution, symbols, types, contract checking |
+| HIR | Typed high-level program representation |
+| MIR / CFG | Operations, temporaries, and control-flow graph |
+| Ownership analysis | Inferring and checking ownership, borrows, and lifetimes |
+| Memory lowering | Explicit `move`, `drop`, `retain`, `release`, and related operations |
+| IR interpreter | Reference execution, memory-model diagnostics, basis for compile-time execution |
+| Native backend | Generating executable code from already-resolved IR |
 
-Backend не должен заново принимать решения о семантике владения. Для первого нативного backend предлагается генерация C11 с последующей компиляцией Clang или GCC; LLVM рассматривается как дальнейший этап, а не обязательная начальная зависимость.
+The backend must not re-decide ownership semantics. C11 code generation compiled with Clang or GCC is proposed for the first native backend; LLVM is considered a later stage rather than a required initial dependency.
 
-## 5. Технологический стек
+## 5. Technology Stack
 
-| Технология | Назначение | Статус |
+| Technology | Purpose | Status |
 | --- | --- | --- |
-| C# / .NET | Основной компилятор и интерпретатор | Используется |
-| Superpower | Токенизация и синтаксический анализ | Подключён; начальная токенизация |
-| Spectre.Console | CLI-вывод, таблицы, диагностика | Подключён |
-| NuGet CPM | Централизованное управление версиями пакетов | Настраивался |
-| xUnit | Unit-тесты | Используется для начальных тестов токенизации |
-| Spectre.Console.Cli | Команды CLI | Кандидат |
-| Verify / FsCheck | Snapshot- и property-based тесты | Кандидаты |
-| Собственное IR и интерпретатор | Исполнение и проверка семантики | Планируется |
-| C11 / Clang | Первый нативный backend и минимальный runtime | Предлагается |
-| LLVM / LLVMSharp | Альтернативный backend | В перспективе |
+| C# / .NET | Core compiler and interpreter | In use |
+| Superpower | Tokenization and parsing | Integrated; initial tokenization |
+| Spectre.Console | CLI output, tables, diagnostics | Integrated |
+| NuGet CPM | Centralized package version management | Was being configured |
+| xUnit | Unit tests | In use for initial tokenizer tests |
+| System.CommandLine | CLI commands | In use |
+| Verify / FsCheck | Snapshot and property-based tests | Candidates |
+| Custom IR and interpreter | Execution and semantics verification | Planned |
+| C11 / Clang | First native backend and minimal runtime | Proposed |
+| LLVM / LLVMSharp | Alternative backend | Future |
 
-Текущий статус отражает обсуждённую разработку, а не результаты инспекции репозитория. Версии пакетов и совместимость кандидатов требуют отдельной проверки при подключении.
+The current status reflects prior discussion rather than a repository inspection. Package versions and candidate compatibility should be verified separately when added.
 
-## 6. Текущее состояние и ближайший вертикальный срез
+## 6. Current State and Nearest Vertical Slice
 
-Создан C#-проект Lumen, подключены Superpower и Spectre.Console. Реализуется начальный токенайзер для объявлений переменных, целочисленных литералов, арифметики и вызовов функций. По сообщению о прогоне тестов все проверки, кроме распознавания идентификатора с префиксом ключевого слова, прошли. Предложена классификация полностью прочитанных идентификаторов по словарю ключевых слов; её внедрение и повторный прогон тестов пока не подтверждены.
+A C# project for Lumen has been created, with Superpower and Spectre.Console connected. An initial tokenizer is being implemented for variable declarations, integer literals, arithmetic, and function calls. According to a test-run report, all checks passed except recognizing an identifier starting with a keyword prefix. Classifying fully read identifiers against a keyword dictionary was proposed; its implementation and re-run of tests have not yet been confirmed.
 
-Ближайшая цель — выполнить программу из раздела 2.1 и получить результат `50`.
+The immediate goal is to execute the program from section 2.1 and produce `50`.
 
-- [ ] Завершить классификацию ключевых слов после распознавания полного идентификатора; проверить `let`, `letter`, `let2`, `let_value`.
-- [ ] Зафиксировать минимальный набор токенов, обработку LF/CRLF и пробельных символов, лексические ошибки и позиции токенов.
-- [x] Определить минимальный AST для объявлений, идентификаторов, литералов, бинарных выражений и вызовов.
-- [x] Реализовать parser с приоритетами арифметических операций, скобками и разделением инструкций.
-- [x] Реализовать семантику локальных переменных и встроенный `print` в простом интерпретаторе.
-- [x] Добавить end-to-end тест исходной программы с результатом `50` и негативные тесты некорректного кода.
-- [x] Обеспечить диагностический вывод в CLI: токены, AST и ошибки с координатами исходного текста.
+- [ ] Finish keyword classification after reading a full identifier; verify `let`, `letter`, `let2`, `let_value`.
+- [ ] Finalize the minimal token set, LF/CRLF and whitespace handling, lexical errors, and token positions.
+- [x] Define a minimal AST for declarations, identifiers, literals, binary expressions, and calls.
+- [x] Implement a parser with arithmetic operator precedence, parentheses, and statement separation.
+- [x] Implement local variable semantics and built-in `print` in a simple interpreter.
+- [x] Add an end-to-end test of the initial program expecting `50`, and negative tests for invalid code.
+- [x] Provide diagnostic output in the CLI: tokens, AST, and errors with source coordinates.
 
-Реализовано (временные решения, не контракт языка): линейный регистровый IR в `Lumen.VM` (`lumen run <file>`, `--dump ast|ir`); целые — checked 64-bit; переполнение и деление на ноль — ошибки времени выполнения; использование имени до объявления и повторное объявление — ошибки; `print` — встроенная функция с одним аргументом.
+Implemented (provisional decisions, not a language contract): linear register IR in `Lumen.VM` (`lumen run <file>`, `--dump ast|ir`); integers are checked 64-bit; overflow and division by zero are runtime errors; use before declaration and redeclaration are errors; `print` is a built-in function taking one argument.
 
-Не требуется разрабатывать полноценную VM, управление памятью или нативный backend для этого вертикального среза.
+A full VM, memory management, or native backend is not required for this vertical slice.
 
-## 7. Макро-роадмап
+## 7. Macro Roadmap
 
-| Milestone | Содержание | Критерий завершения |
+| Milestone | Scope | Completion criterion |
 | --- | --- | --- |
-| M0 — Infrastructure | Проект, CLI, диагностика, тесты | Исходный файл принимается CLI, ошибки выводятся с позициями |
-| M1 — Language Core | Lexer, parser, AST, арифметика, переменные | Первая программа исполняется и выводит `50` |
-| M2 — Semantic Analysis | Типизация, символы, области видимости, функции, ветвления | Ошибки имён и типов обнаруживаются до исполнения |
-| M3 — IR & Interpreter | HIR, MIR, CFG, интерпретатор IR | Программы выполняются через IR, доступен его текстовый dump |
-| M4 — Explicit Ownership | Структуры, RAII, move, unique, borrow, проверка lifetime | Деструкторы вызываются корректно; use-after-move и dangling borrow отклоняются |
-| M5 — Inferred Ownership | Вывод владения, escape/liveness analysis, shared/weak | Подмножество программ обходится без аннотаций владения; решения доступны для инспекции |
-| M6 — Native Compilation | C backend, native runtime, базовый C FFI | Нативные программы исполняются без .NET и совпадают по поведению с интерпретатором |
-| M7 — Type System & Comptime | Структурные интерфейсы, const-методы, метаданные, параметризация и генерация типов | Работают базовые compile-time функции и специализации типов |
-| M8 — Standard Library | Строки, коллекции, IO, аллокаторы | Базовые приложения пишутся на Lumen без существенных внешних обёрток |
-| M9 — Toolchain | Оптимизация, LLVM (при необходимости), LSP, форматтер, пакеты | Пригодный для практических экспериментов инструментарий |
+| M0 — Infrastructure | Project, CLI, diagnostics, tests | A source file is accepted by the CLI and errors are reported with positions |
+| M1 — Language Core | Lexer, parser, AST, arithmetic, variables | The first program runs and prints `50` |
+| M2 — Semantic Analysis | Typing, symbols, scopes, functions, branching | Name and type errors are caught before execution |
+| M3 — IR & Interpreter | HIR, MIR, CFG, IR interpreter | Programs run through IR and a textual dump is available |
+| M4 — Explicit Ownership | Structs, RAII, move, unique, borrow, lifetime checking | Destructors run properly; use-after-move and dangling borrow are rejected |
+| M5 — Inferred Ownership | Ownership inference, escape/liveness analysis, shared/weak | A subset of programs needs no ownership annotations; decisions are inspectable |
+| M6 — Native Compilation | C backend, native runtime, basic C FFI | Native programs run without .NET and match the interpreter's behavior |
+| M7 — Type System & Comptime | Structural interfaces, const methods, metadata, type parameterization and generation | Basic compile-time functions and type specializations work |
+| M8 — Standard Library | Strings, collections, IO, allocators | Basic applications can be written in Lumen without significant external wrappers |
+| M9 — Toolchain | Optimization, LLVM (if needed), LSP, formatter, packages | Tooling suitable for practical experiments |
 
-M5 — основной исследовательский milestone. Небольшие эксперименты с моделью владения и compile-time исполнением целесообразно начинать раньше, не дожидаясь завершения всех предыдущих этапов. Нумерация отражает рекомендуемую последовательность, а не жёсткий календарный план. Self-hosting остаётся необязательной долгосрочной целью.
+M5 is the primary research milestone. Small experiments with the ownership model and compile-time execution are worth starting earlier rather than waiting for all preceding stages to finish. The numbering reflects a recommended sequence, not a strict schedule. Self-hosting remains an optional long-term goal.
 
-## 8. Инженерные принципы
+## 8. Engineering Principles
 
-- **Vertical slices:** каждый этап приводит к работающему подмножеству языка.
-- **Specification first:** семантика сложного механизма определяется до автоматизации его вывода.
-- **Explicit before implicit:** сначала корректная реализация явного владения, затем его inference.
-- **Inspectable compiler:** возможность вывести tokens, AST, HIR, MIR, CFG и объяснение решений о владении.
-- **Testable passes:** независимые тесты стадий компиляции и стабильные текстовые представления для snapshot-тестов.
-- **Reference execution:** интерпретатор IR моделирует память Lumen независимо от GC .NET и помогает выявлять double-free, use-after-free и утечки.
-- **Differential testing:** при появлении нативного backend результаты сравниваются с эталонным интерпретатором.
-- **Minimal infrastructure:** новые библиотеки, проекты и уровни абстракции добавляются при реальной необходимости.
+- **Vertical slices:** each stage results in a working subset of the language.
+- **Specification first:** define the semantics of a complex mechanism before automating its inference.
+- **Explicit before implicit:** implement explicit ownership correctly before inferring it.
+- **Inspectable compiler:** be able to dump tokens, AST, HIR, MIR, CFG, and explanations of ownership decisions.
+- **Testable passes:** independent tests for compiler stages and stable textual representations for snapshot tests.
+- **Reference execution:** the IR interpreter models Lumen memory independently of the .NET GC and helps detect double-free, use-after-free, and leaks.
+- **Differential testing:** once a native backend exists, compare its results with the reference interpreter.
+- **Minimal infrastructure:** add new libraries, projects, and layers of abstraction only when genuinely needed.
 
-## 9. Открытые архитектурные вопросы
+## 9. Open Architectural Questions
 
-| Вопрос | Что нужно определить |
+| Question | What needs to be defined |
 | --- | --- |
-| Семантика значений и ссылок | Копирование, перемещение, идентичность объектов, наблюдаемость aliasing |
-| Ownership inference | Правила вывода, неоднозначности, границы модулей, стабильность публичных контрактов |
-| Уничтожение ресурсов | Момент и порядок вызова деструкторов, ранний выход и обработка ошибок |
-| Shared / weak | Циклические ссылки, атомарность счётчиков, доступность слабых ссылок |
-| Изменяемость | Правила mutable borrow, const-методов и транзитивной неизменяемости |
-| Структурные интерфейсы | Статическая специализация, динамическая диспетчеризация и совместимость сигнатур |
-| Compile-time type API | Фазы, идентичность типов, кеширование, модификация метаданных, допустимые эффекты |
-| Синтаксис | Разделители инструкций, объявления типов, ошибки и точные аннотации владения |
-| Native backend | ABI, layout типов, FFI, аллокаторы, целевые платформы |
+| Value and reference semantics | Copying, moving, object identity, observability of aliasing |
+| Ownership inference | Inference rules, ambiguities, module boundaries, stability of public contracts |
+| Resource destruction | Timing and order of destructor calls, early returns, and error handling |
+| Shared / weak | Cyclic references, reference-counter atomicity, weak-reference availability |
+| Mutability | Rules for mutable borrows, const methods, and transitive immutability |
+| Structural interfaces | Static specialization, dynamic dispatch, and signature compatibility |
+| Compile-time type API | Phases, type identity, caching, metadata mutation, permitted effects |
+| Syntax | Statement separators, type declarations, errors, and exact ownership annotations |
+| Native backend | ABI, type layout, FFI, allocators, target platforms |
 
-Эти вопросы не блокируют начальный lexer/parser. Однако первые пять должны быть проработаны до объявления модели памяти Lumen безопасной и предсказуемой.
+These questions do not block the initial lexer/parser. However, the first five must be worked out before declaring Lumen's memory model safe and predictable.
 
-## 10. Документация проекта
+## 10. Project Documentation
 
-По мере развития обзор рекомендуется дополнить отдельными документами:
+As the project evolves, this overview should be complemented with separate documents:
 
 ```text
 docs/
@@ -279,10 +279,10 @@ docs/
     └── ...
 ```
 
-`overview.md` фиксирует направление проекта; спецификации определяют проверяемое поведение языка; roadmap описывает последовательность разработки; каталог `decisions/` хранит значимые архитектурные решения и их обоснования.
+`overview.md` captures the project direction; specifications define testable language behavior; the roadmap describes the development sequence; `decisions/` stores significant architectural decisions and their rationale.
 
 ---
 
-**Первый концептуальный MVP Lumen:** небольшая статически типизированная программа использует структуры и функции без обязательных аннотаций владения, компилятор объясняет свои решения, а IR демонстрирует детерминированное управление ресурсами без обязательного tracing GC. Нативная компиляция этого подмножества станет следующим подтверждением концепции.
+**First conceptual MVP of Lumen:** a small statically typed program uses structs and functions without mandatory ownership annotations, the compiler explains its decisions, and the IR demonstrates deterministic resource management without a mandatory tracing GC. Native compilation of this subset will be the next proof of concept.
 
 Provisional numeric type rules: see [numeric-types.md](numeric-types.md).

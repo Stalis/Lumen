@@ -44,7 +44,7 @@ dotnet run --project src/Lumen.Compiler.CLI --no-build -- test examples
 ## Explore
 
 - [Examples](examples/) — progressively explore the language.
-- [Project overview and roadmap](docs/lumen-project-overview.md) — design goals and planned compiler architecture (in Russian; some implementation status notes may be outdated).
+- [Project overview and roadmap](docs/lumen-project-overview.md) — design goals and planned compiler architecture (some implementation status notes may be outdated).
 - [Ownership](docs/ownership.md) and [ownership inference](docs/ownership-inference.md).
 - [Compile-time programming](docs/comptime.md), [modules](docs/modules.md), and [testing](docs/testing.md).
 
