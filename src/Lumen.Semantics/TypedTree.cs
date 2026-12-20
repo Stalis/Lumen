@@ -118,7 +118,39 @@ public sealed record TypedSqrt(TypedExpression Argument, LumenType Type, TextSpa
 
 public sealed record TypedPrint(TypedExpression Argument, TextSpan Span) : TypedExpression(LumenType.Void, Span);
 
-public sealed record TypedAssert(TypedExpression Condition, TypedExpression? Message, TextSpan Span) : TypedExpression(LumenType.Void, Span);
+public enum TestCheckKind
+{
+    IsTrue = 0,
+    IsFalse = 1,
+    Equal = 2,
+    NotEqual = 3,
+    Approx = 4,
+}
+
+public enum TestErrorCheckKind
+{
+    AnyError = 0,
+    ExactError = 1,
+    NotError = 2,
+    NoError = 3,
+}
+
+public sealed record TypedTestCheck(
+    TestCheckKind Kind,
+    bool Fatal,
+    TypedExpression Left,
+    TypedExpression? Right,
+    TypedExpression? Tolerance,
+    TypedExpression? Message,
+    TextSpan Span) : TypedExpression(LumenType.Void, Span);
+
+public sealed record TypedTestErrorCheck(
+    TestErrorCheckKind Kind,
+    bool Fatal,
+    TypedExpression Target,
+    IReadOnlyList<string> ExpectedErrors,
+    TypedExpression? Message,
+    TextSpan Span) : TypedExpression(LumenType.Void, Span);
 
 public sealed record TypedErrorValue(TypedExpression Message, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 

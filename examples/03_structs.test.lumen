@@ -1,0 +1,19 @@
+import { RGBColor } from "./03_structs"
+
+test "static constructor and mutating methods" {
+    let c = RGBColor.black()
+    c.addRed(200)
+    c.addRed(55)
+    checkEq(c.r, 255)
+    checkEq(c.g, 0)
+    checkEq(c.b, 0)
+}
+
+test "struct assignment copies by value" {
+    let c = RGBColor.black()
+    c.g = 7
+    let d = c
+    d.g += 1
+    checkEq(c.g, 7)
+    checkEq(d.g, 8)
+}

@@ -1,0 +1,25 @@
+whitebox {
+    test "borrows, moves, and field references" {
+        let a = Buffer{1, 4}
+        checkEq(inspect(&a), 14)
+        grow(&mut a, 3)
+        checkEq(inspect(&a), 17)
+
+        let b = a
+        let count = 10
+        add(&mut count, 5)
+        checkEq(count, 15)
+        checkEq(b.total(), 7)
+
+        swap(&mut b.id, &mut b.size)
+        checkEq(b.id, 7)
+        checkEq(b.size, 1)
+    }
+
+    test "owning error unions drop cleanly under error checks" {
+        checkThrowsAs(open(false, 9), BufferError.Unavailable)
+        checkNothrow(open(true, 3))
+        let buf = try open(true, 2)
+        requireEq(buf.id, 2)
+    }
+}

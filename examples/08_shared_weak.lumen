@@ -1,0 +1,16 @@
+pub const Tracked = struct {
+    id: i32
+
+    pub fn set(next: i32) {
+        self.id = next
+    }
+
+    fn deinit() {
+        print(self.id)
+    }
+}
+
+pub fn probeWeak(w: weak Tracked): !i32 {
+    let alive = try w.upgrade()
+    return alive.id
+}

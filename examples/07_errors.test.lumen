@@ -1,0 +1,20 @@
+import { FileError, readCode } from "./07_errors"
+
+test "error expectations and negated error lists" {
+    checkNothrow(readCode(7))
+    checkEq(try readCode(7), 70)
+
+    checkThrows(readCode(404))
+    checkThrowsAs(readCode(404), FileError.NotFound)
+    checkThrowsNot(readCode(404), FileError.AccessDenied)
+    checkThrowsNot(readCode(500), [FileError.NotFound, FileError.AccessDenied])
+    requireThrowsAs(readCode(-1), FileError.AccessDenied)
+}
+
+whitebox {
+    test "private validator helper" {
+        check(isValidId(1))
+        checkFalse(isValidId(0))
+        checkFalse(isValidId(-5))
+    }
+}

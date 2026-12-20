@@ -53,8 +53,11 @@ public enum Opcode
     /// <summary>Writes A and a newline to the output (built-in <c>print</c>).</summary>
     Print,
 
-    /// <summary>Traps with LUM2007 if bool register A is false; B holds optional message string when Constant == 1.</summary>
-    Assert,
+    /// <summary>Evaluates a doctest-style check (Constant encodes kind/fatal/hasMsg; A/B operands; Args holds optional tolerance/message).</summary>
+    TestCheck,
+
+    /// <summary>Evaluates an error-union expectation (Constant encodes kind/fatal/hasMsg; A is error union; CapturedNames holds expected tags; Args holds optional message).</summary>
+    TestErrorCheck,
 
     /// <summary>Dst = Functions[Constant](Args...)</summary>
     Call,

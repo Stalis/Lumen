@@ -45,7 +45,7 @@ public class ErrorUnionTests
     [Fact]
     public void TryAndCatchPropagateHandleLazilyAndRunInComptime()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "05_generics.lumen");
         var source = File.ReadAllText(path) + """
 
             fn fallbackValue(): i32 {

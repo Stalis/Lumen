@@ -1,0 +1,7 @@
+whitebox {
+    test "calls calculate from companion module" {
+        checkEq(calculate(10, 20), 50)
+        checkEq(calculate(0, 7), 14)
+        requireNe(calculate(1, 1), 4)
+    }
+}

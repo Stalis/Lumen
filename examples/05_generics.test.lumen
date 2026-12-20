@@ -1,0 +1,17 @@
+import { Span, SpanError } from "./05_generics"
+
+test "span read write and length" {
+    let s = Span<i32, 3>{[10, 20, 30]}
+    checkEq(s.length(), 3)
+    checkNothrow(s.get(1))
+    checkEq(try s.get(1), 20)
+    try s.set(2, 99)
+    requireEq(try s.get(2), 99)
+}
+
+test "span bounds errors" {
+    let s = Span<i32, 2>{[1, 2]}
+    checkThrows(s.get(5))
+    checkThrowsAs(s.get(5), SpanError.IndexOutOfBounds)
+    requireThrows(s.set(2, 7))
+}

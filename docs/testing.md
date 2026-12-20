@@ -17,7 +17,7 @@ Vector3.test.lumen
 - `fn main()` is not allowed in `*.test.lumen` files (`LUM1070`).
 - Duplicate test names within a single file are rejected (`LUM1070`).
 
-## 2. Writing Tests
+## 2. Writing Tests & `doctest`-Style Checks
 
 `test` is a contextual keyword at top level. Every test body has an implicit `!void` return type, so `try` works out of the box without returning `ok` explicitly:
 
@@ -28,16 +28,34 @@ test "adds two vectors" {
     let a = Vector3{1, 2, 3}
     let b = Vector3{4, 5, 6}
     let c = a.add(b)
-    assert(c.x == 5)
-    assert(c.y == 7)
-    assert(c.z == 9, "z component mismatch")
+    checkEq(c.x, 5)
+    checkEq(c.y, 7)
+    requireEq(c.z, 9, "z component mismatch")
 }
 ```
 
-- Built-in `assert(condition: bool)` and `assert(condition: bool, message: string)` trap with `LUM2007` when `condition` is `false`.
+Lumen follows `doctest`'s two-tier severity model:
+- **`check*`** is **non-fatal**: records the failure (`LUM2007`) and continues running the rest of the test so every broken invariant is reported in one run.
+- **`require*`** (and `assert`) is **fatal**: records the failure (`LUM2007`) and aborts the current test immediately (earlier `check*` failures are preserved).
+
+| Non-fatal (`check*`) | Fatal (`require*`) | Signature | Description |
+| --- | --- | --- | --- |
+| `check(cond[, msg])` | `require(cond[, msg])` / `assert` | `(bool[, string])` | Fails if `cond == false` |
+| `checkFalse(cond[, msg])` | `requireFalse(cond[, msg])` | `(bool[, string])` | Fails if `cond == true` |
+| `checkEq(actual, expected[, msg])` | `requireEq(actual, expected[, msg])` | `(T, T[, string])` | Fails if `actual != expected` (prints both values) |
+| `checkNe(actual, expected[, msg])` | `requireNe(actual, expected[, msg])` | `(T, T[, string])` | Fails if `actual == expected` |
+| `checkApprox(a, b, eps[, msg])` | `requireApprox(a, b, eps[, msg])` | `(F, F, F[, string])` | Fails if `eps < 0`, `NaN`, or `abs(a - b) > eps` |
+| `checkThrows(expr[, msg])` | `requireThrows(expr[, msg])` | `(!T[, string])` | Fails if error union returns `Ok` |
+| `checkThrowsAs(expr, tag[, msg])` | `requireThrowsAs(expr, tag[, msg])` | `(!T, ErrTag[, string])` | Fails if `Ok` or error != `tag` |
+| `checkThrowsNot(expr, tagOrList[, msg])` | `requireThrowsNot(expr, tagOrList[, msg])` | `(!T, ErrTag \| [ErrTag...][, string])` | Fails if `Ok` or error matches any excluded tag |
+| `checkNothrow(expr[, msg])` | `requireNothrow(expr[, msg])` | `(!T[, string])` | Fails if error union returns `Err` |
+
+- `check*` / `require*` are scoped to `test "..." { ... }` bodies so regular modules can freely define their own `check` / `require` identifiers; `assert` remains available everywhere.
+- Error checks operate on **error unions only** (`!T`, `ErrSet!T`, `!void`, `ErrSet!void`) and validate error tags against concrete error sets at compile time. Unqualified `error.Tag` matches the tag name of inferred `!T` error unions (e.g., `error.Expired` matches `WeakError.Expired`).
 - Tests participate in full semantic analysis, ownership inference, borrow checking, NLL, and destructor lowering (`deinit()`).
 - Each test runs in its own isolated `Runtime` with automatic leak detection (`LUM2006`), so a failing assertion, unhandled `try` error, or leaked resource fails only that test and never stops the remaining suite.
 - Output written via `print(...)` inside a test is captured and shown only when the test fails.
+- Progressive verified examples live under `examples/` with companion `*.test.lumen` files.
 
 ## 3. Whitebox Tests
 

@@ -102,7 +102,7 @@ public class LumenParserTests
     [Fact]
     public void ParseFunctionProgramFile()
     {
-        var source = File.ReadAllText(Common.GetTestDataFile("02_function.lumen"));
+        var source = File.ReadAllText(Common.GetTestDataFile("02_functions.lumen"));
 
         Assert.Equal(
             "(fn calculate (a:i32 b:i32) i32 (return (+ a (* b 2))))\n(let result (call calculate 10 20))\n(call print result)",

@@ -45,7 +45,7 @@ public class ComptimeParserTests
         var source = File.ReadAllText(Common.GetTestDataFile("05_generics.lumen"));
         var result = LumenParser.ParseProgram(source);
         Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
-        Assert.StartsWith("(const SpanError (error IndexOutOfBounds))\n(comptime fn Span (T:type Length:usize) type (return (struct (field arr:[Length]T)", AstPrinter.Print(result.Program!));
+        Assert.StartsWith("(pub const SpanError (error IndexOutOfBounds))\n(pub comptime fn Span (T:type Length:usize) type (return (struct (field arr:[Length]T)", AstPrinter.Print(result.Program!));
     }
 
     [Fact]

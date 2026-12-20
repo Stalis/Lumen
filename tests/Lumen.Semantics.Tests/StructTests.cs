@@ -22,7 +22,7 @@ public class StructTests
     [Fact]
     public void AdvancedFixtureTypeChecks()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "03_struct_advanced.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "03_structs_advanced.lumen");
         Analyze.Ok(File.ReadAllText(path));
     }
 

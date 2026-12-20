@@ -13,7 +13,7 @@ public class InterfaceParserTests
         var source = File.ReadAllText(Common.GetTestDataFile("04_interfaces.lumen"));
         var result = LumenParser.ParseProgram(source);
         Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
-        Assert.StartsWith("(const Drawable (interface (fn draw () void)))\n(const RGBColor (struct", AstPrinter.Print(result.Program!));
+        Assert.StartsWith("(pub const Drawable (interface (fn draw () void)))\n(pub const RGBColor (struct", AstPrinter.Print(result.Program!));
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public class InterfaceParserTests
     [Fact]
     public void AdvancedFixtureParsesAndPrintsDeterministically()
     {
-        var source = File.ReadAllText(Common.GetTestDataFile("04_interfaces_advanced.lumen"));
+        var source = File.ReadAllText(Common.GetFixtureFile("04_interfaces_advanced.lumen"));
         var result = LumenParser.ParseProgram(source);
         Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
         Assert.Equal(

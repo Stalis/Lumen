@@ -1,0 +1,16 @@
+import { Tracked, probeWeak } from "./08_shared_weak"
+
+test "shared mutation and weak upgrade while alive" {
+    let a = shared(Tracked{1})
+    let b = a
+    let w = weak a
+    b.set(42)
+    checkEq(a.id, 42)
+    checkEq(try probeWeak(w), 42)
+}
+
+test "expired weak reference returns WeakError.Expired" {
+    let w = weak shared(Tracked{55})
+    checkThrows(probeWeak(w))
+    checkThrowsAs(w.upgrade(), error.Expired)
+}

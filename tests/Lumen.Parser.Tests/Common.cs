@@ -10,9 +10,15 @@ public static class Common
                       .Single(x => x.Key == "ProjectDirectory")
                       .Value!;
     
-    public static string TestDataDirectory { get; } =
-        Path.Combine(ProjectDirectory, "..", "..", "testdata");
+    public static string ExamplesDirectory { get; } =
+        Path.Combine(ProjectDirectory, "..", "..", "examples");
+
+    public static string FixturesDirectory { get; } =
+        Path.Combine(ProjectDirectory, "..", "fixtures");
 
     public static string GetTestDataFile(string fileName) =>
-        Path.Combine(TestDataDirectory, fileName);
+        Path.Combine(ExamplesDirectory, fileName);
+
+    public static string GetFixtureFile(string fileName) =>
+        Path.Combine(FixturesDirectory, fileName);
 }

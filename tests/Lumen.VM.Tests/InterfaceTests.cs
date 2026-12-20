@@ -20,7 +20,7 @@ public class InterfaceTests
     [Fact]
     public void FixtureRunsWithoutOutput()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "04_interfaces.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "04_interfaces.lumen");
         var (output, diagnostics) = Pipeline.Run(File.ReadAllText(path));
         Assert.Empty(diagnostics);
         Assert.Equal("", output);

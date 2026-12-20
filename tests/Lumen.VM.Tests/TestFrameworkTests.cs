@@ -474,4 +474,163 @@ public class TestFrameworkTests
         Assert.False(missingCompanion.Succeeded);
         Assert.Contains(missingCompanion.Diagnostics, d => d.Code == SemanticAnalyzer.TestError);
     }
+
+    [Fact]
+    public void NonFatalChecksCollectMultipleFailuresAndRequireStopsImmediately()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["doctest.test.lumen"] = """
+                test "collects all check failures" {
+                    check(false, "first")
+                    checkFalse(true)
+                    checkEq(2 + 2, 5)
+                    checkNe(7, 7)
+                    checkEq("hi", "bye")
+                }
+
+                test "require aborts while keeping prior checks" {
+                    checkEq(1, 2)
+                    require(false, "stop here")
+                    checkEq(3, 4)
+                }
+                """,
+        };
+
+        var results = RunTestModules("doctest.test.lumen", files);
+        Assert.Equal(2, results.Count);
+
+        var first = results[0].Result.Diagnostics;
+        Assert.Equal(5, first.Count);
+        Assert.Equal("Check failed: first", first[0].Message);
+        Assert.Equal("Check failed: expected false, got true", first[1].Message);
+        Assert.Equal("Check failed: expected 5, got 4", first[2].Message);
+        Assert.Equal("Check failed: expected value different from 7, got 7", first[3].Message);
+        Assert.Equal("Check failed: expected \"bye\", got \"hi\"", first[4].Message);
+
+        var second = results[1].Result.Diagnostics;
+        Assert.Equal(2, second.Count);
+        Assert.Equal("Check failed: expected 2, got 1", second[0].Message);
+        Assert.Equal("Assertion failed: stop here", second[1].Message);
+    }
+
+    [Fact]
+    public void ApproxChecksSupportF32F64ToleranceAndNan()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["approx.test.lumen"] = """
+                test "approx passing and failing cases" {
+                    let a: f64 = 1.0005
+                    checkApprox(a, 1.0, 0.001)
+                    let b: f32 = 2.5
+                    requireApprox(b, 2.52, 0.05)
+
+                    checkApprox(5.02, 5.0, 0.001)
+                    checkApprox(1.0, 1.0, -0.1)
+                    let nan = 0.0 / 0.0
+                    checkApprox(nan, 1.0, 0.1)
+                }
+                """,
+        };
+
+        var results = RunTestModules("approx.test.lumen", files);
+        var diags = Assert.Single(results).Result.Diagnostics;
+        Assert.Equal(3, diags.Count);
+        Assert.Equal("Check failed: expected 5.0 ± 0.001, got 5.02", diags[0].Message);
+        Assert.Contains("tolerance must be non-negative", diags[1].Message);
+        Assert.Contains("got NaN", diags[2].Message);
+    }
+
+    [Fact]
+    public void ErrorChecksCoverAnyExactNegatedListNoErrorAndOwningDrops()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["errors.test.lumen"] = """
+                const E = error {
+                    A,
+                    B,
+                    C,
+                }
+
+                const Guard = struct {
+                    id: i32
+                    fn deinit() {}
+                }
+
+                fn make(code: i32): E!Guard {
+                    if (code == 1) {
+                        return E.A
+                    }
+                    if (code == 2) {
+                        return E.B
+                    }
+                    if (code == 3) {
+                        return E.C
+                    }
+                    return Guard{code}
+                }
+
+                test "passing error checks with owning error unions" {
+                    checkThrows(make(1))
+                    checkThrowsAs(make(2), E.B)
+                    checkThrowsNot(make(3), E.A)
+                    checkThrowsNot(make(3), [E.A, E.B])
+                    requireNothrow(make(10))
+                }
+
+                test "failing error checks report exact reasons" {
+                    checkThrows(make(10))
+                    checkThrowsAs(make(1), E.B)
+                    checkThrowsNot(make(2), [E.A, E.B])
+                    checkNothrow(make(3))
+                }
+                """,
+        };
+
+        var results = RunTestModules("errors.test.lumen", files);
+        Assert.Equal(2, results.Count);
+        Assert.True(results[0].Result.Succeeded);
+
+        var diags = results[1].Result.Diagnostics;
+        Assert.Equal(4, diags.Count);
+        Assert.Equal("Check failed: expected an error, got ok", diags[0].Message);
+        Assert.Equal("Check failed: expected error 'E.B', got 'E.A'", diags[1].Message);
+        Assert.Equal("Check failed: expected an error other than [E.A, E.B], got 'E.B'", diags[2].Message);
+        Assert.Equal("Check failed: expected ok, got error 'E.C'", diags[3].Message);
+    }
+
+    [Fact]
+    public void RejectsInvalidErrorTagsAndEmptyExclusionLists()
+    {
+        const string badTag = """
+            const E = error {
+                A
+            }
+            fn f(): E!i32 => E.A
+            test "bad" {
+                checkThrowsAs(f(), E.Missing)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(badTag).Diagnostics, d => d.Code == SemanticAnalyzer.UnknownField);
+
+        const string emptyList = """
+            const E = error {
+                A
+            }
+            fn f(): E!i32 => E.A
+            test "empty" {
+                checkThrowsNot(f(), [])
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(emptyList).Diagnostics, d => d.Code == SemanticAnalyzer.TypeMismatch);
+
+        const string nonUnion = """
+            test "non union" {
+                checkThrows(123)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(nonUnion).Diagnostics, d => d.Code == SemanticAnalyzer.TypeMismatch);
+    }
 }

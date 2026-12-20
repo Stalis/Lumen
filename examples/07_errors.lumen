@@ -1,0 +1,22 @@
+pub const FileError = error {
+    NotFound,
+    AccessDenied,
+    Corrupt,
+}
+
+fn isValidId(id: i32): bool {
+    return id > 0
+}
+
+pub fn readCode(id: i32): FileError!i32 {
+    if (isValidId(id) == false) {
+        return FileError.AccessDenied
+    }
+    if (id == 404) {
+        return FileError.NotFound
+    }
+    if (id == 500) {
+        return FileError.Corrupt
+    }
+    return id * 10
+}

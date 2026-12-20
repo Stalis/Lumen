@@ -54,7 +54,8 @@ public static class IrPrinter
             Opcode.Jump => $"jmp {i.Constant}",
             Opcode.JumpIfFalse => $"jmpf r{i.A.Index}, {i.Constant}",
             Opcode.Print => $"print r{i.A.Index}",
-            Opcode.Assert => i.Constant == 1 ? $"assert r{i.A.Index}, r{i.B.Index}" : $"assert r{i.A.Index}",
+            Opcode.TestCheck => FormatTestCheck(i),
+            Opcode.TestErrorCheck => FormatTestErrorCheck(i),
             Opcode.Call =>
                 $"{dst} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
             Opcode.Ret => $"ret r{i.A.Index}",
@@ -103,6 +104,32 @@ public static class IrPrinter
         return type.IsFloat
             ? Values.Format(raw, type)
             : Values.ToInteger(raw, type).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatTestCheck(Instruction i)
+    {
+        var kind = (TestCheckKind)(i.Constant & 15);
+        var fatal = (i.Constant & 16) != 0;
+        var hasMsg = (i.Constant & 32) != 0;
+        var op = fatal ? "require" : "check";
+        var args = i.Args ?? [];
+        var extra = kind == TestCheckKind.Approx
+            ? $", r{i.B.Index}, r{args[0].Index}{(hasMsg ? $", r{args[1].Index}" : "")}"
+            : kind is TestCheckKind.Equal or TestCheckKind.NotEqual
+                ? $", r{i.B.Index}{(hasMsg ? $", r{args[0].Index}" : "")}"
+                : hasMsg ? $", r{args[0].Index}" : "";
+        return $"{op}.{kind.ToString().ToLowerInvariant()} r{i.A.Index}{extra}";
+    }
+
+    private static string FormatTestErrorCheck(Instruction i)
+    {
+        var kind = (TestErrorCheckKind)(i.Constant & 15);
+        var fatal = (i.Constant & 16) != 0;
+        var hasMsg = (i.Constant & 32) != 0;
+        var op = fatal ? "require" : "check";
+        var tags = i.CapturedNames is { Count: > 0 } ? $" [{string.Join(", ", i.CapturedNames)}]" : "";
+        var msg = hasMsg && i.Args is { Count: > 0 } ? $", r{i.Args[0].Index}" : "";
+        return $"{op}.{kind.ToString().ToLowerInvariant()} r{i.A.Index}{tags}{msg}";
     }
 
     private static string QuoteString(string value)

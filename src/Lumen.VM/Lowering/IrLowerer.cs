@@ -128,7 +128,8 @@ public static class IrLowerer
                 case TypedIndex ix: VisitExpression(ix.Target); VisitExpression(ix.Index); break;
                 case TypedSqrt s: VisitExpression(s.Argument); break;
                 case TypedPrint p: VisitExpression(p.Argument); break;
-                case TypedAssert a: VisitExpression(a.Condition); VisitExpression(a.Message); break;
+                case TypedTestCheck tc: VisitExpression(tc.Left); VisitExpression(tc.Right); VisitExpression(tc.Tolerance); VisitExpression(tc.Message); break;
+                case TypedTestErrorCheck tec: VisitExpression(tec.Target); VisitExpression(tec.Message); break;
                 case TypedErrorValue ev: VisitExpression(ev.Message); break;
                 case TypedWrapOk wo: VisitExpression(wo.Value); break;
                 case TypedTry t: VisitExpression(t.Operand); break;
@@ -215,7 +216,8 @@ public static class IrLowerer
                 case TypedIndex ix: VisitExpr(ix.Target); VisitExpr(ix.Index); break;
                 case TypedSqrt s: VisitExpr(s.Argument); break;
                 case TypedPrint p: VisitExpr(p.Argument); break;
-                case TypedAssert a: VisitExpr(a.Condition); VisitExpr(a.Message); break;
+                case TypedTestCheck tc: VisitExpr(tc.Left); VisitExpr(tc.Right); VisitExpr(tc.Tolerance); VisitExpr(tc.Message); break;
+                case TypedTestErrorCheck tec: VisitExpr(tec.Target); VisitExpr(tec.Message); break;
                 case TypedErrorValue ev: VisitExpr(ev.Message); break;
                 case TypedWrapOk wo: VisitExpr(wo.Value); break;
                 case TypedTry t: VisitExpr(t.Operand); break;
@@ -891,12 +893,33 @@ public static class IrLowerer
                     Emit(Opcode.Print, default, Expression(print.Argument)!.Value, default, 0, print.Span);
                     return null;
 
-                case TypedAssert assert:
+                case TypedTestCheck check:
                 {
-                    var cond = Expression(assert.Condition)!.Value;
-                    var hasMsg = assert.Message is not null;
-                    var msg = hasMsg ? Expression(assert.Message!)!.Value : default;
-                    Emit(Opcode.Assert, default, cond, msg, hasMsg ? 1 : 0, assert.Span);
+                    var lhs = Expression(check.Left)!.Value;
+                    var rhs = check.Right is null ? default : Expression(check.Right)!.Value;
+                    var args = new List<Register>();
+                    if (check.Tolerance is not null)
+                        args.Add(Expression(check.Tolerance)!.Value);
+                    var hasMsg = check.Message is not null;
+                    if (hasMsg)
+                        args.Add(Expression(check.Message!)!.Value);
+                    var flags = (int)check.Kind | (check.Fatal ? 16 : 0) | (hasMsg ? 32 : 0);
+                    _instructions.Add(new Instruction(
+                        Opcode.TestCheck, default, lhs, rhs, flags, check.Span,
+                        Args: args.Count > 0 ? args : null));
+                    return null;
+                }
+
+                case TypedTestErrorCheck errCheck:
+                {
+                    var target = Expression(errCheck.Target)!.Value;
+                    var hasMsg = errCheck.Message is not null;
+                    Register[]? args = hasMsg ? [Expression(errCheck.Message!)!.Value] : null;
+                    var flags = (int)errCheck.Kind | (errCheck.Fatal ? 16 : 0) | (hasMsg ? 32 : 0);
+                    _instructions.Add(new Instruction(
+                        Opcode.TestErrorCheck, default, target, default, flags, errCheck.Span,
+                        Args: args,
+                        CapturedNames: errCheck.ExpectedErrors.Count > 0 ? errCheck.ExpectedErrors : null));
                     return null;
                 }
 

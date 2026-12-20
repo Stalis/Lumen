@@ -1,0 +1,10 @@
+test "variables and operator precedence" {
+    let a = 10
+    let b = 20
+    let result = a + b * 2
+    checkEq(result, 50)
+    checkNe(result, 60)
+    requireEq((a + b) * 2, 60)
+    check(result > 40)
+    checkFalse(result < 0)
+}

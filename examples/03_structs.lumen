@@ -1,4 +1,4 @@
-const RGBColor = struct {
+pub const RGBColor = struct {
     r: u8
     g: u8
     b: u8

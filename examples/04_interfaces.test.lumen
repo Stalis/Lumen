@@ -1,0 +1,23 @@
+import { Drawable, RGBColor } from "./04_interfaces"
+
+const Canvas = struct implements Drawable {
+    draws: i32
+
+    fn draw() {
+        self.draws += 1
+    }
+}
+
+fn render(d: Drawable) {
+    d.draw()
+}
+
+test "structural interface and color helper" {
+    let canvas = Canvas{0}
+    render(canvas)
+    checkEq(canvas.draws, 0)
+
+    let c = RGBColor.black()
+    c.addRed(42)
+    requireEq(c.r, 42)
+}

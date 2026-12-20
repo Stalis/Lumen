@@ -74,10 +74,10 @@ public class InterpreterTests
     public void RunsFunctionProgramFile()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (!File.Exists(Path.Combine(dir.FullName, "testdata", "02_function.lumen")))
-            dir = dir.Parent ?? throw new FileNotFoundException("testdata/02_function.lumen");
+        while (!File.Exists(Path.Combine(dir.FullName, "examples", "02_functions.lumen")))
+            dir = dir.Parent ?? throw new FileNotFoundException("examples/02_functions.lumen");
 
-        var (output, diagnostics) = Pipeline.Run(File.ReadAllText(Path.Combine(dir.FullName, "testdata", "02_function.lumen")));
+        var (output, diagnostics) = Pipeline.Run(File.ReadAllText(Path.Combine(dir.FullName, "examples", "02_functions.lumen")));
 
         Assert.Empty(diagnostics);
         Assert.Equal("50\n", output);

@@ -98,7 +98,7 @@ public class InterfaceTests
     [Fact]
     public void AdvancedFixtureRejectsOnlyBall()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "04_interfaces_advanced.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "fixtures", "04_interfaces_advanced.lumen");
         var source = File.ReadAllText(path);
         var result = Analyze.Run(source);
         Assert.False(result.Succeeded);

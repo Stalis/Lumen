@@ -58,6 +58,31 @@ public static class SemanticAnalyzer
     private const string AssertName = "assert";
     private const string ErrorName = "error";
 
+    private static readonly HashSet<string> TestOnlyBuiltinNames = new(StringComparer.Ordinal)
+    {
+        "check",
+        "require",
+        "checkFalse",
+        "requireFalse",
+        "checkEq",
+        "requireEq",
+        "checkNe",
+        "requireNe",
+        "checkApprox",
+        "requireApprox",
+        "checkThrows",
+        "requireThrows",
+        "checkThrowsAs",
+        "requireThrowsAs",
+        "checkThrowsNot",
+        "requireThrowsNot",
+        "checkNothrow",
+        "requireNothrow",
+    };
+
+    private static bool IsReservedBuiltin(string name) =>
+        name is PrintName or AssertName or ErrorName;
+
     /// <summary>ParameterTypes excludes the receiver; SelfType is set for instance methods.</summary>
     private sealed record Signature(
         int Index,
@@ -121,7 +146,7 @@ public static class SemanticAnalyzer
         // Collect comptime functions before resolving fields and signatures so type positions can call them.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => f.IsComptime))
         {
-            if (declaration.Name == PrintName || declaration.Name == AssertName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
+            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -539,7 +564,7 @@ public static class SemanticAnalyzer
         // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
         {
-            if (declaration.Name == PrintName || declaration.Name == AssertName || declaration.Name == ErrorName || hasMath && declaration.Name == "sqrt")
+            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -731,7 +756,7 @@ public static class SemanticAnalyzer
         foreach (var declaration in program.Statements.OfType<ConstStatement>())
         {
             var name = declaration.Name;
-            if (name is PrintName or AssertName or ErrorName)
+            if (IsReservedBuiltin(name))
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span);
                 continue;
@@ -1215,7 +1240,7 @@ public static class SemanticAnalyzer
             else
                 init = Finalize(Infer(let.Initializer, allowVoid: false));
 
-            if (let.Name == PrintName || let.Name == AssertName || let.Name == ErrorName || hasMath && let.Name == "sqrt")
+            if (IsReservedBuiltin(let.Name) || hasMath && let.Name == "sqrt")
                 Error(BuiltinNameReserved, $"'{let.Name}' is a built-in and cannot be declared.", let.Span);
             else if (_scope.ContainsKey(let.Name))
                 Error(DuplicateName, $"'{let.Name}' is already declared.", let.Span);
@@ -1522,7 +1547,7 @@ public static class SemanticAnalyzer
                 if (catchStatement.ErrorName is { } errorName)
                 {
                     var errType = target.Type.ErrorSet?.Type ?? LumenType.ErrorValue;
-                    if (errorName == PrintName || errorName == AssertName || errorName == ErrorName || hasMath && errorName == "sqrt")
+                    if (IsReservedBuiltin(errorName) || hasMath && errorName == "sqrt")
                         Error(BuiltinNameReserved, $"'{errorName}' is a built-in and cannot be declared.", catchStatement.Span);
                     else if (!_scope.TryAdd(errorName, errType))
                         Error(DuplicateName, $"'{errorName}' is already declared.", catchStatement.Span);
@@ -2050,41 +2075,9 @@ public static class SemanticAnalyzer
                 return argument is TypedError ? argument : new TypedPrint(argument, call.Span);
             }
 
-            if (call.Callee == AssertName)
-            {
-                if (isComptime)
-                {
-                    Error(ComptimeError, "'assert' cannot be called during comptime evaluation.", call.Span);
-                    return new TypedError(call.Span);
-                }
-                if (call.Arguments.Count is < 1 or > 2)
-                {
-                    Error(WrongArgumentCount, $"'{AssertName}' takes 1 or 2 arguments, got {call.Arguments.Count}.", call.Span);
-                    return new TypedError(call.Span);
-                }
-
-                var condition = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (condition is not TypedError && !condition.Type.IsBool)
-                    Error(TypeMismatch, $"'{AssertName}' condition must be 'bool', got '{condition.Type}'.", call.Arguments[0].Span);
-
-                TypedExpression? message = null;
-                if (call.Arguments.Count == 2)
-                {
-                    message = Finalize(Infer(call.Arguments[1], allowVoid: false));
-                    if (message is not TypedError && !message.Type.IsString)
-                        Error(TypeMismatch, $"'{AssertName}' message must be 'string', got '{message.Type}'.", call.Arguments[1].Span);
-                }
-
-                if (!allowVoid)
-                {
-                    Error(NoValue, $"'{AssertName}' does not produce a value.", call.Span);
-                    return new TypedError(call.Span);
-                }
-
-                return condition is TypedError || message is TypedError
-                    ? new TypedError(call.Span)
-                    : new TypedAssert(condition, message, call.Span);
-            }
+            var isTestFn = current is not null && current.Name.StartsWith("$test_", StringComparison.Ordinal);
+            if (call.Callee == AssertName || (isTestFn && TestOnlyBuiltinNames.Contains(call.Callee) && !signatures.ContainsKey(call.Callee)))
+                return AnalyzeTestBuiltin(call, allowVoid);
 
             if (comptime.IsComptimeFunction(call.Callee))
             {
@@ -2210,6 +2203,229 @@ public static class SemanticAnalyzer
             return arguments.Any(a => a is TypedError)
                 ? new TypedError(span)
                 : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null);
+        }
+
+        private TypedExpression AnalyzeTestBuiltin(CallExpression call, bool allowVoid)
+        {
+            var name = call.Callee;
+            if (isComptime)
+            {
+                Error(ComptimeError, $"'{name}' cannot be called during comptime evaluation.", call.Span);
+                return new TypedError(call.Span);
+            }
+            if (!allowVoid)
+            {
+                Error(NoValue, $"'{name}' does not produce a value.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            TypedExpression? OptionalMessage(int index)
+            {
+                if (call.Arguments.Count <= index)
+                    return null;
+                var msg = Finalize(Infer(call.Arguments[index], allowVoid: false));
+                if (msg is not TypedError && !msg.Type.IsString)
+                    Error(TypeMismatch, $"'{name}' message must be 'string', got '{msg.Type}'.", call.Arguments[index].Span);
+                return msg;
+            }
+
+            var isBoolCheck = name is "assert" or "check" or "require" or "checkFalse" or "requireFalse";
+            if (isBoolCheck)
+            {
+                if (call.Arguments.Count is < 1 or > 2)
+                {
+                    Error(WrongArgumentCount, $"'{name}' takes 1 or 2 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var fatal = name is "assert" or "require" or "requireFalse";
+                var kind = name is "checkFalse" or "requireFalse" ? TestCheckKind.IsFalse : TestCheckKind.IsTrue;
+                var cond = Finalize(Infer(call.Arguments[0], allowVoid: false));
+                if (cond is not TypedError && !cond.Type.IsBool)
+                    Error(TypeMismatch, $"'{name}' condition must be 'bool', got '{cond.Type}'.", call.Arguments[0].Span);
+                var message = OptionalMessage(1);
+                return cond is TypedError || message is TypedError
+                    ? new TypedError(call.Span)
+                    : new TypedTestCheck(kind, fatal, cond, null, null, message, call.Span);
+            }
+
+            if (name is "checkEq" or "requireEq" or "checkNe" or "requireNe")
+            {
+                if (call.Arguments.Count is < 2 or > 3)
+                {
+                    Error(WrongArgumentCount, $"'{name}' takes 2 or 3 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var fatal = name is "requireEq" or "requireNe";
+                var kind = name is "checkNe" or "requireNe" ? TestCheckKind.NotEqual : TestCheckKind.Equal;
+                var left = Infer(call.Arguments[0], allowVoid: false);
+                var right = Infer(call.Arguments[1], allowVoid: false);
+                if (left is not TypedError && right is not TypedError)
+                {
+                    if (left.Type.IsUntyped && !right.Type.IsUntyped)
+                        left = Coerce(left, right.Type);
+                    else if (right.Type.IsUntyped && !left.Type.IsUntyped)
+                        right = Coerce(right, left.Type);
+                    else if (left.Type.IsUntyped && right.Type.IsUntyped)
+                    {
+                        left = Finalize(left);
+                        right = Finalize(right);
+                    }
+
+                    if (left is not TypedError && right is not TypedError)
+                    {
+                        var bothErrors = (left.Type.IsErrorSet || left.Type.Kind == TypeKind.ErrorValue)
+                            && (right.Type.IsErrorSet || right.Type.Kind == TypeKind.ErrorValue);
+                        if (left.Type.IsStruct || right.Type.IsStruct || left.Type.IsInterface || right.Type.IsInterface)
+                            Error(StructNotSupported, $"'{name}' is not supported for struct or interface values.", call.Span);
+                        else if (left.Type.IsArray || right.Type.IsArray || left.Type.Kind == TypeKind.UntypedArray || right.Type.Kind == TypeKind.UntypedArray)
+                            Error(TypeMismatch, $"'{name}' is not supported for array values.", call.Span);
+                        else if (left.Type != right.Type && !bothErrors)
+                            Error(OperandMismatch, $"'{name}' operands have different types '{left.Type}' and '{right.Type}'.", call.Span);
+                        else if (!left.Type.IsInteger && !left.Type.IsFloat && !left.Type.IsBool && !left.Type.IsString && !bothErrors)
+                            Error(TypeMismatch, $"'{name}' is not supported for type '{left.Type}'.", call.Span);
+                    }
+                }
+                var message = OptionalMessage(2);
+                return left is TypedError || right is TypedError || message is TypedError
+                    ? new TypedError(call.Span)
+                    : new TypedTestCheck(kind, fatal, left, right, null, message, call.Span);
+            }
+
+            if (name is "checkApprox" or "requireApprox")
+            {
+                if (call.Arguments.Count is < 3 or > 4)
+                {
+                    Error(WrongArgumentCount, $"'{name}' takes 3 or 4 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var fatal = name == "requireApprox";
+                var left = Infer(call.Arguments[0], allowVoid: false);
+                var right = Infer(call.Arguments[1], allowVoid: false);
+                var tol = Infer(call.Arguments[2], allowVoid: false);
+
+                if (left is not TypedError && right is not TypedError && tol is not TypedError)
+                {
+                    var targetFloat = !left.Type.IsUntyped && left.Type.IsFloat ? left.Type
+                        : !right.Type.IsUntyped && right.Type.IsFloat ? right.Type
+                        : !tol.Type.IsUntyped && tol.Type.IsFloat ? tol.Type
+                        : LumenType.F64;
+                    left = Coerce(left, targetFloat);
+                    right = Coerce(right, targetFloat);
+                    tol = Coerce(tol, targetFloat);
+                    if (left is not TypedError && !left.Type.IsFloat)
+                        Error(TypeMismatch, $"'{name}' requires floating-point arguments, got '{left.Type}'.", call.Arguments[0].Span);
+                    if (right is not TypedError && !right.Type.IsFloat)
+                        Error(TypeMismatch, $"'{name}' requires floating-point arguments, got '{right.Type}'.", call.Arguments[1].Span);
+                    if (tol is not TypedError && !tol.Type.IsFloat)
+                        Error(TypeMismatch, $"'{name}' tolerance must be floating-point, got '{tol.Type}'.", call.Arguments[2].Span);
+                }
+                var message = OptionalMessage(3);
+                return left is TypedError || right is TypedError || tol is TypedError || message is TypedError
+                    ? new TypedError(call.Span)
+                    : new TypedTestCheck(TestCheckKind.Approx, fatal, left, right, tol, message, call.Span);
+            }
+
+            // Error-union expectation built-ins: checkThrows / requireThrows / checkNothrow / requireNothrow / *ThrowsAs / *ThrowsNot
+            var errFatal = name.StartsWith("require", StringComparison.Ordinal);
+            var isUnaryErr = name is "checkThrows" or "requireThrows" or "checkNothrow" or "requireNothrow";
+            if (isUnaryErr)
+            {
+                if (call.Arguments.Count is < 1 or > 2)
+                {
+                    Error(WrongArgumentCount, $"'{name}' takes 1 or 2 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var target = Finalize(Infer(call.Arguments[0], allowVoid: false));
+                if (target is not TypedError && !target.Type.IsErrorUnion)
+                    Error(TypeMismatch, $"'{name}' requires an error union ('!T' or '!void'), got '{target.Type}'.", call.Arguments[0].Span);
+                var message = OptionalMessage(1);
+                var kind = name is "checkNothrow" or "requireNothrow" ? TestErrorCheckKind.NoError : TestErrorCheckKind.AnyError;
+                return target is TypedError || message is TypedError
+                    ? new TypedError(call.Span)
+                    : new TypedTestErrorCheck(kind, errFatal, target, [], message, call.Span);
+            }
+
+            // *ThrowsAs / *ThrowsNot
+            if (call.Arguments.Count is < 2 or > 3)
+            {
+                Error(WrongArgumentCount, $"'{name}' takes 2 or 3 arguments, got {call.Arguments.Count}.", call.Span);
+                return new TypedError(call.Span);
+            }
+            var isNot = name is "checkThrowsNot" or "requireThrowsNot";
+            var errTarget = Finalize(Infer(call.Arguments[0], allowVoid: false));
+            if (errTarget is not TypedError && !errTarget.Type.IsErrorUnion)
+                Error(TypeMismatch, $"'{name}' requires an error union ('!T' or '!void'), got '{errTarget.Type}'.", call.Arguments[0].Span);
+
+            var expectedErrors = new List<string>();
+            var errSet = errTarget.Type.IsErrorUnion ? errTarget.Type.ErrorSet : null;
+
+            string? ResolveExpectedTag(Expression expr)
+            {
+                var inferred = Infer(expr, allowVoid: false);
+                if (inferred is TypedError)
+                    return null;
+                if (inferred is not TypedErrorTag tag)
+                {
+                    Error(TypeMismatch, $"'{name}' expects an error tag (e.g. 'ErrSet.Tag' or 'error.Tag'), got '{inferred.Type}'.", expr.Span);
+                    return null;
+                }
+                if (errSet is not null)
+                {
+                    if (tag.Type.IsErrorSet && tag.Type.ErrorSet != errSet)
+                    {
+                        Error(TypeMismatch, $"Error tag '{tag.FullName}' does not belong to error set '{DisplayName(errSet.Name)}'.", expr.Span);
+                        return null;
+                    }
+                    if (!errSet.Contains(tag.TagName))
+                    {
+                        Error(UnknownField, $"Error set '{DisplayName(errSet.Name)}' has no error '{tag.TagName}'.", expr.Span);
+                        return null;
+                    }
+                    return $"{DisplayName(errSet.Name)}.{tag.TagName}";
+                }
+                return tag.FullName;
+            }
+
+            var tagArg = call.Arguments[1];
+            var tagFailed = false;
+            if (isNot && tagArg is ArrayLiteral tagList)
+            {
+                if (tagList.Elements.Count == 0)
+                {
+                    Error(TypeMismatch, $"'{name}' excluded error tag list cannot be empty.", tagArg.Span);
+                    tagFailed = true;
+                }
+                else
+                {
+                    foreach (var elem in tagList.Elements)
+                    {
+                        var resolved = ResolveExpectedTag(elem);
+                        if (resolved is null)
+                            tagFailed = true;
+                        else
+                            expectedErrors.Add(resolved);
+                    }
+                }
+            }
+            else
+            {
+                var resolved = ResolveExpectedTag(tagArg);
+                if (resolved is null)
+                    tagFailed = true;
+                else
+                    expectedErrors.Add(resolved);
+            }
+
+            var errMsg = OptionalMessage(2);
+            return errTarget is TypedError || tagFailed || errMsg is TypedError
+                ? new TypedError(call.Span)
+                : new TypedTestErrorCheck(
+                    isNot ? TestErrorCheckKind.NotError : TestErrorCheckKind.ExactError,
+                    errFatal,
+                    errTarget,
+                    expectedErrors,
+                    errMsg,
+                    call.Span);
         }
 
         private TypedExpression Member(MemberExpression member)

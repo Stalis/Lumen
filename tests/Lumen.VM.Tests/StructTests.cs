@@ -29,7 +29,7 @@ public class StructTests
     }
 
     private static string AdvancedFixture() => File.ReadAllText(
-        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "03_struct_advanced.lumen"));
+        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "03_structs_advanced.lumen"));
 
     [Fact]
     public void AdvancedFixtureRunsWithoutOutput()
@@ -101,7 +101,7 @@ public class StructTests
     [Fact]
     public void DeclarationFixtureRunsWithoutOutput()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "03_struct.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "03_structs.lumen");
         var (output, diagnostics) = Pipeline.Run(File.ReadAllText(path));
 
         Assert.Empty(diagnostics);
@@ -111,7 +111,7 @@ public class StructTests
     [Fact]
     public void TestDataProgramPrintsExpectedValues()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "03_struct_run.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "03_structs_run.lumen");
         var (output, diagnostics) = Pipeline.Run(File.ReadAllText(path));
 
         Assert.Empty(diagnostics);
@@ -212,7 +212,7 @@ public class StructTests
     [Fact]
     public void NestedStructsAndSpanOfStructsDeepCopyAndMutateInPlace()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "05_generics.lumen");
         var source = File.ReadAllText(path) + """
 
             const Point = struct {

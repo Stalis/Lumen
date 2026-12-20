@@ -1,8 +1,8 @@
-const SpanError = error {
+pub const SpanError = error {
     IndexOutOfBounds
 }
 
-const Span = struct<T: type, Length: usize> {
+pub const Span = struct<T: type, Length: usize> {
     arr: [Length]T
 
     pub const fn get(index: usize): SpanError!T {

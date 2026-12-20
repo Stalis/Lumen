@@ -38,10 +38,10 @@ public class StructParserTests
     [Fact]
     public void ParsesStructTestDataFile()
     {
-        var text = File.ReadAllText(Common.GetTestDataFile("03_struct.lumen"));
+        var text = File.ReadAllText(Common.GetTestDataFile("03_structs.lumen"));
 
         Assert.Equal(
-            "(const RGBColor (struct (field r:u8) (field g:u8) (field b:u8)"
+            "(pub const RGBColor (struct (field r:u8) (field g:u8) (field b:u8)"
             + " (static (fn black () RGBColor (return (new RGBColor 0 0 0))))"
             + " ((fn addRed (a:u8) void (+= (. self r) a)))))",
             Parse(text));
@@ -50,19 +50,19 @@ public class StructParserTests
     [Fact]
     public void ParsesAdvancedStructFixture()
     {
-        var result = LumenParser.ParseProgram(File.ReadAllText(Common.GetTestDataFile("03_struct_advanced.lumen")));
+        var result = LumenParser.ParseProgram(File.ReadAllText(Common.GetTestDataFile("03_structs_advanced.lumen")));
         Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
         Assert.StartsWith("(import std:math)", AstPrinter.Print(result.Program!));
         var method = ((StructTypeExpression)((ConstStatement)result.Program!.Statements[1]).Initializer).Methods[0];
-        Assert.Equal("pub fn getX() => x", File.ReadAllText(Common.GetTestDataFile("03_struct_advanced.lumen"))
+        Assert.Equal("pub fn getX() => x", File.ReadAllText(Common.GetTestDataFile("03_structs_advanced.lumen"))
             .Substring(method.Span.Start, method.Span.Length));
     }
 
     [Fact]
     public void ParsesStructFileWithCrLf()
     {
-        var text = File.ReadAllText(Common.GetTestDataFile("03_struct.lumen")).Replace("\n", "\r\n");
-        Assert.StartsWith("(const RGBColor (struct", Parse(text));
+        var text = File.ReadAllText(Common.GetTestDataFile("03_structs.lumen")).Replace("\n", "\r\n");
+        Assert.StartsWith("(pub const RGBColor (struct", Parse(text));
     }
 
     [Theory]

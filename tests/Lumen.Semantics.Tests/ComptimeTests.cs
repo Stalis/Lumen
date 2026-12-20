@@ -97,7 +97,7 @@ public class ComptimeTests
     [Fact]
     public void GenericFixtureAnalyzesAndMatchesComptimeCallIdentity()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "05_generics.lumen");
         var fixture = File.ReadAllText(path);
         Assert.Empty(Analyze.Codes(fixture));
 

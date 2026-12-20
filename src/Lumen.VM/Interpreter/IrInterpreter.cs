@@ -76,6 +76,7 @@ public static class IrInterpreter
         public List<RefSlot> Refs { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
+        public List<Diagnostic> RecordedFailures { get; } = [];
     }
 
     public static InterpretResult Run(IrProgram program, TextWriter output)
@@ -98,16 +99,17 @@ public static class IrInterpreter
             }
             var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
             if (leaked > 0)
-                return new InterpretResult([new Diagnostic(
+                runtime.RecordedFailures.Add(new Diagnostic(
                     MemoryLeak,
                     $"Resource leak detected: {leaked} owning value(s) were not dropped.",
                     DiagnosticSeverity.Error,
-                    default)]);
-            return new InterpretResult([], unhandledError);
+                    default));
+            return new InterpretResult(runtime.RecordedFailures, unhandledError);
         }
         catch (RuntimeFailure failure)
         {
-            return new InterpretResult([failure.Diagnostic]);
+            runtime.RecordedFailures.Add(failure.Diagnostic);
+            return new InterpretResult(runtime.RecordedFailures);
         }
     }
 
@@ -130,17 +132,18 @@ public static class IrInterpreter
                 eu.Alive = false;
 
                 var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
-                result = leaked > 0
-                    ? new InterpretResult([new Diagnostic(
+                if (leaked > 0)
+                    runtime.RecordedFailures.Add(new Diagnostic(
                         MemoryLeak,
                         $"Resource leak detected: {leaked} owning value(s) were not dropped.",
                         DiagnosticSeverity.Error,
-                        test.Span)], unhandledError)
-                    : new InterpretResult([], unhandledError);
+                        test.Span));
+                result = new InterpretResult(runtime.RecordedFailures, unhandledError);
             }
             catch (RuntimeFailure failure)
             {
-                result = new InterpretResult([failure.Diagnostic]);
+                runtime.RecordedFailures.Add(failure.Diagnostic);
+                result = new InterpretResult(runtime.RecordedFailures);
             }
             results.Add(new TestRunResult(test.Name, test.Span, result, output.ToString(), test.IsWhitebox));
         }
@@ -322,17 +325,12 @@ public static class IrInterpreter
                 runtime.Output.Write('\n');
                 break;
             }
-            case Opcode.Assert:
-            {
-                if (registers[i.A.Index] == 0)
-                {
-                    var message = i.Constant == 1
-                        ? $"Assertion failed: {runtime.Strings[(int)registers[i.B.Index]]}"
-                        : "Assertion failed.";
-                    throw Fail(AssertionFailed, message, i.Span);
-                }
+            case Opcode.TestCheck:
+                ExecuteTestCheck(runtime, function, i, registers);
                 break;
-            }
+            case Opcode.TestErrorCheck:
+                ExecuteTestErrorCheck(runtime, i, registers);
+                break;
             case Opcode.NewStruct:
             {
                 var handle = AllocArena(runtime, new long[i.Constant]);
@@ -873,6 +871,140 @@ public static class IrInterpreter
             : eu.Payload is null ? 0L : Encode(runtime, eu.Payload);
         runtime.ErrorUnions.Add(new ErrorUnionValue(eu.IsError, value, eu.UnionType.PayloadType!));
         return runtime.ErrorUnions.Count - 1;
+    }
+
+    private static void RecordOrThrow(Runtime runtime, bool fatal, string message, TextSpan span)
+    {
+        var diag = new Diagnostic(AssertionFailed, message, DiagnosticSeverity.Error, span);
+        if (fatal)
+            throw new RuntimeFailure(diag);
+        runtime.RecordedFailures.Add(diag);
+    }
+
+    private static string FormatCheckValue(long raw, LumenType type, IReadOnlyList<string> strings)
+    {
+        if (type.IsString)
+            return $"\"{strings[(int)raw]}\"";
+        if (type.IsErrorSet || type.Kind == TypeKind.ErrorValue)
+            return strings[(int)raw];
+        return Values.Format(raw, type, strings);
+    }
+
+    private static void ExecuteTestCheck(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    {
+        var kind = (TestCheckKind)(i.Constant & 15);
+        var fatal = (i.Constant & 16) != 0;
+        var hasMsg = (i.Constant & 32) != 0;
+        var args = i.Args ?? [];
+        var prefix = fatal ? "Assertion failed" : "Check failed";
+        string? customMsg = hasMsg
+            ? runtime.Strings[(int)registers[kind == TestCheckKind.Approx ? args[1].Index : args[0].Index]]
+            : null;
+
+        switch (kind)
+        {
+            case TestCheckKind.IsTrue:
+                if (registers[i.A.Index] == 0)
+                    RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}." : $"{prefix}: {customMsg}", i.Span);
+                break;
+            case TestCheckKind.IsFalse:
+                if (registers[i.A.Index] != 0)
+                    RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}: expected false, got true" : $"{prefix}: {customMsg}", i.Span);
+                break;
+            case TestCheckKind.Equal:
+            case TestCheckKind.NotEqual:
+            {
+                var leftType = function.RegisterTypes[i.A.Index];
+                var rightType = function.RegisterTypes[i.B.Index];
+                var eq = Compare(i with { Opcode = Opcode.Eq }, registers, leftType, runtime.Strings, runtime.Types) != 0;
+                var passed = kind == TestCheckKind.Equal ? eq : !eq;
+                if (!passed)
+                {
+                    var actual = FormatCheckValue(registers[i.A.Index], leftType, runtime.Strings);
+                    var expected = FormatCheckValue(registers[i.B.Index], rightType, runtime.Strings);
+                    var detail = kind == TestCheckKind.Equal
+                        ? $"expected {expected}, got {actual}"
+                        : $"expected value different from {expected}, got {actual}";
+                    RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}: {detail}" : $"{prefix}: {detail} ({customMsg})", i.Span);
+                }
+                break;
+            }
+            case TestCheckKind.Approx:
+            {
+                var floatType = function.RegisterTypes[i.A.Index];
+                var a = Values.ToDouble(registers[i.A.Index]);
+                var b = Values.ToDouble(registers[i.B.Index]);
+                var eps = Values.ToDouble(registers[args[0].Index]);
+                if (double.IsNaN(eps) || eps < 0)
+                {
+                    var detail = $"tolerance must be non-negative, got {Values.Format(registers[args[0].Index], floatType)}";
+                    RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}: {detail}" : $"{prefix}: {detail} ({customMsg})", i.Span);
+                    break;
+                }
+                if (double.IsNaN(a) || double.IsNaN(b) || Math.Abs(a - b) > eps)
+                {
+                    var actual = Values.Format(registers[i.A.Index], floatType);
+                    var expected = Values.Format(registers[i.B.Index], floatType);
+                    var tolText = Values.Format(registers[args[0].Index], floatType);
+                    var detail = $"expected {expected} ± {tolText}, got {actual}";
+                    RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}: {detail}" : $"{prefix}: {detail} ({customMsg})", i.Span);
+                }
+                break;
+            }
+        }
+    }
+
+    private static void ExecuteTestErrorCheck(Runtime runtime, Instruction i, long[] registers)
+    {
+        var kind = (TestErrorCheckKind)(i.Constant & 15);
+        var fatal = (i.Constant & 16) != 0;
+        var hasMsg = (i.Constant & 32) != 0;
+        var prefix = fatal ? "Assertion failed" : "Check failed";
+        string? customMsg = hasMsg && i.Args is { Count: > 0 } ? runtime.Strings[(int)registers[i.Args[0].Index]] : null;
+        var expected = i.CapturedNames ?? [];
+
+        var eu = runtime.ErrorUnions[(int)registers[i.A.Index]];
+        var actualErr = eu.IsError ? runtime.Strings[(int)eu.Value] : null;
+        string? detail = null;
+
+        static bool MatchesErrorTag(string actual, string expectedTag)
+        {
+            if (string.Equals(actual, expectedTag, StringComparison.Ordinal))
+                return true;
+            if (expectedTag.StartsWith("error.", StringComparison.Ordinal))
+            {
+                var shortName = expectedTag["error.".Length..];
+                return actual.EndsWith("." + shortName, StringComparison.Ordinal);
+            }
+            return false;
+        }
+
+        switch (kind)
+        {
+            case TestErrorCheckKind.AnyError:
+                if (!eu.IsError)
+                    detail = "expected an error, got ok";
+                break;
+            case TestErrorCheckKind.NoError:
+                if (eu.IsError)
+                    detail = $"expected ok, got error '{actualErr}'";
+                break;
+            case TestErrorCheckKind.ExactError:
+                if (!eu.IsError)
+                    detail = $"expected error '{expected[0]}', got ok";
+                else if (!MatchesErrorTag(actualErr!, expected[0]))
+                    detail = $"expected error '{expected[0]}', got '{actualErr}'";
+                break;
+            case TestErrorCheckKind.NotError:
+                if (!eu.IsError)
+                    detail = $"expected an error other than [{string.Join(", ", expected)}], got ok";
+                else if (expected.Any(tag => MatchesErrorTag(actualErr!, tag)))
+                    detail = $"expected an error other than [{string.Join(", ", expected)}], got '{actualErr}'";
+                break;
+        }
+
+        if (detail is not null)
+            RecordOrThrow(runtime, fatal, customMsg is null ? $"{prefix}: {detail}" : $"{prefix}: {detail} ({customMsg})", i.Span);
     }
 
     private static long Compare(

@@ -1,0 +1,17 @@
+import { Vector3, Counter } from "./03_structs_advanced"
+
+test "vector constructor and const length method" {
+    let v = Vector3{3.0, 4.0, 0.0}
+    checkApprox(v.getX(), 3.0, 0.0001)
+    checkApprox(v.getY(), 4.0, 0.0001)
+    checkApprox(v.length(), 5.0, 0.0001)
+}
+
+test "counter mutates and reads state" {
+    let c = Counter{0}
+    c.increment()
+    c.increment()
+    checkEq(c.get(), 2)
+    c.set(10)
+    requireEq(c.get(), 10)
+}
