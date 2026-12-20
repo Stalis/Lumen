@@ -153,12 +153,13 @@ public static class IrLowerer
                 Emit(Opcode.CopyErrorUnion, errorCopy, register, default, 0, expression.Span);
                 return errorCopy;
             }
-            if (expression is not TypedName || !(expression.Type.IsStruct || expression.Type.IsInterface))
-                return register;
-
-            var structCopy = NewRegister(null, expression.Type);
-            Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, structCopy, register, default, 0, expression.Span);
-            return structCopy;
+            if ((expression.Type.IsStruct || expression.Type.IsInterface) && expression is TypedName or TypedField or TypedIndex)
+            {
+                var structCopy = NewRegister(null, expression.Type);
+                Emit(expression.Type.IsStruct ? Opcode.CopyStruct : Opcode.CopyInterface, structCopy, register, default, 0, expression.Span);
+                return structCopy;
+            }
+            return register;
         }
 
         private void Assign(TypedAssign assign)

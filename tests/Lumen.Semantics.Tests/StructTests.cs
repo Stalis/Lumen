@@ -171,7 +171,10 @@ public class StructTests
     [InlineData("const T = struct {\n a: u8\n a: u8\n}", "LUM1036")]
     [InlineData("const T = struct {\n fn f() {\n}\n fn f() {\n}\n}", "LUM1036")]
     [InlineData("const T = struct {\n a: Nope\n}", "LUM1008")]
-    [InlineData("const U = struct {\n a: u8\n}\nconst T = struct {\n u: U\n}", "LUM1035")]
+    [InlineData("const A = struct {\n b: B\n}\nconst B = struct {\n a: A\n}", "LUM1035")]
+    [InlineData("const Node = struct {\n next: Node\n}", "LUM1035")]
+    [InlineData("const Ring = struct {\n items: [1]Ring\n}", "LUM1035")]
+    [InlineData("const I = interface {}\nconst T = struct {\n i: I\n}", "LUM1035")]
     [InlineData("fn f() {\n const T = struct {\n a: u8\n }\n}", "LUM1012")]
     public void InvalidDeclarationsReportCode(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
@@ -188,4 +191,44 @@ public class StructTests
     public void DifferentStructsAreDifferentTypes() =>
         Assert.Contains("LUM1020", Analyze.Codes(
             "const A = struct {\n x: u8\n}\nconst B = struct {\n x: u8\n}\nlet a: A = B{1}"));
+
+    [Fact]
+    public void NestedStructsAndConstViolationsAreChecked()
+    {
+        Analyze.Ok("""
+            const Point = struct {
+                x: i32
+                y: i32
+
+                fn shift(dx: i32) {
+                    x += dx
+                }
+            }
+            const Line = struct {
+                start: Point
+                end: Point
+
+                fn shiftStart(dx: i32) {
+                    start.shift(dx)
+                }
+            }
+            let l = Line{Point{0, 0}, Point{10, 20}}
+            l.shiftStart(5)
+            """);
+
+        Assert.Contains("LUM1041", Analyze.Codes("""
+            const Point = struct {
+                x: i32
+                fn shift(dx: i32) {
+                    x += dx
+                }
+            }
+            const Line = struct {
+                start: Point
+                const fn bad() {
+                    start.shift(1)
+                }
+            }
+            """));
+    }
 }

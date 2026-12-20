@@ -177,13 +177,25 @@ public static class SemanticAnalyzer
                 }
 
                 var type = comptime.ResolveType(field.Type, env);
-                if (type.IsStruct || type.IsInterface || type.IsErrorUnion)
+                if (type.IsInterface || type.IsErrorUnion)
                 {
-                    Report(diagnostics, StructNotSupported, "Struct fields cannot have struct, interface, or error union types.", field.Span);
+                    Report(diagnostics, StructNotSupported, "Struct fields cannot have interface or error union types.", field.Span);
                     type = LumenType.Error;
                 }
 
                 info.Fields.Add(new StructField(field.Name, type));
+            }
+        }
+
+        void CheckStructCycles(StructInfo info, TextSpan span)
+        {
+            foreach (var field in info.Fields)
+            {
+                if (HasCyclicLayout(field.Type, info, []))
+                {
+                    Report(diagnostics, StructNotSupported, $"Struct '{info.Name}' has a cyclic value layout with infinite size.", span);
+                    return;
+                }
             }
         }
 
@@ -413,6 +425,7 @@ public static class SemanticAnalyzer
             {
                 structs[info.Name] = info;
                 RegisterStructFields(info, expr.Fields, env);
+                CheckStructCycles(info, expr.Span);
                 RegisterStructMethods(info.Name, info, expr.Methods, env);
                 if (expr.Implements is { Count: > 0 })
                     pendingImplements.Add((info, expr.Implements, env));
@@ -497,6 +510,9 @@ public static class SemanticAnalyzer
         // Scalar/type consts referenced by field types (e.g. 'const Size = 4; arr: [Size]u8') resolve lazily on demand.
         foreach (var (declaration, expr) in declaredStructs)
             RegisterStructFields(structs[declaration.Name], expr.Fields, topLevelComptimeEnv);
+
+        foreach (var (declaration, _) in declaredStructs)
+            CheckStructCycles(structs[declaration.Name], declaration.Span);
 
         foreach (var (declaration, expr) in declaredInterfaces)
             RegisterInterfaceMethods(types[declaration.Name].Interface!, expr.Methods, topLevelComptimeEnv);
@@ -658,6 +674,23 @@ public static class SemanticAnalyzer
             });
         }
         return sb.ToString();
+    }
+
+    private static bool HasCyclicLayout(LumenType current, StructInfo root, HashSet<StructInfo> visited)
+    {
+        if (current.Struct is { } s)
+        {
+            if (ReferenceEquals(s, root))
+                return true;
+            if (!visited.Add(s))
+                return false;
+            foreach (var field in s.Fields)
+                if (HasCyclicLayout(field.Type, root, visited))
+                    return true;
+        }
+        else if (current.IsArray && current.ElementType is { } elem)
+            return HasCyclicLayout(elem, root, visited);
+        return false;
     }
 
     private static bool AlwaysReturns(IReadOnlyList<Statement> statements) =>
@@ -1411,15 +1444,15 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (isConst && target is TypedName { Name: "self" } && !method.IsConst)
+            if (isConst && IsOnSelf(target) && !method.IsConst)
             {
                 Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
                 return new TypedError(call.Span);
             }
 
-            // Non-const receivers are passed by reference and must be variables.
+            // Non-const receivers are passed by reference and must be addressable places.
             // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-            if (target is not TypedName && !(method.IsConst && target is TypedStructLiteral))
+            if (target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
             {
                 Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
                 return new TypedError(call.Span);
@@ -1532,9 +1565,9 @@ public static class SemanticAnalyzer
             var elementType = Finalize(template).Type;
             if (elementType.Kind == TypeKind.Error)
                 return new TypedError(array.Span);
-            if (elementType.IsStruct || elementType.IsInterface)
+            if (elementType.IsInterface || elementType.IsErrorUnion)
             {
-                Error(StructNotSupported, "Array elements cannot have struct or interface types.", template.Span);
+                Error(StructNotSupported, "Array elements cannot have interface or error union types.", template.Span);
                 return new TypedError(array.Span);
             }
 

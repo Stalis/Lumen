@@ -82,9 +82,9 @@ internal sealed class ComptimeContext(
 
             case ArrayTypeSyntax array:
                 var element = ResolveType(array.Element, env);
-                if (element.IsStruct || element.IsInterface || element.IsErrorUnion)
+                if (element.IsInterface || element.IsErrorUnion)
                 {
-                    Report(SemanticAnalyzer.StructNotSupported, "Array elements cannot have struct, interface, or error union types.", array.Element.Span);
+                    Report(SemanticAnalyzer.StructNotSupported, "Array elements cannot have interface or error union types.", array.Element.Span);
                     element = LumenType.Error;
                 }
                 var lengthValue = EvaluateValue(array.Length, env);

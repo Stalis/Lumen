@@ -208,4 +208,48 @@ public class StructTests
             """.ReplaceLineEndings("\n"),
             dump.ReplaceLineEndings("\n"));
     }
+
+    [Fact]
+    public void NestedStructsAndSpanOfStructsDeepCopyAndMutateInPlace()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var source = File.ReadAllText(path) + """
+
+            const Point = struct {
+                x: i32
+                y: i32
+
+                fn move(dx: i32, dy: i32) {
+                    x += dx
+                    y += dy
+                }
+            }
+
+            const Segment = struct {
+                a: Point
+                b: Point
+            }
+
+            let seg = Segment{Point{1, 2}, Point{3, 4}}
+            let segCopy = seg
+            segCopy.a.move(10, 20)
+            let detached = seg.a
+            detached.x = 99
+            print(seg.a.x)
+            print(segCopy.a.x)
+            print(segCopy.a.y)
+
+            let points = Span<Point, 2>{[Point{5, 6}, Point{7, 8}]}
+            let pointsCopy = points
+            pointsCopy.arr[0].move(1, 2)
+            print(points.arr[0].x)
+            print(pointsCopy.arr[0].x)
+            print(pointsCopy.arr[0].y)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("1\n11\n22\n5\n6\n8\n", output);
+    }
 }
