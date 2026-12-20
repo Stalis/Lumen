@@ -344,10 +344,15 @@ public static class LumenParser
         Token.EqualTo(TokenKind.Continue).Select(t => (Statement)new ContinueStatement(SpanOf(t)));
 
     private static readonly TokenListParser<TokenKind, Parameter> ParameterParser =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from colon in Token.EqualTo(TokenKind.Colon)
-        from type in TypeParser
-        select new Parameter(name.ToStringValue(), type, Cover(SpanOf(name), type.Span));
+        (from moveToken in Token.EqualToValue(TokenKind.Identifier, "move")
+         from name in Token.EqualTo(TokenKind.Identifier)
+         from colon in Token.EqualTo(TokenKind.Colon)
+         from type in TypeParser
+         select new Parameter(name.ToStringValue(), type, Cover(SpanOf(moveToken), type.Span), IsMove: true)).Try()
+        .Or(from name in Token.EqualTo(TokenKind.Identifier)
+            from colon in Token.EqualTo(TokenKind.Colon)
+            from type in TypeParser
+            select new Parameter(name.ToStringValue(), type, Cover(SpanOf(name), type.Span)));
 
     private static readonly TokenListParser<TokenKind, TypeSyntax?> ReturnType = TypeAnnotation;
 

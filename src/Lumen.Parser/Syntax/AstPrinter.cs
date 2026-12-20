@@ -26,7 +26,7 @@ public static class AstPrinter
         BreakStatement => "(break)",
         ContinueStatement => "(continue)",
         FunctionDeclaration s =>
-            $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
+            $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{(p.IsMove ? "move " : "")}{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
         InterfaceMethodSignature m =>

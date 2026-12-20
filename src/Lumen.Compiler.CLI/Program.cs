@@ -72,7 +72,7 @@ public class RunSettings : CommandSettings
     public required string FilePath { get; init; }
 
     [CommandOption("--dump <KIND>")]
-    [Description("Print 'ast' or 'ir' instead of running the program")]
+    [Description("Print 'ast', 'ownership', or 'ir' instead of running the program")]
     public string? Dump { get; init; }
 }
 
@@ -80,9 +80,9 @@ public class RunCommand : Command<RunSettings>
 {
     public override int Execute(CommandContext context, RunSettings settings, CancellationToken cancellationToken)
     {
-        if (settings.Dump is not (null or "ast" or "ir"))
+        if (settings.Dump is not (null or "ast" or "ownership" or "ir"))
         {
-            AnsiConsole.MarkupLine("[red]error:[/] --dump must be 'ast' or 'ir'.");
+            AnsiConsole.MarkupLine("[red]error:[/] --dump must be 'ast', 'ownership', or 'ir'.");
             return 1;
         }
 
@@ -107,6 +107,12 @@ public class RunCommand : Command<RunSettings>
         var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
         if (analyzed.Program is not { } typed)
             return Report(source, analyzed.Diagnostics);
+
+        if (settings.Dump == "ownership")
+        {
+            Console.Write(OwnershipPrinter.Print(typed.OwnershipDecisions ?? []));
+            return 0;
+        }
 
         var ir = IrLowerer.Lower(typed);
 

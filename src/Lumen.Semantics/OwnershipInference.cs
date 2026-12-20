@@ -1,0 +1,373 @@
+using System.Text;
+using Lumen.Parser.Syntax;
+
+namespace Lumen.Semantics;
+
+public enum OwnershipMode
+{
+    Borrow = 0,
+    BorrowMut = 1,
+    Owned = 2,
+}
+
+public sealed record OwnershipDecision(
+    string FunctionName,
+    string ParameterName,
+    LumenType OriginalType,
+    LumenType EffectiveType,
+    OwnershipMode Mode,
+    bool IsExplicit,
+    string Reason);
+
+public static class OwnershipPrinter
+{
+    public static string Print(IReadOnlyList<OwnershipDecision> decisions)
+    {
+        if (decisions.Count == 0)
+            return "No owning parameter decisions.\n";
+
+        var sb = new StringBuilder();
+        foreach (var d in decisions)
+        {
+            var origin = d.IsExplicit ? "explicit" : "inferred";
+            sb.Append(d.FunctionName)
+              .Append('(')
+              .Append(d.ParameterName)
+              .Append(": ")
+              .Append(d.OriginalType.Name)
+              .Append(") -> ")
+              .Append(d.EffectiveType.Name)
+              .Append(" [")
+              .Append(origin)
+              .Append(": ")
+              .Append(d.Reason)
+              .Append("]\n");
+        }
+        return sb.ToString();
+    }
+}
+
+/// <summary>
+/// Infers ownership modes for unannotated owning (<see cref="LumenType.NeedsDrop"/>) function parameters
+/// over the monotone lattice Borrow &lt; BorrowMut &lt; Owned.
+/// </summary>
+internal static class OwnershipInference
+{
+    internal sealed record ParamCandidate(
+        int SignatureIndex,
+        string FunctionName,
+        FunctionDeclaration Declaration,
+        IReadOnlyList<LumenType> DeclaredParameterTypes,
+        LumenType? SelfType,
+        Dictionary<string, int> NameToSignatureIndex,
+        IReadOnlyDictionary<string, StructInfo> Structs);
+
+    public static (OwnershipMode[][] Modes, bool[][] IsInferred, List<OwnershipDecision> Decisions) Infer(
+        IReadOnlyList<ParamCandidate> candidates)
+    {
+        var count = candidates.Count;
+        var modes = new OwnershipMode[count][];
+        var isInferred = new bool[count][];
+        var isExplicit = new bool[count][];
+        var reasons = new string[count][];
+
+        for (var i = 0; i < count; i++)
+        {
+            var c = candidates[i];
+            var pCount = c.DeclaredParameterTypes.Count;
+            modes[i] = new OwnershipMode[pCount];
+            isInferred[i] = new bool[pCount];
+            isExplicit[i] = new bool[pCount];
+            reasons[i] = new string[pCount];
+
+            for (var p = 0; p < pCount; p++)
+            {
+                var paramDecl = c.Declaration.Parameters[p];
+                var paramType = c.DeclaredParameterTypes[p];
+                if (paramType.IsBorrow)
+                {
+                    modes[i][p] = paramType.IsMutable ? OwnershipMode.BorrowMut : OwnershipMode.Borrow;
+                    isExplicit[i][p] = true;
+                    reasons[i][p] = paramType.IsMutable ? "&mut annotation" : "& annotation";
+                }
+                else if (paramDecl.IsMove && paramType.NeedsDrop)
+                {
+                    modes[i][p] = OwnershipMode.Owned;
+                    isExplicit[i][p] = true;
+                    reasons[i][p] = "move annotation";
+                }
+                else if (paramType.NeedsDrop)
+                {
+                    modes[i][p] = OwnershipMode.Borrow;
+                    isInferred[i][p] = true;
+                    reasons[i][p] = "read-only: never mutated or moved";
+                }
+                else
+                {
+                    modes[i][p] = OwnershipMode.Owned;
+                    reasons[i][p] = "value copy (POD)";
+                }
+            }
+        }
+
+        // Fixed-point iteration across call graphs (guaranteed to terminate: lattice height is 2).
+        bool changed;
+        do
+        {
+            changed = false;
+            for (var i = 0; i < count; i++)
+            {
+                var c = candidates[i];
+                var paramIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+                var paramTypesByName = new Dictionary<string, LumenType>(StringComparer.Ordinal);
+                for (var p = 0; p < c.DeclaredParameterTypes.Count; p++)
+                {
+                    if (!isInferred[i][p]) continue;
+                    var pName = c.Declaration.Parameters[p].Name;
+                    paramIndexByName[pName] = p;
+                    paramTypesByName[pName] = c.DeclaredParameterTypes[p];
+                }
+                if (paramIndexByName.Count == 0)
+                    continue;
+
+                void Escalate(string name, OwnershipMode needed, string reason)
+                {
+                    if (!paramIndexByName.TryGetValue(name, out var pIdx))
+                        return;
+                    if (needed > modes[i][pIdx])
+                    {
+                        modes[i][pIdx] = needed;
+                        reasons[i][pIdx] = reason;
+                        changed = true;
+                    }
+                }
+
+                void ScanStatements(IReadOnlyList<Statement> stmts)
+                {
+                    foreach (var stmt in stmts)
+                        ScanStatement(stmt);
+                }
+
+                void ScanStatement(Statement stmt)
+                {
+                    switch (stmt)
+                    {
+                        case LetStatement let:
+                            ScanExpr(let.Initializer, consume: true);
+                            break;
+                        case AssignStatement assign:
+                            if (assign.Target is NameExpression lhsName)
+                                ScanExpr(assign.Value, consume: true);
+                            else
+                            {
+                                if (RootName(assign.Target) is { } mutatedRoot)
+                                    Escalate(mutatedRoot, OwnershipMode.BorrowMut, "mutated via assignment");
+                                ScanExpr(assign.Target, consume: false);
+                                ScanExpr(assign.Value, consume: true);
+                            }
+                            break;
+                        case ReturnStatement ret:
+                            if (ret.Value is not null)
+                                ScanExpr(ret.Value, consume: true);
+                            break;
+                        case IfStatement ifs:
+                            ScanExpr(ifs.Condition, consume: false);
+                            ScanStatements(ifs.ThenBody);
+                            if (ifs.ElseBody is not null)
+                                ScanStatements(ifs.ElseBody);
+                            break;
+                        case LoopStatement lp:
+                            if (lp.Init is not null) ScanStatement(lp.Init);
+                            if (lp.Condition is not null) ScanExpr(lp.Condition, consume: false);
+                            if (lp.Step is not null) ScanStatement(lp.Step);
+                            ScanStatements(lp.Body);
+                            break;
+                        case CatchStatement cs:
+                            ScanExpr(cs.Target, consume: false);
+                            ScanStatements(cs.Body);
+                            break;
+                        case ExpressionStatement es:
+                            ScanExpr(es.Expression, consume: false);
+                            break;
+                    }
+                }
+
+                void ScanCallArgs(int? calleeIdx, IReadOnlyList<Expression> args)
+                {
+                    for (var a = 0; a < args.Count; a++)
+                    {
+                        var argMode = calleeIdx is { } ci && a < modes[ci].Length
+                            ? modes[ci][a]
+                            : OwnershipMode.Owned;
+                        if (args[a] is NameExpression argName && paramIndexByName.ContainsKey(argName.Name))
+                        {
+                            if (argMode == OwnershipMode.Owned)
+                                Escalate(argName.Name, OwnershipMode.Owned, "passed to consuming parameter");
+                            else if (argMode == OwnershipMode.BorrowMut)
+                                Escalate(argName.Name, OwnershipMode.BorrowMut, "passed to mutable borrow parameter");
+                        }
+                        else
+                        {
+                            ScanExpr(args[a], consume: argMode == OwnershipMode.Owned);
+                        }
+                    }
+                }
+
+                void ScanExpr(Expression expr, bool consume)
+                {
+                    switch (expr)
+                    {
+                        case NameExpression n:
+                            if (consume)
+                                Escalate(n.Name, OwnershipMode.Owned, "moved, returned, or stored");
+                            break;
+                        case BorrowExpression b:
+                            if (RootName(b.Operand) is { } borrowRoot && b.IsMutable)
+                                Escalate(borrowRoot, OwnershipMode.BorrowMut, "borrowed mutably");
+                            ScanExpr(b.Operand, consume: false);
+                            break;
+                        case DerefExpression d:
+                            ScanExpr(d.Operand, consume: false);
+                            break;
+                        case UnaryExpression u:
+                            ScanExpr(u.Operand, consume: false);
+                            break;
+                        case BinaryExpression bin:
+                            ScanExpr(bin.Left, consume: false);
+                            ScanExpr(bin.Right, consume: false);
+                            break;
+                        case TryExpression t:
+                            if (t.Operand is NameExpression tryName && paramTypesByName.TryGetValue(tryName.Name, out var tryType) && tryType.IsErrorUnion)
+                                Escalate(tryName.Name, OwnershipMode.Owned, "consumed by 'try'");
+                            else
+                                ScanExpr(t.Operand, consume: consume);
+                            break;
+                        case CatchExpression ce:
+                            if (ce.Target is NameExpression catchName && paramTypesByName.TryGetValue(catchName.Name, out var catchType) && catchType.IsErrorUnion)
+                                Escalate(catchName.Name, OwnershipMode.Owned, "consumed by 'catch'");
+                            else
+                                ScanExpr(ce.Target, consume: false);
+                            ScanExpr(ce.Fallback, consume: consume);
+                            break;
+                        case CallExpression call:
+                            if (call.Callee == "print" || call.Callee == "sqrt")
+                            {
+                                foreach (var a in call.Arguments)
+                                    ScanExpr(a, consume: false);
+                            }
+                            else
+                            {
+                                int? calleeIdx = c.NameToSignatureIndex.TryGetValue(call.Callee, out var found) ? found : null;
+                                ScanCallArgs(calleeIdx, call.Arguments);
+                            }
+                            break;
+                        case MemberExpression m:
+                            ScanExpr(m.Target, consume: false);
+                            break;
+                        case MethodCallExpression mc:
+                            int? methodCallee = null;
+                            if (mc.Target is NameExpression staticTarget
+                                && !paramIndexByName.ContainsKey(staticTarget.Name)
+                                && c.Structs.TryGetValue(staticTarget.Name, out var staticStruct)
+                                && staticStruct.Methods.TryGetValue(mc.Method, out var staticMethod))
+                            {
+                                methodCallee = staticMethod.FunctionIndex;
+                            }
+                            else
+                            {
+                                if (RootName(mc.Target) is { } receiverRoot && paramTypesByName.TryGetValue(receiverRoot, out var rType))
+                                {
+                                    var targetType = TargetStructType(mc.Target, rType);
+                                    if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
+                                    {
+                                        if (!method.IsConst)
+                                            Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via non-const method '{mc.Method}'");
+                                        methodCallee = method.FunctionIndex;
+                                    }
+                                    else
+                                    {
+                                        Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via method '{mc.Method}'");
+                                    }
+                                }
+                                ScanExpr(mc.Target, consume: false);
+                            }
+                            ScanCallArgs(methodCallee, mc.Arguments);
+                            break;
+                        case StructLiteral sl:
+                            foreach (var v in sl.Values)
+                                ScanExpr(v, consume: true);
+                            break;
+                        case ArrayLiteral al:
+                            foreach (var e in al.Elements)
+                                ScanExpr(e, consume: true);
+                            break;
+                        case IndexExpression ix:
+                            ScanExpr(ix.Target, consume: false);
+                            ScanExpr(ix.Index, consume: false);
+                            break;
+                    }
+                }
+
+                if (c.Declaration.Initializers is { Count: > 0 } inits)
+                    foreach (var init in inits)
+                        ScanExpr(init.Value, consume: true);
+                if (c.Declaration.ExpressionBody is { } exprBody)
+                    ScanExpr(exprBody, consume: true);
+                ScanStatements(c.Declaration.Body);
+            }
+        }
+        while (changed);
+
+        var decisions = new List<OwnershipDecision>();
+        for (var i = 0; i < count; i++)
+        {
+            var c = candidates[i];
+            for (var p = 0; p < c.DeclaredParameterTypes.Count; p++)
+            {
+                var orig = c.DeclaredParameterTypes[p];
+                if (!orig.NeedsDrop && !orig.IsBorrow)
+                    continue;
+                var effective = isInferred[i][p] && modes[i][p] != OwnershipMode.Owned
+                    ? LumenType.Borrow(orig, modes[i][p] == OwnershipMode.BorrowMut)
+                    : orig;
+                decisions.Add(new OwnershipDecision(
+                    c.FunctionName,
+                    c.Declaration.Parameters[p].Name,
+                    orig,
+                    effective,
+                    modes[i][p],
+                    isExplicit[i][p],
+                    reasons[i][p]));
+            }
+        }
+
+        return (modes, isInferred, decisions);
+    }
+
+    private static string? RootName(Expression expr) => expr switch
+    {
+        NameExpression n => n.Name,
+        MemberExpression m => RootName(m.Target),
+        IndexExpression i => RootName(i.Target),
+        DerefExpression d => RootName(d.Operand),
+        BorrowExpression b => RootName(b.Operand),
+        _ => null,
+    };
+
+    private static LumenType? TargetStructType(Expression expr, LumenType rootType)
+    {
+        if (expr is NameExpression)
+            return rootType;
+        if (expr is DerefExpression d)
+            return TargetStructType(d.Operand, rootType);
+        if (expr is MemberExpression m)
+        {
+            var parent = TargetStructType(m.Target, rootType);
+            var idx = parent?.Struct?.FieldIndex(m.Member) ?? -1;
+            return idx >= 0 ? parent!.Struct!.Fields[idx].Type : null;
+        }
+        if (expr is IndexExpression ix)
+            return TargetStructType(ix.Target, rootType)?.ElementType;
+        return null;
+    }
+}

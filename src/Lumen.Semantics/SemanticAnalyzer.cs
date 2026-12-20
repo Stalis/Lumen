@@ -67,7 +67,8 @@ public static class SemanticAnalyzer
         bool IsConst = false,
         LumenType? ConstructorType = null,
         IReadOnlyDictionary<string, ComptimeValue>? ComptimeEnv = null,
-        bool IsComptime = false);
+        bool IsComptime = false,
+        HashSet<int>? InferredBorrowParams = null);
 
     public static AnalysisResult Analyze(ProgramSyntax program, IComptimeExecutor? comptimeExecutor = null)
     {
@@ -575,6 +576,38 @@ public static class SemanticAnalyzer
         for (var i = 0; i < ordered.Count; i++)
             ResolveSignature(ordered[i]);
 
+        // Infer ownership modes for unannotated owning (NeedsDrop) parameters before analyzing bodies.
+        var nameToSigIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < ordered.Count; i++)
+            nameToSigIndex[ordered[i].Name] = i;
+
+        var candidates = ordered
+            .Select(s => new OwnershipInference.ParamCandidate(
+                s.Index, s.Name, s.Declaration, s.ParameterTypes, s.SelfType, nameToSigIndex, structs))
+            .ToList();
+        var (inferredModes, isInferredParam, ownershipDecisions) = OwnershipInference.Infer(candidates);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var sig = ordered[i];
+            HashSet<int>? inferredBorrows = null;
+            LumenType[]? updatedParams = null;
+            for (var p = 0; p < sig.ParameterTypes.Count; p++)
+            {
+                if (!isInferredParam[i][p] || inferredModes[i][p] == OwnershipMode.Owned)
+                    continue;
+                updatedParams ??= [.. sig.ParameterTypes];
+                updatedParams[p] = LumenType.Borrow(sig.ParameterTypes[p], inferredModes[i][p] == OwnershipMode.BorrowMut);
+                inferredBorrows ??= [];
+                inferredBorrows.Add(p);
+            }
+            if (updatedParams is not null)
+            {
+                var updatedSig = sig with { ParameterTypes = updatedParams, InferredBorrowParams = inferredBorrows };
+                ordered[i] = updatedSig;
+                signatures[sig.Name] = updatedSig;
+            }
+        }
+
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile);
         var topLevel = new List<TypedStatement>();
         foreach (var statement in program.Statements)
@@ -627,7 +660,7 @@ public static class SemanticAnalyzer
 
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)
-            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex), []);
+            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, ownershipDecisions), []);
     }
 
     // Declares top-level const struct, interface, and error set names before resolving fields, methods, or comptime calls.
@@ -1878,7 +1911,7 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (isComptime)
+            if (current is not null)
                 enqueueCompile?.Invoke(signature.Index);
             return FinishCall(signature, call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
         }
@@ -1902,7 +1935,50 @@ public static class SemanticAnalyzer
             var arguments = callArguments
                 .Select((a, i) =>
                 {
-                    var arg = Coerce(Infer(a, allowVoid: false), signature.ParameterTypes[i]);
+                    var paramType = signature.ParameterTypes[i];
+                    if (signature.InferredBorrowParams?.Contains(i) == true && paramType.IsBorrow)
+                    {
+                        var savedInPlace = _inPlaceExpr;
+                        _inPlaceExpr = true;
+                        TypedExpression rawArg;
+                        try { rawArg = Infer(a, allowVoid: false); }
+                        finally { _inPlaceExpr = savedInPlace; }
+                        if (rawArg is TypedError)
+                            return rawArg;
+                        if (rawArg.Type.IsBorrow)
+                        {
+                            var coercedBorrow = Coerce(rawArg, paramType);
+                            ConsumeValue(coercedBorrow);
+                            return coercedBorrow;
+                        }
+                        if (rawArg.Type == paramType.InnerType)
+                        {
+                            if (rawArg is TypedName or TypedField or TypedIndex or TypedDeref && PathOf(rawArg) is { } argPath)
+                            {
+                                if (paramType.IsMutable)
+                                {
+                                    if (IsThroughReadOnlyBorrow(rawArg) || (isConst && IsOnSelf(rawArg)))
+                                    {
+                                        Error(BorrowViolation, "Cannot take a mutable borrow of a read-only value.", rawArg.Span);
+                                        return new TypedError(rawArg.Span);
+                                    }
+                                    if (HasActiveBorrow(argPath.Root, argPath.FieldPath))
+                                    {
+                                        Error(BorrowViolation, $"Cannot mutably borrow '{argPath.Root}' while it is already borrowed.", rawArg.Span);
+                                        return new TypedError(rawArg.Span);
+                                    }
+                                }
+                                else if (HasActiveBorrow(argPath.Root, argPath.FieldPath, mutableOnly: true))
+                                {
+                                    Error(BorrowViolation, $"Cannot borrow '{argPath.Root}' while it is mutably borrowed.", rawArg.Span);
+                                    return new TypedError(rawArg.Span);
+                                }
+                            }
+                            return new TypedBorrow(rawArg, paramType.IsMutable, paramType, rawArg.Span);
+                        }
+                        return Coerce(rawArg, paramType);
+                    }
+                    var arg = Coerce(Infer(a, allowVoid: false), paramType);
                     ConsumeValue(arg);
                     return arg;
                 })
@@ -2012,7 +2088,7 @@ public static class SemanticAnalyzer
                     return new TypedError(call.Span);
                 }
 
-                if (isComptime)
+                if (current is not null)
                     enqueueCompile?.Invoke(signatures[$"{staticInfo.Name}.{call.Method}"].Index);
                 return FinishCall(
                     signatures[$"{staticInfo.Name}.{call.Method}"], $"{staticInfo.Name}.{call.Method}",
@@ -2143,7 +2219,7 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (isComptime)
+            if (current is not null)
                 enqueueCompile?.Invoke(signatures[$"{info.Name}.{call.Method}"].Index);
             return FinishCall(
                 signatures[$"{info.Name}.{call.Method}"], $"{info.Name}.{call.Method}",
@@ -2188,7 +2264,7 @@ public static class SemanticAnalyzer
                     return value;
                 })
                 .ToList();
-            if (isComptime)
+            if (current is not null)
                 EnqueueDestructors(info.Type, []);
             return values.Any(v => v is TypedError)
                 ? new TypedError(literal.Span)

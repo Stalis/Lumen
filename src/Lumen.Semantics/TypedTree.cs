@@ -7,7 +7,8 @@ namespace Lumen.Semantics;
 public sealed record TypedProgram(
     IReadOnlyList<TypedFunction> Functions,
     IReadOnlyList<TypedStatement> TopLevel,
-    int EntryFunctionIndex = -1);
+    int EntryFunctionIndex = -1,
+    IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null);
 
 public sealed record TypedParameter(string Name, LumenType Type);
 

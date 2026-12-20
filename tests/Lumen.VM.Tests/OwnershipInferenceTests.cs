@@ -1,0 +1,162 @@
+using Lumen.Parser.Parsing;
+using Lumen.Semantics;
+
+namespace Lumen.VM.Tests;
+
+public class OwnershipInferenceTests
+{
+    [Fact]
+    public void InfersBorrowBorrowMutAndOwnedTransitivelyWithoutAnnotations()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                const fn get(): i32 {
+                    return self.id
+                }
+                fn set(v: i32) {
+                    self.id = v
+                }
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            const Box = struct {
+                item: Res
+            }
+
+            fn inspect(r: Res): i32 {
+                return r.id + r.get()
+            }
+
+            fn rename(r: Res, next: i32) {
+                r.set(next)
+            }
+
+            fn forwardMut(r: Res, next: i32) {
+                rename(r, next)
+            }
+
+            fn wrap(r: Res): Box {
+                return Box{r}
+            }
+
+            fn close(move r: Res) {
+                print(1000 + r.id)
+            }
+
+            fn make(id: i32): Res {
+                return Res{id}
+            }
+
+            let a = Res{5}
+            print(inspect(a))
+            print(inspect(a))
+            forwardMut(a, 9)
+            print(inspect(a))
+            print(inspect(make(3)))
+            let b = wrap(a)
+            print(b.item.get())
+            let c = Res{7}
+            close(c)
+            """;
+
+        var parsed = LumenParser.ParseProgram(source);
+        Assert.True(parsed.Succeeded);
+        var analyzed = SemanticAnalyzer.Analyze(parsed.Program!, IrComptimeExecutor.Instance);
+        Assert.True(analyzed.Succeeded, string.Join("; ", analyzed.Diagnostics.Select(d => $"{d.Code} {d.Message}")));
+
+        var dump = OwnershipPrinter.Print(analyzed.Program!.OwnershipDecisions!);
+        Assert.Contains("inspect(r: Res) -> &Res [inferred:", dump);
+        Assert.Contains("rename(r: Res) -> &mut Res [inferred:", dump);
+        Assert.Contains("forwardMut(r: Res) -> &mut Res [inferred:", dump);
+        Assert.Contains("wrap(r: Res) -> Res [inferred:", dump);
+        Assert.Contains("close(r: Res) -> Res [explicit: move annotation]", dump);
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("10\n10\n18\n6\n3\n9\n1007\n7\n9\n", output);
+    }
+
+    [Fact]
+    public void KeepsPodParametersByValueAndChecksInferredAliasing()
+    {
+        const string podCopy = """
+            const Point = struct {
+                x: i32
+            }
+
+            fn bump(p: Point) {
+                p.x += 10
+            }
+
+            let p = Point{1}
+            bump(p)
+            print(p.x)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(podCopy);
+        Assert.Empty(diagnostics);
+        Assert.Equal("1\n", output);
+
+        const string conflictingInferredMut = """
+            const Res = struct {
+                id: i32
+                fn set(v: i32) {
+                    self.id = v
+                }
+                fn deinit() {}
+            }
+
+            fn both(a: Res, b: Res) {
+                a.set(1)
+                b.set(2)
+            }
+
+            let r = Res{0}
+            both(r, r)
+            """;
+
+        Assert.Contains(
+            Pipeline.LowerResult(conflictingInferredMut).Diagnostics,
+            d => d.Code == SemanticAnalyzer.BorrowViolation);
+    }
+
+    [Fact]
+    public void InfersOwnershipAcrossRecursiveFunctionsAndComptime()
+    {
+        const string source = """
+            const Counter = struct {
+                n: i32
+                fn inc() {
+                    self.n += 1
+                }
+                fn deinit() {}
+            }
+
+            fn tick(c: Counter, steps: i32) {
+                if (steps <= 0) {
+                    return
+                }
+                c.inc()
+                tick(c, steps - 1)
+            }
+
+            comptime fn RunComptime(): i32 {
+                let c = Counter{0}
+                tick(c, 5)
+                return c.n
+            }
+
+            let c = Counter{10}
+            tick(c, 4)
+            print(c.n)
+            print(RunComptime())
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("14\n5\n", output);
+    }
+}

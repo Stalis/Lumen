@@ -108,7 +108,7 @@ public class OwnershipTests
                 }
             }
 
-            fn consume(r: Res) {
+            fn consume(move r: Res) {
                 print(r.id * 10)
             }
 
@@ -169,7 +169,7 @@ public class OwnershipTests
                 }
             }
 
-            fn take(r: Res) {
+            fn take(move r: Res) {
                 print(100 + r.id)
             }
 
@@ -282,7 +282,7 @@ public class OwnershipTests
                 id: i32
                 fn deinit() {}
             }
-            fn take(r: Res) {}
+            fn take(move r: Res) {}
             let a = Res{1}
             take(a)
             take(a)
@@ -294,7 +294,7 @@ public class OwnershipTests
                 id: i32
                 fn deinit() {}
             }
-            fn take(r: Res) {}
+            fn take(move r: Res) {}
             fn run(flag: bool) {
                 let a = Res{1}
                 if (flag) {
@@ -310,7 +310,7 @@ public class OwnershipTests
                 id: i32
                 fn deinit() {}
             }
-            fn take(r: Res) {}
+            fn take(move r: Res) {}
             let a = Res{1}
             for (let i = 0; i < 2; i += 1) {
                 take(a)
@@ -349,7 +349,7 @@ public class OwnershipTests
                     print(self.id)
                 }
             }
-            fn take(r: Res) {
+            fn take(move r: Res) {
                 print(100 + r.id)
             }
             let a = Res{1}
@@ -504,7 +504,7 @@ public class OwnershipTests
                 id: i32
                 fn deinit() {}
             }
-            fn take(r: Res) {
+            fn take(move r: Res) {
             }
             let r = Res{1}
             let b = &r
