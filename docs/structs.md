@@ -37,3 +37,5 @@ Interface calls dispatch to the concrete struct method, but only methods declare
 Interface values follow Lumen's provisional independent value-copy rules: assignment, argument passing and return copy the contained struct value. Mutating a method receiver changes that interface variable's own copy, not the original struct or another interface copy. Unlike Go's interface-copy representation, copies here do not share a boxed struct. The reference interpreter uses never-freed arenas for both struct and interface values; this does not specify native memory management.
 
 `testdata/03_struct.lumen` is the declaration; `testdata/03_struct_run.lumen` appends a program using it (prints `255`, `7`, `8`).
+
+Provisional compile-time functions and generics: see [comptime.md](comptime.md).

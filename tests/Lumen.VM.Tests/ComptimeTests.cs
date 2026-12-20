@@ -60,4 +60,38 @@ public class ComptimeTests
         Assert.Empty(diagnostics);
         Assert.Equal("4\n20\nok\n99\nerror(Index out of bounds)\nhello\n", output);
     }
+
+    [Fact]
+    public void GenericFixtureRunsEndToEndWithStructAndInterfaceGenerics()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var source = File.ReadAllText(path) + """
+
+            type Producer<T: type> interface {
+                const fn produce(): T
+            }
+
+            type TextProducer struct implements Producer<string> {
+                const fn produce(): string => "ok!"
+            }
+
+            let ints = Span<i32, 4>{[10, 20, 30, 40]}
+            print(ints.length())
+            print(ints.get(2))
+            print(ints.set(2, 300))
+            print(ints.get(2))
+            print(ints.get(4))
+
+            let words = Span<string, 2>{["alpha", "beta"]}
+            print(words.get(1))
+
+            let p: Producer<string> = TextProducer{}
+            print(p.produce())
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("4\n30\nok\n300\nerror(Index out of bounds)\nbeta\nok!\n", output);
+    }
 }

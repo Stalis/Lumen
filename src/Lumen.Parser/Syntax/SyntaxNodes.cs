@@ -100,7 +100,10 @@ public sealed record InterfaceMethodSignature(
 public sealed record InterfaceDeclaration(
     string Name, IReadOnlyList<InterfaceMethodSignature> Methods, TextSpan Span) : Statement(Span);
 
-public sealed record InterfaceReference(string Name, TextSpan Span) : SyntaxNode(Span);
+public sealed record InterfaceReference(
+    string Name,
+    TextSpan Span,
+    IReadOnlyList<Expression>? TypeArguments = null) : SyntaxNode(Span);
 
 public sealed record StructDeclaration(
     string Name,

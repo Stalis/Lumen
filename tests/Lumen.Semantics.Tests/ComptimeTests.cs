@@ -93,4 +93,22 @@ public class ComptimeTests
     [InlineData("comptime fn MyType(T: type): type {\n return interface {\n const fn foo(): T\n }\n}\ntype Bad struct implements MyType {}\n", SemanticAnalyzer.UnknownType)]
     public void RejectsInvalidComptimeUsage(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
+
+    [Fact]
+    public void GenericFixtureAnalyzesAndMatchesComptimeCallIdentity()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "testdata", "05_generics.lumen");
+        var fixture = File.ReadAllText(path);
+        Assert.Empty(Analyze.Codes(fixture));
+
+        var program = Analyze.Ok(fixture + """
+
+            let a: Span<i32, 4> = Span<i32, 4>{[1, 2, 3, 4]}
+            let b: Span(i32, 4) = a
+            let c: Span<i32, 2> = Span<i32, 2>{[5, 6]}
+            """);
+
+        Assert.Same(((TypedLet)program.TopLevel[0]).Initializer.Type.Struct, ((TypedLet)program.TopLevel[1]).Initializer.Type.Struct);
+        Assert.NotSame(((TypedLet)program.TopLevel[0]).Initializer.Type.Struct, ((TypedLet)program.TopLevel[2]).Initializer.Type.Struct);
+    }
 }

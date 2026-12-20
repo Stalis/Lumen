@@ -385,7 +385,10 @@ public static class SemanticAnalyzer
                     Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span);
                     continue;
                 }
-                var ifaceType = comptime.ResolveType(new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span), env);
+                TypeSyntax ifaceSyntax = ifaceRef.TypeArguments is { Count: > 0 } typeArgs
+                    ? new CallTypeSyntax(ifaceRef.Name, typeArgs, ifaceRef.Span)
+                    : new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span);
+                var ifaceType = comptime.ResolveType(ifaceSyntax, env);
                 if (ifaceType.Kind == TypeKind.Error)
                     continue;
                 if (ifaceType.Interface is not { } ifaceInfo)

@@ -1,0 +1,46 @@
+# Compile-time evaluation and generics (provisional)
+
+Status: provisional implementation decisions, not a finalized language contract.
+
+## `comptime fn` and `type`
+
+`comptime fn` defines a pure function evaluated during semantic analysis:
+
+```lumen
+comptime fn Double(n: usize): usize {
+    return n * 2
+}
+
+comptime fn MyType(T: type): type {
+    return interface {
+        const fn foo(): T
+    }
+}
+```
+
+- `type` is a compile-time metatype (`LUM1020` if used in runtime variables, fields, or non-comptime functions).
+- Compile-time values may be `type`, integers (including `usize`), floats, `bool`, or `string`.
+- Anonymous `struct { ... }` (with optional `implements ...`) and `interface { ... }` expressions construct new nominal types when executed inside a `comptime fn`.
+- Captured compile-time bindings (such as `T` and `Length`) remain available in the generated type's fields, method signatures, and method bodies.
+- Results are memoized by `(function name, evaluated arguments)`: calling `Span(i32, 4)` twice returns the exact same nominal type.
+- Side effects (`print`, runtime functions) are rejected (`LUM1050`); recursion/cycles are capped (`LUM1051`).
+
+## Generics as syntactic sugar
+
+Generic declarations desugar directly to `comptime fn` returning `type`:
+
+```lumen
+type Span<T: type, Length: usize> struct { ... }
+// desugars to:
+comptime fn Span(T: type, Length: usize): type { return struct { ... } }
+```
+
+```lumen
+type Producer<T: type> interface { ... }
+// desugars to:
+comptime fn Producer(T: type): type { return interface { ... } }
+```
+
+- `Span<i32, 4>` in type annotations and struct literals (`Span<i32, 4>{[...]}`) desugars to the same call as `Span(i32, 4)` and shares the same cached type identity.
+- Array lengths accept compile-time expressions such as `[Length]T` and `[Double(2)]i32`.
+- Generic `type` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.
