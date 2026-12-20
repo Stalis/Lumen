@@ -361,9 +361,19 @@ public static class IrInterpreter
             case Opcode.UnwrapOk:
             {
                 var okUnion = runtime.ErrorUnions[(int)registers[i.A.Index]];
-                registers[i.Dst.Index] = okUnion.PayloadType.IsStruct || okUnion.PayloadType.IsArray
-                    ? DeepCopy(runtime, okUnion.Value, okUnion.PayloadType, i.Span)
-                    : okUnion.Value;
+                if (!okUnion.Alive)
+                    throw Fail(MemoryError, "Use after free detected.", i.Span);
+                if (okUnion.PayloadType.NeedsDrop)
+                {
+                    if (okUnion.PayloadMoved)
+                        throw Fail(MemoryError, "Double move from error union detected.", i.Span);
+                    okUnion.PayloadMoved = true;
+                    registers[i.Dst.Index] = okUnion.Value;
+                }
+                else
+                    registers[i.Dst.Index] = okUnion.PayloadType.IsStruct || okUnion.PayloadType.IsArray
+                        ? DeepCopy(runtime, okUnion.Value, okUnion.PayloadType, i.Span)
+                        : okUnion.Value;
                 break;
             }
             case Opcode.UnwrapErr:
@@ -636,6 +646,15 @@ public static class IrInterpreter
                 throw Fail(MemoryError, "Double free detected.", span);
             runtime.Alive[handle] = false;
             runtime.OwnedAllocations.Remove(handle);
+        }
+        else if (type.IsErrorUnion)
+        {
+            var eu = runtime.ErrorUnions[handle];
+            if (!eu.Alive)
+                throw Fail(MemoryError, "Double free detected.", span);
+            if (!eu.IsError && !eu.PayloadMoved && eu.PayloadType.NeedsDrop)
+                DropValue(runtime, eu.Value, eu.PayloadType, span, depth);
+            eu.Alive = false;
         }
         else if (type.IsArray && type.ElementType is { } element)
         {

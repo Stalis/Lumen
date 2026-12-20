@@ -223,17 +223,6 @@ public class OwnershipTests
             let a: Any = r
             """;
         Assert.Contains(Pipeline.LowerResult(inInterface).Diagnostics, d => d.Code == SemanticAnalyzer.StructNotSupported);
-
-        const string inErrorUnion = """
-            const R = struct {
-                id: i32
-                fn deinit() {}
-            }
-            fn make(): !R {
-                return R{1}
-            }
-            """;
-        Assert.Contains(Pipeline.LowerResult(inErrorUnion).Diagnostics, d => d.Code == SemanticAnalyzer.StructNotSupported);
     }
 
     [Fact]
@@ -569,5 +558,218 @@ public class OwnershipTests
             print(r)
             """;
         Assert.Contains(Pipeline.LowerResult(printBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.StructNotSupported);
+    }
+
+    [Fact]
+    public void RejectsDirectReadDuringMutableBorrowAndReborrowConflictsAndBranchBorrowDrop()
+    {
+        const string readScalarWhileMutBorrowed = """
+            let x = 1
+            let r = &mut x
+            print(x)
+            """;
+        Assert.Contains(Pipeline.LowerResult(readScalarWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string readStructFieldWhileMutBorrowed = """
+            const Box = struct {
+                v: i32
+            }
+            let b = Box{1}
+            let r = &mut b
+            print(b.v)
+            """;
+        Assert.Contains(Pipeline.LowerResult(readStructFieldWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string callConstWhileMutBorrowed = """
+            const Box = struct {
+                v: i32
+                const fn get(): i32 {
+                    return self.v
+                }
+            }
+            let b = Box{1}
+            let r = &mut b
+            print(b.get())
+            """;
+        Assert.Contains(Pipeline.LowerResult(callConstWhileMutBorrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string useMovedMutBorrow = """
+            let x = 1
+            let r1 = &mut x
+            let r2 = r1
+            *r1 = 2
+            """;
+        Assert.Contains(Pipeline.LowerResult(useMovedMutBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string mutateThroughOriginWhileReborrowed = """
+            let x = 1
+            let r1 = &mut x
+            let r2 = &*r1
+            *r1 = 5
+            print(*r2)
+            """;
+        Assert.Contains(Pipeline.LowerResult(mutateThroughOriginWhileReborrowed).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string branchReassignKeepsOriginalBorrow = """
+            fn run(cond: bool) {
+                let x = 1
+                let y = 2
+                let r = &x
+                if (cond) {
+                    r = &y
+                }
+                x = 99
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(branchReassignKeepsOriginalBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string overlappingFieldAndWhole = """
+            const Pair = struct {
+                x: i32
+                y: i32
+            }
+            let p = Pair{1, 2}
+            let a = &mut p.x
+            let b = &p
+            """;
+        Assert.Contains(Pipeline.LowerResult(overlappingFieldAndWhole).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string overlappingDynamicIndex = """
+            fn both(a: &mut i32, b: &i32) {
+            }
+            let arr = [1, 2, 3]
+            let i: usize = 0
+            both(&mut arr[0], &arr[i])
+            """;
+        Assert.Contains(Pipeline.LowerResult(overlappingDynamicIndex).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+    }
+
+    [Fact]
+    public void SupportsDisjointFieldAndElementBorrowsAndReborrowCalls()
+    {
+        const string source = """
+            const Pair = struct {
+                x: i32
+                y: i32
+            }
+
+            fn swap(a: &mut i32, b: &mut i32) {
+                let tmp = *a
+                *a = *b
+                *b = tmp
+            }
+
+            fn bump(p: &mut i32) {
+                *p += 1
+            }
+
+            fn bumpTwice(p: &mut i32) {
+                bump(p)
+                bump(p)
+            }
+
+            let p = Pair{10, 20}
+            swap(&mut p.x, &mut p.y)
+            print(p.x)
+            print(p.y)
+
+            let arr = [1, 2, 3]
+            swap(&mut arr[0], &mut arr[2])
+            print(arr[0])
+            print(arr[2])
+
+            let rx = &mut p.x
+            print(p.y)
+            bumpTwice(rx)
+            print(*rx)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("20\n10\n3\n1\n10\n22\n", output);
+    }
+
+    [Fact]
+    public void DropsOwningTemporariesAndTracksZeroLeaks()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            fn make(id: i32): Res {
+                return Res{id}
+            }
+
+            print(make(42).id)
+            let sum = make(1).id + make(2).id
+            print(sum)
+            if (make(7).id > 0) {
+                print(100)
+            }
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("42\n42\n2\n1\n3\n7\n100\n", output);
+    }
+
+    [Fact]
+    public void SupportsOwningTypesInErrorUnionsWithoutLeaks()
+    {
+        const string source = """
+            const File = struct {
+                fd: i32
+                fn deinit() {
+                    print(self.fd)
+                }
+            }
+
+            fn open(ok: bool, fd: i32): !File {
+                if (ok == false) {
+                    return error("missing")
+                }
+                return File{fd}
+            }
+
+            fn useFile(ok: bool): !i32 {
+                let guard = File{90}
+                let f = try open(ok, 10)
+                return f.fd
+            }
+
+            print(useFile(true))
+            print(useFile(false))
+
+            let fallback = open(false, 20) catch File{30}
+            print(fallback.fd)
+
+            let unusedOk = open(true, 40)
+            open(true, 50)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("10\n90\n10\n90\nerror(missing)\n30\n50\n40\n30\n", output);
+
+        const string useAfterTryMove = """
+            const File = struct {
+                fd: i32
+                fn deinit() {}
+            }
+            fn open(): !File {
+                return File{1}
+            }
+            fn bad(): !i32 {
+                let res = open()
+                let f = try res
+                let f2 = try res
+                return f.fd + f2.fd
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(useAfterTryMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
     }
 }

@@ -1606,6 +1606,7 @@ public static class SemanticAnalyzer
                 Error(TypeMismatch, $"'try' requires an error union ('!T' or '!void'), got '{operand.Type}'.", tryExpr.Operand.Span);
                 return new TypedError(tryExpr.Span);
             }
+            ConsumeValue(operand);
             if (!returnType.IsErrorUnion)
             {
                 Error(TryOutsideErrorFunction, "'try' can only be used inside a function returning an error union.", tryExpr.Span);
@@ -1636,8 +1637,12 @@ public static class SemanticAnalyzer
                 Error(NoValue, "Use 'catch (err) { ... }' for '!void' values.", catchExpr.Span);
                 return new TypedError(catchExpr.Span);
             }
+            ConsumeValue(target);
             var fallback = Coerce(Infer(catchExpr.Fallback, allowVoid: false), payload);
-            return fallback is TypedError ? fallback : new TypedCatch(target, fallback, payload, catchExpr.Span);
+            if (fallback is TypedError)
+                return fallback;
+            ConsumeValue(fallback);
+            return new TypedCatch(target, fallback, payload, catchExpr.Span);
         }
 
         private TypedExpression Negate(UnaryExpression unary)
@@ -2249,7 +2254,7 @@ public static class SemanticAnalyzer
 
             if (target.IsErrorUnion)
             {
-                if (target.PayloadType!.NeedsDrop || target.PayloadType.IsBorrow)
+                if (target.PayloadType!.IsBorrow)
                 {
                     Error(StructNotSupported, $"Error unions cannot hold '{target.PayloadType}'.", expression.Span);
                     return new TypedError(expression.Span);
@@ -2264,7 +2269,9 @@ public static class SemanticAnalyzer
                     return new TypedError(expression.Span);
                 }
                 var payload = Coerce(expression, target.PayloadType);
-                return payload is TypedError ? payload : new TypedWrapOk(payload, target, expression.Span);
+                if (payload is TypedError) return payload;
+                ConsumeValue(payload);
+                return new TypedWrapOk(payload, target, expression.Span);
             }
 
             if (target.Interface is { } interfaceInfo)

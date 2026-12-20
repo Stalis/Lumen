@@ -25,10 +25,13 @@ Rules:
 - A type **needs drop** (`NeedsDrop`) if:
   - it is a struct with `deinit`, or
   - it is a struct with at least one field that needs drop, or
-  - it is a fixed-size array `[N]T` where `T` needs drop.
+  - it is a fixed-size array `[N]T` where `T` needs drop, or
+  - it is an error union `!T` where `T` needs drop.
 - Destruction order:
   - Fields of a struct are dropped after the struct's own `deinit()` body finishes, in reverse declaration order.
   - Elements of an array `[N]T` are dropped in reverse index order (`N-1 .. 0`).
+  - An owning error union `!T` drops its `Ok` payload if it has not been moved out via `try` or `catch`.
+  - Unconsumed owning temporaries (e.g. `make(1).id + make(2).id`) are dropped in reverse order at the end of the statement or condition.
   - Local variables in a scope are dropped in **reverse declaration order** when leaving the scope (normal exit, `return`, `try` error propagation, `break`, `continue`).
   - Reassigning a live owning variable (`x = expr`) evaluates `expr` first, drops the previous value of `x` if it is still live, and then stores the new value.
 - Calling `r.method()` inside a scope does **not** destroy `r`; `self` is implicitly borrowed for the duration of the call.
@@ -46,7 +49,7 @@ Values whose type needs drop are **move-only**:
 - Moving out of a borrowed value (`self`, `&T`, `&mut T`), a struct field, or an array element is rejected (`LUM1062`).
 - Moving an outer owning variable inside a loop body is rejected (`LUM1061`) unless reassigned before the next iteration. (In M4, any move of an outer variable inside a loop body is rejected.)
 - Conditional moves in `if`/`else`: a variable moved in either branch is tracked with a compiler drop flag in IR so runtime destruction executes **at most once** per live value. Reading it after the `if`/`else` without reassigning is `LUM1061`.
-- Move-only types cannot be placed into interfaces or error unions in M4 (`LUM1035`).
+- Move-only types cannot be placed into interfaces in M4 (`LUM1035`). Error unions `!T` **do** support owning payloads; `try` and `catch` consume the error union and move the payload out on `Ok`.
 
 POD types (scalars, `bool`, `string`, structs without `deinit` or owning fields, arrays of POD types) continue to copy as before.
 
@@ -72,14 +75,18 @@ fn main() {
 Rules:
 - `&T` is a read-only borrow; `&mut T` is an exclusive mutable borrow.
 - `&mut T` coerces implicitly to `&T` (read-only view).
-- `&expr` and `&mut expr` require an addressable place (local, parameter, or struct/array field/element; not a temporary). Borrowing an individual scalar field or scalar array element is not yet supported in M4 (`LUM1063`).
+- `&expr` and `&mut expr` require an addressable place (local, parameter, field, or array element; not a temporary).
 - Explicit dereference `*p` reads a borrow and allows assignment/compound assignment when `p` is `&mut T` (`LUM1064` otherwise).
 - Auto-dereference applies for field access, indexing, and method calls on borrows.
 - Through `&T`, mutating fields/elements or calling non-`const` methods is rejected (`LUM1064`).
 - Aliasing:
-  - A live `&mut x` prevents any other `&x`, `&mut x`, direct mutation, or move of `x` in the same scope (`LUM1064` / `LUM1063`).
+  - A live `&mut x` prevents any other `&x`, `&mut x`, direct read, direct mutation, or move of `x` in the same scope (`LUM1064` / `LUM1063`).
   - One or more live `&x` borrows prevent `&mut x`, direct mutation, or move of `x` in the same scope (`LUM1064` / `LUM1063`).
-  - Passing `&x` / `&mut x` directly to a function call borrows `x` only for the call expression.
+  - Disjoint struct fields (`&mut p.x` and `&mut p.y`) and disjoint constant array elements (`&mut arr[0]` and `&mut arr[2]`) may be borrowed simultaneously; dynamic indices are treated conservatively as overlapping.
+  - `&mut T` bindings are move-only: `let r2 = r1` transfers exclusivity to `r2` and marks `r1` moved (`LUM1061`). Passing `r1` to a call reborrows it for the call.
+  - Reborrowing through a borrow variable (`let r2 = &*r1`) blocks conflicting direct access through `r1` while `r2` is active.
+  - Passing `&x` / `&mut x` directly to a function call borrows `x` only for the call expression; conflicting arguments in the same call are rejected (`LUM1064`).
+  - Active borrows and borrow origins are joined across `if`/`else` and `catch` branches so reassigning a borrow in one branch cannot drop exclusivity on the original referent.
 - Lifetime / escape (scope-based, no `'a`):
   - Returning a borrow of a local variable (`return &local` or `return &mut local`) is rejected (`LUM1063`).
   - Assigning a borrow of an inner-scope local to an outer-scope borrow variable is rejected (`LUM1063`).
@@ -95,11 +102,12 @@ Rules:
 | `LUM1062` | Cannot move out of a borrowed value, field, or array element |
 | `LUM1063` | Dangling borrow, borrow escape, or moving/reassigning a borrowed value |
 | `LUM1064` | Borrow aliasing or mutability violation |
-| `LUM2005` | Runtime use-after-free or double-free detected by the reference interpreter |
+| `LUM2005` | Runtime use-after-free, double-free, or double-move detected by the reference interpreter |
+| `LUM2006` | Resource leak detected at program exit by the reference interpreter |
 
 ## 5. IR and Reference Interpreter
 
-- `Opcode.Drop`: destroys a live value according to its register type (invokes `deinit` if present, then drops fields/elements in reverse order, and marks the logical allocation as freed).
-- `Opcode.NewRef`, `Opcode.LoadRef`, `Opcode.StoreRef`: 1-slot arena cells used for borrowed scalar variables so `&mut i32` mutates the referent without changing plain unborrowed scalar registers.
-- `IrInterpreter` tracks liveness for every arena entry. Accessing or dropping a freed entry fails with `LUM2005`, independent of the .NET GC.
+- `Opcode.Drop`: destroys a live value according to its register type (invokes `deinit` if present, then drops fields/elements/error-union payloads in reverse order, and marks the logical allocation as freed).
+- `Opcode.NewRef`, `Opcode.NewFieldRef`, `Opcode.NewIndexRef`, `Opcode.LoadRef`, `Opcode.StoreRef`: reference-slot table entries used for borrowed scalars, struct fields, and array elements without changing plain unborrowed scalar registers.
+- `IrInterpreter` tracks liveness (`Alive`) and owning allocations (`OwnedAllocations`) for every arena entry. Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` with undropped owning allocations fails with `LUM2006`, independent of the .NET GC.
 - `comptime` executes on the same IR and interpreter, so `Drop` and move rules behave identically at compile time.

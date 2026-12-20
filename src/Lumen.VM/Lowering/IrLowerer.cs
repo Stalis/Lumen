@@ -643,7 +643,6 @@ public static class IrLowerer
             var eu = Expression(catchStatement.Target)!.Value;
             var isErr = NewRegister(null, LumenType.Bool);
             Emit(Opcode.IsError, isErr, eu, default, 0, catchStatement.Span);
-            PopTempScope(catchStatement.Span);
             var endJump = _instructions.Count;
             Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchStatement.Span);
 
@@ -662,6 +661,7 @@ public static class IrLowerer
             PopScope(catchStatement.Span);
 
             Patch(endJump, _instructions.Count);
+            PopTempScope(catchStatement.Span);
         }
 
         private void Block(IReadOnlyList<TypedStatement> statements, TextSpan span)
@@ -847,6 +847,7 @@ public static class IrLowerer
                     var messageReg = Expression(errorValue.Message)!.Value;
                     var errReg = NewRegister(null, errorValue.Type);
                     Emit(Opcode.MakeErr, errReg, messageReg, default, 0, errorValue.Span);
+                    TrackTemp(errReg, errorValue.Type);
                     return errReg;
 
                 case TypedWrapOk wrapOk:
@@ -855,17 +856,20 @@ public static class IrLowerer
                         Emit(Opcode.MakeOk, okReg, default, default, 0, wrapOk.Span);
                     else
                         Emit(Opcode.MakeOk, okReg, Value(wrapOk.Value), default, 1, wrapOk.Span);
+                    TrackTemp(okReg, wrapOk.Type);
                     return okReg;
 
                 case TypedTry tryExpr:
                 {
-                    var eu = Expression(tryExpr.Operand)!.Value;
+                    var eu = tryExpr.Operand.Type.NeedsDrop ? Value(tryExpr.Operand) : Expression(tryExpr.Operand)!.Value;
                     var isErr = NewRegister(null, LumenType.Bool);
                     Emit(Opcode.IsError, isErr, eu, default, 0, tryExpr.Span);
                     var okJump = _instructions.Count;
                     Emit(Opcode.JumpIfFalse, default, isErr, default, 0, tryExpr.Span);
                     var msg = NewRegister(null, LumenType.String);
                     Emit(Opcode.UnwrapErr, msg, eu, default, 0, tryExpr.Span);
+                    if (tryExpr.Operand.Type.NeedsDrop)
+                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span);
                     var propagated = NewRegister(null, tryExpr.ReturnUnionType);
                     Emit(Opcode.MakeErr, propagated, msg, default, 0, tryExpr.Span);
                     DropTemps(tryExpr.Span);
@@ -876,25 +880,33 @@ public static class IrLowerer
                         return null;
                     var unwrapped = NewRegister(null, tryExpr.Type);
                     Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, tryExpr.Span);
+                    if (tryExpr.Operand.Type.NeedsDrop)
+                        Emit(Opcode.Drop, default, eu, default, 0, tryExpr.Span);
+                    TrackTemp(unwrapped, tryExpr.Type);
                     return unwrapped;
                 }
 
                 case TypedCatch catchExpr:
                 {
-                    var eu = Expression(catchExpr.Target)!.Value;
+                    var eu = catchExpr.Target.Type.NeedsDrop ? Value(catchExpr.Target) : Expression(catchExpr.Target)!.Value;
                     var dst = NewRegister(null, catchExpr.Type);
                     var isErr = NewRegister(null, LumenType.Bool);
                     Emit(Opcode.IsError, isErr, eu, default, 0, catchExpr.Span);
                     var okJump = _instructions.Count;
                     Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchExpr.Span);
+                    if (catchExpr.Target.Type.NeedsDrop)
+                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span);
                     Emit(Opcode.Copy, dst, Value(catchExpr.Fallback), default, 0, catchExpr.Span);
                     var endJump = _instructions.Count;
                     Emit(Opcode.Jump, default, default, default, 0, catchExpr.Span);
                     Patch(okJump, _instructions.Count);
                     var unwrapped = NewRegister(null, catchExpr.Type);
                     Emit(Opcode.UnwrapOk, unwrapped, eu, default, 0, catchExpr.Span);
+                    if (catchExpr.Target.Type.NeedsDrop)
+                        Emit(Opcode.Drop, default, eu, default, 0, catchExpr.Span);
                     Emit(Opcode.Copy, dst, unwrapped, default, 0, catchExpr.Span);
                     Patch(endJump, _instructions.Count);
+                    TrackTemp(dst, catchExpr.Type);
                     return dst;
                 }
 

@@ -27,6 +27,19 @@ fn add(p: &mut i32, delta: i32) {
     *p += delta
 }
 
+fn swap(x: &mut i32, y: &mut i32) {
+    let tmp = *x
+    *x = *y
+    *y = tmp
+}
+
+fn open(ok: bool, id: i32): !Buffer {
+    if (ok == false) {
+        return error("unavailable")
+    }
+    return Buffer{id, 8}
+}
+
 let a = Buffer{1, 4}
 print(inspect(&a))
 grow(&mut a, 3)
@@ -37,3 +50,11 @@ let count = 10
 add(&mut count, 5)
 print(count)
 print(b.total())
+
+swap(&mut b.id, &mut b.size)
+print(b.id)
+print(b.size)
+
+let opened = open(false, 9) catch Buffer{2, 6}
+print(opened.id)
+

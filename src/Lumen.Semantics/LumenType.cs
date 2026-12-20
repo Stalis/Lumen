@@ -131,6 +131,8 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
                 return false;
             return s.Methods.ContainsKey("deinit") || s.Fields.Any(f => NeedsDropCore(f.Type, visited));
         }
+        if (type.IsErrorUnion && type.PayloadType is { } payload)
+            return NeedsDropCore(payload, visited);
         return type.IsArray && type.ElementType is { } elem && NeedsDropCore(elem, visited);
     }
 
