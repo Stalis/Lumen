@@ -15,7 +15,8 @@ public sealed record TypedFunction(
     LumenType ReturnType,
     IReadOnlyList<TypedStatement> Body,
     TextSpan Span,
-    bool IsComptime = false);
+    bool IsComptime = false,
+    bool HasSelf = false);
 
 public abstract record TypedStatement(TextSpan Span);
 

@@ -114,6 +114,19 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsFloat => Kind == TypeKind.Float;
     public bool IsUntyped => Kind is TypeKind.UntypedInt or TypeKind.UntypedFloat or TypeKind.UntypedArray;
 
+    public bool NeedsDrop => NeedsDropCore(this, []);
+
+    private static bool NeedsDropCore(LumenType type, HashSet<StructInfo> visited)
+    {
+        if (type.Struct is { } s)
+        {
+            if (!visited.Add(s))
+                return false;
+            return s.Methods.ContainsKey("deinit") || s.Fields.Any(f => NeedsDropCore(f.Type, visited));
+        }
+        return type.IsArray && type.ElementType is { } elem && NeedsDropCore(elem, visited);
+    }
+
     public Int128 MinValue => Signed ? -(Int128.One << (Bits - 1)) : Int128.Zero;
     public Int128 MaxValue => Signed ? (Int128.One << (Bits - 1)) - 1 : (Int128.One << Bits) - 1;
 

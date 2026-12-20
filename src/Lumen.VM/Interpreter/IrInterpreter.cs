@@ -17,6 +17,7 @@ public static class IrInterpreter
     public const string DivisionByZero = "LUM2002";
     public const string CallDepthExceeded = "LUM2003";
     public const string IndexOutOfBounds = "LUM2004";
+    public const string MemoryError = "LUM2005";
 
     private const int MaxCallDepth = 1000;
     private const int MaxComptimeSteps = 1_000_000;
@@ -44,6 +45,7 @@ public static class IrInterpreter
         public List<string> Strings { get; } = [.. program.Strings];
         public List<LumenType> Types { get; } = [.. program.Types];
         public List<long[]> Arena { get; } = [];
+        public List<bool> Alive { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
     }
@@ -127,6 +129,9 @@ public static class IrInterpreter
                                 runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
                                 i.Span);
                         registers[i.Dst.Index] = ExecuteInterfaceCall(runtime, i, registers, depth + 1);
+                        break;
+                    case Opcode.Drop:
+                        DropValue(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span, depth);
                         break;
                     default:
                         ExecuteSimple(runtime, function, i, registers);
@@ -232,34 +237,36 @@ public static class IrInterpreter
                 break;
             }
             case Opcode.NewStruct:
-                runtime.Arena.Add(new long[i.Constant]);
-                registers[i.Dst.Index] = runtime.Arena.Count - 1;
+                registers[i.Dst.Index] = AllocArena(runtime, new long[i.Constant]);
                 break;
-            case Opcode.LoadField: registers[i.Dst.Index] = runtime.Arena[(int)registers[i.A.Index]][i.Constant]; break;
-            case Opcode.StoreField: runtime.Arena[(int)registers[i.A.Index]][i.Constant] = registers[i.B.Index]; break;
+            case Opcode.LoadField:
+                registers[i.Dst.Index] = GetLive(runtime, registers[i.A.Index], i.Span)[i.Constant];
+                break;
+            case Opcode.StoreField:
+                GetLive(runtime, registers[i.A.Index], i.Span)[i.Constant] = registers[i.B.Index];
+                break;
             case Opcode.CopyStruct:
-                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index]);
+                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span);
                 break;
             case Opcode.NewArray:
-                runtime.Arena.Add(new long[i.Constant]);
-                registers[i.Dst.Index] = runtime.Arena.Count - 1;
+                registers[i.Dst.Index] = AllocArena(runtime, new long[i.Constant]);
                 break;
             case Opcode.LoadIndex:
             {
-                var array = runtime.Arena[(int)registers[i.A.Index]];
+                var array = GetLive(runtime, registers[i.A.Index], i.Span);
                 var index = CheckBounds(array.Length, registers[i.B.Index], i.Span);
                 registers[i.Dst.Index] = array[index];
                 break;
             }
             case Opcode.StoreIndex:
             {
-                var array = runtime.Arena[(int)registers[i.A.Index]];
+                var array = GetLive(runtime, registers[i.A.Index], i.Span);
                 var index = CheckBounds(array.Length, registers[i.B.Index], i.Span);
                 array[index] = registers[i.Dst.Index];
                 break;
             }
             case Opcode.CopyArray:
-                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index]);
+                registers[i.Dst.Index] = DeepCopy(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span);
                 break;
             case Opcode.MakeOk:
             {
@@ -279,7 +286,7 @@ public static class IrInterpreter
             {
                 var originalEu = runtime.ErrorUnions[(int)registers[i.A.Index]];
                 var euPayload = !originalEu.IsError && (originalEu.PayloadType.IsStruct || originalEu.PayloadType.IsArray)
-                    ? DeepCopy(runtime, originalEu.Value, originalEu.PayloadType)
+                    ? DeepCopy(runtime, originalEu.Value, originalEu.PayloadType, i.Span)
                     : originalEu.Value;
                 runtime.ErrorUnions.Add(originalEu with { Value = euPayload });
                 registers[i.Dst.Index] = runtime.ErrorUnions.Count - 1;
@@ -292,7 +299,7 @@ public static class IrInterpreter
             {
                 var okUnion = runtime.ErrorUnions[(int)registers[i.A.Index]];
                 registers[i.Dst.Index] = okUnion.PayloadType.IsStruct || okUnion.PayloadType.IsArray
-                    ? DeepCopy(runtime, okUnion.Value, okUnion.PayloadType)
+                    ? DeepCopy(runtime, okUnion.Value, okUnion.PayloadType, i.Span)
                     : okUnion.Value;
                 break;
             }
@@ -310,7 +317,7 @@ public static class IrInterpreter
             case Opcode.CopyInterface:
                 var original = runtime.Interfaces[(int)registers[i.A.Index]];
                 var payload = original.Type.IsStruct || original.Type.IsArray
-                    ? DeepCopy(runtime, original.Value, original.Type)
+                    ? DeepCopy(runtime, original.Value, original.Type, i.Span)
                     : original.Value;
                 runtime.Interfaces.Add(new InterfaceValue(original.Type, payload));
                 registers[i.Dst.Index] = runtime.Interfaces.Count - 1;
@@ -529,7 +536,55 @@ public static class IrInterpreter
     private static long AllocArena(Runtime runtime, long[] data)
     {
         runtime.Arena.Add(data);
+        runtime.Alive.Add(true);
         return runtime.Arena.Count - 1;
+    }
+
+    private static long[] GetLive(Runtime runtime, long handle, TextSpan span)
+    {
+        var index = (int)handle;
+        if (index < 0 || index >= runtime.Arena.Count || !runtime.Alive[index])
+            throw Fail(MemoryError, "Use after free or double free.", span);
+        return runtime.Arena[index];
+    }
+
+    private static void DropValue(Runtime runtime, long raw, LumenType type, TextSpan span, int depth)
+    {
+        var handle = (int)raw;
+        if (type.Struct is { } info)
+        {
+            var data = GetLive(runtime, raw, span);
+            if (runtime.Program.Destructors?.TryGetValue(type, out var dtorIndex) == true)
+            {
+                if (depth + 1 >= MaxCallDepth)
+                    throw Fail(
+                        runtime.ComptimeHost is null ? CallDepthExceeded : SemanticAnalyzer.ComptimeDepthExceeded,
+                        runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
+                        span);
+                Execute(runtime, runtime.Program.Functions[dtorIndex], [raw], depth + 1);
+            }
+            for (var idx = info.Fields.Count - 1; idx >= 0; idx--)
+            {
+                var fieldType = info.Fields[idx].Type;
+                if (fieldType.NeedsDrop)
+                    DropValue(runtime, data[idx], fieldType, span, depth);
+            }
+            if (!runtime.Alive[handle])
+                throw Fail(MemoryError, "Double free detected.", span);
+            runtime.Alive[handle] = false;
+        }
+        else if (type.IsArray && type.ElementType is { } element)
+        {
+            var data = GetLive(runtime, raw, span);
+            if (element.NeedsDrop)
+            {
+                for (var idx = data.Length - 1; idx >= 0; idx--)
+                    DropValue(runtime, data[idx], element, span, depth);
+            }
+            if (!runtime.Alive[handle])
+                throw Fail(MemoryError, "Double free detected.", span);
+            runtime.Alive[handle] = false;
+        }
     }
 
     private static long AllocErrorUnion(Runtime runtime, ComptimeValue.ErrorUnionValue eu)
@@ -604,13 +659,13 @@ public static class IrInterpreter
         return (int)index;
     }
 
-    private static long DeepCopy(Runtime runtime, long handle, LumenType type)
+    private static long DeepCopy(Runtime runtime, long handle, LumenType type, TextSpan span)
     {
-        var copy = (long[])runtime.Arena[(int)handle].Clone();
+        var copy = (long[])GetLive(runtime, handle, span).Clone();
         if (type.IsArray && type.ElementType is { } element && (element.IsArray || element.IsStruct))
         {
             for (var i = 0; i < copy.Length; i++)
-                copy[i] = DeepCopy(runtime, copy[i], element);
+                copy[i] = DeepCopy(runtime, copy[i], element, span);
         }
         else if (type.Struct is { } info)
         {
@@ -618,11 +673,10 @@ public static class IrInterpreter
             {
                 var fieldType = info.Fields[i].Type;
                 if (fieldType.IsArray || fieldType.IsStruct)
-                    copy[i] = DeepCopy(runtime, copy[i], fieldType);
+                    copy[i] = DeepCopy(runtime, copy[i], fieldType, span);
             }
         }
-        runtime.Arena.Add(copy);
-        return runtime.Arena.Count - 1;
+        return AllocArena(runtime, copy);
     }
 
     private static RuntimeFailure Fail(string code, string message, TextSpan span) =>

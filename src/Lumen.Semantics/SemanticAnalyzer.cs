@@ -47,6 +47,11 @@ public static class SemanticAnalyzer
     public const string InvalidConstructor = "LUM1043";
     public const string ComptimeError = "LUM1050";
     public const string ComptimeDepthExceeded = "LUM1051";
+    public const string InvalidDestructor = "LUM1060";
+    public const string UseAfterMove = "LUM1061";
+    public const string CannotMove = "LUM1062";
+    public const string BorrowError = "LUM1063";
+    public const string BorrowViolation = "LUM1064";
 
     private const string PrintName = "print";
     private const string ErrorName = "error";
@@ -144,6 +149,8 @@ public static class SemanticAnalyzer
                     Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span);
                 if (method.IsConst && (method.IsStatic || function.Name == "construct"))
                     Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span);
+                if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
+                    Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span);
                 if (info.Methods.ContainsKey(function.Name))
                 {
                     Report(diagnostics, DuplicateMember, $"'{structName}.{function.Name}' is already declared.", method.Span);
@@ -320,7 +327,7 @@ public static class SemanticAnalyzer
             if (signature.ConstructorType is { } resultType)
                 body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
 
-            var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime);
+            var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null);
             compiled[fnIndex] = result;
             return result;
         }
@@ -346,7 +353,7 @@ public static class SemanticAnalyzer
                     if (sig.SelfType is { } st) dummyParams.Add(new TypedParameter("self", st));
                     for (var p = 0; p < sig.Declaration.Parameters.Count; p++)
                         dummyParams.Add(new TypedParameter(sig.Declaration.Parameters[p].Name, sig.ParameterTypes[p]));
-                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime));
+                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null));
                 }
             }
             return new TypedProgram(list, []);
@@ -1578,6 +1585,12 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
+            if (method.Name == "deinit")
+            {
+                Error(InvalidDestructor, "'deinit' cannot be called directly.", call.Span);
+                return new TypedError(call.Span);
+            }
+
             if (isConst && IsOnSelf(target) && !method.IsConst)
             {
                 Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
@@ -1632,9 +1645,28 @@ public static class SemanticAnalyzer
             var values = literal.Values
                 .Select((v, i) => Coerce(Infer(v, allowVoid: false), info.Fields[i].Type))
                 .ToList();
+            if (isComptime)
+                EnqueueDestructors(info.Type, []);
             return values.Any(v => v is TypedError)
                 ? new TypedError(literal.Span)
                 : new TypedStructLiteral(values, info.Type, literal.Span);
+        }
+
+        void EnqueueDestructors(LumenType type, HashSet<StructInfo> visited)
+        {
+            if (type.Struct is { } s)
+            {
+                if (!visited.Add(s))
+                    return;
+                if (s.Methods.TryGetValue("deinit", out var dtor))
+                    enqueueCompile?.Invoke(dtor.FunctionIndex);
+                foreach (var field in s.Fields)
+                    EnqueueDestructors(field.Type, visited);
+            }
+            else if (type.IsArray && type.ElementType is { } elem)
+            {
+                EnqueueDestructors(elem, visited);
+            }
         }
 
         private TypedExpression Array(ArrayLiteral literal)
@@ -1722,6 +1754,11 @@ public static class SemanticAnalyzer
 
             if (target.IsErrorUnion)
             {
+                if (target.PayloadType!.NeedsDrop)
+                {
+                    Error(StructNotSupported, $"Error unions cannot hold owning type '{target.PayloadType}' with 'deinit'.", expression.Span);
+                    return new TypedError(expression.Span);
+                }
                 if (expression is TypedErrorValue errorValue)
                     return errorValue with { Type = target };
                 if (expression.Type == target)
@@ -1739,6 +1776,11 @@ public static class SemanticAnalyzer
             {
                 expression = Finalize(expression);
                 if (expression is TypedError) return expression;
+                if (expression.Type.NeedsDrop)
+                {
+                    Error(StructNotSupported, $"Interfaces cannot hold owning type '{expression.Type}' with 'deinit'.", expression.Span);
+                    return new TypedError(expression.Span);
+                }
                 if (Implements(expression.Type, interfaceInfo))
                     return new TypedInterfaceConvert(expression, target, expression.Span);
                 Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);

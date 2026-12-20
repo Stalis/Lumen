@@ -41,7 +41,8 @@ public sealed record IrFunction(
 public sealed record IrProgram(
     IReadOnlyList<IrFunction> Functions,
     IReadOnlyList<string>? StringConstants = null,
-    IReadOnlyList<LumenType>? TypeConstants = null)
+    IReadOnlyList<LumenType>? TypeConstants = null,
+    IReadOnlyDictionary<LumenType, int>? Destructors = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IReadOnlyList<LumenType> Types => TypeConstants ?? [];

@@ -116,4 +116,7 @@ public enum Opcode
 
     /// <summary>Dst = metadata property or method call Method on type A with Args.</summary>
     TypeQuery,
+
+    /// <summary>Destroys the value in A according to its register type (calls deinit if present, drops fields/elements, frees arena entry).</summary>
+    Drop,
 }

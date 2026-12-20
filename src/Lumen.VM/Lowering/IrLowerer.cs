@@ -32,9 +32,10 @@ public static class IrLowerer
                 indexMap[i] = -1;
         }
 
-        var main = new Builder("main", program, parameters: [], strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
+        var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
+        main.DropCurrentScope(program.TopLevel.Count > 0 ? program.TopLevel[^1].Span : default);
         functions.Add(main.Build());
 
         for (var i = 0; i < program.Functions.Count; i++)
@@ -42,14 +43,109 @@ public static class IrLowerer
             var function = program.Functions[i];
             if (!includeComptime && function.IsComptime)
                 continue;
-            var builder = new Builder(function.Name, program, function.Parameters, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
+            var isDestructor = function.HasSelf && function.Name.EndsWith(".deinit", StringComparison.Ordinal);
+            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
+            builder.DropAllScopes(function.Span);
             builder.Emit(Opcode.RetVoid, default, default, default, 0, function.Span);
             functions.Add(builder.Build());
         }
 
-        return new IrProgram(functions, strings, types);
+        var destructors = CollectDestructors(program, indexMap);
+        return new IrProgram(functions, strings, types, destructors);
+    }
+
+    private static Dictionary<LumenType, int> CollectDestructors(TypedProgram program, int[] indexMap)
+    {
+        var destructors = new Dictionary<LumenType, int>();
+        var visited = new HashSet<StructInfo>();
+
+        void VisitType(LumenType type)
+        {
+            if (type.Struct is { } info)
+            {
+                if (!visited.Add(info))
+                    return;
+                if (info.Methods.TryGetValue("deinit", out var dtor) && indexMap[dtor.FunctionIndex] >= 0)
+                    destructors[info.Type] = indexMap[dtor.FunctionIndex];
+                foreach (var field in info.Fields)
+                    VisitType(field.Type);
+            }
+            else if (type.IsArray && type.ElementType is { } elem)
+            {
+                VisitType(elem);
+            }
+        }
+
+        void VisitExpression(TypedExpression? expr)
+        {
+            if (expr is null) return;
+            VisitType(expr.Type);
+            switch (expr)
+            {
+                case TypedUnary u: VisitExpression(u.Operand); break;
+                case TypedBinary b: VisitExpression(b.Left); VisitExpression(b.Right); break;
+                case TypedCall c: foreach (var a in c.Arguments) VisitExpression(a); break;
+                case TypedInterfaceConvert ic: VisitExpression(ic.Value); break;
+                case TypedInterfaceCall ic: VisitExpression(ic.Receiver); foreach (var a in ic.Arguments) VisitExpression(a); break;
+                case TypedField f: VisitExpression(f.Target); break;
+                case TypedStructLiteral sl: foreach (var v in sl.Values) VisitExpression(v); break;
+                case TypedArrayLiteral al: foreach (var e in al.Elements) VisitExpression(e); break;
+                case TypedIndex ix: VisitExpression(ix.Target); VisitExpression(ix.Index); break;
+                case TypedSqrt s: VisitExpression(s.Argument); break;
+                case TypedPrint p: VisitExpression(p.Argument); break;
+                case TypedErrorValue ev: VisitExpression(ev.Message); break;
+                case TypedWrapOk wo: VisitExpression(wo.Value); break;
+                case TypedTry t: VisitExpression(t.Operand); break;
+                case TypedCatch c: VisitExpression(c.Target); VisitExpression(c.Fallback); break;
+                case TypedMakeType mt: foreach (var v in mt.CapturedValues) VisitExpression(v); break;
+                case TypedTypeQuery tq: VisitExpression(tq.Target); foreach (var a in tq.Arguments) VisitExpression(a); break;
+            }
+        }
+
+        void VisitStatements(IReadOnlyList<TypedStatement> statements)
+        {
+            foreach (var stmt in statements)
+            {
+                switch (stmt)
+                {
+                    case TypedLet l: VisitExpression(l.Initializer); break;
+                    case TypedAssign a: VisitExpression(a.Target); VisitExpression(a.Value); break;
+                    case TypedReturn r: VisitExpression(r.Value); break;
+                    case TypedIf i:
+                        VisitExpression(i.Condition);
+                        VisitStatements(i.ThenBody);
+                        if (i.ElseBody is not null) VisitStatements(i.ElseBody);
+                        break;
+                    case TypedLoop lp:
+                        if (lp.Init is not null) VisitStatements([lp.Init]);
+                        VisitExpression(lp.Condition);
+                        if (lp.Step is not null) VisitStatements([lp.Step]);
+                        VisitStatements(lp.Body);
+                        break;
+                    case TypedCatchStatement cs:
+                        VisitExpression(cs.Target);
+                        VisitStatements(cs.Body);
+                        break;
+                    case TypedExpressionStatement es: VisitExpression(es.Expression); break;
+                }
+            }
+        }
+
+        VisitStatements(program.TopLevel);
+        for (var fnIdx = 0; fnIdx < program.Functions.Count; fnIdx++)
+        {
+            if (indexMap[fnIdx] < 0)
+                continue;
+            var fn = program.Functions[fnIdx];
+            foreach (var p in fn.Parameters)
+                VisitType(p.Type);
+            VisitType(fn.ReturnType);
+            VisitStatements(fn.Body);
+        }
+
+        return destructors;
     }
 
     private sealed class Builder
@@ -66,14 +162,19 @@ public static class IrLowerer
         private readonly List<Instruction> _instructions = [];
         private readonly List<string?> _names = [];
         private readonly List<LumenType> _types = [];
+        private sealed record ScopeEntry(string Name, Register Value, LumenType Type, Register? LiveFlag);
+
         private readonly Dictionary<string, Register> _scope = new(StringComparer.Ordinal);
-        private readonly Stack<List<string>> _blockLocals = new();
-        private readonly Stack<(List<int> Breaks, List<int> Continues)> _loopFrames = new();
+        private readonly Dictionary<string, ScopeEntry> _entries = new(StringComparer.Ordinal);
+        private readonly List<List<ScopeEntry>> _scopes = [[]];
+        private readonly Stack<(List<int> Breaks, List<int> Continues, int BreakScopeDepth, int ContinueScopeDepth)> _loopFrames = new();
 
         public Builder(
             string name,
             TypedProgram program,
             IReadOnlyList<TypedParameter> parameters,
+            bool hasSelf,
+            bool isDestructor,
             List<string> strings,
             Dictionary<string, int> stringIndices,
             List<LumenType> typesList,
@@ -90,11 +191,68 @@ public static class IrLowerer
             _typesList = typesList;
             _typeIndices = typeIndices;
             _indexMap = indexMap;
-            foreach (var parameter in parameters)
-                _scope[parameter.Name] = NewRegister(parameter.Name, parameter.Type);
+            for (var idx = 0; idx < parameters.Count; idx++)
+            {
+                var parameter = parameters[idx];
+                var reg = NewRegister(parameter.Name, parameter.Type);
+                _scope[parameter.Name] = reg;
+                Register? flag = null;
+                if (!isDestructor && !(hasSelf && idx == 0) && parameter.Type.NeedsDrop)
+                {
+                    var paramFlag = NewRegister(null, LumenType.Bool);
+                    Emit(Opcode.LoadConst, paramFlag, default, default, 1, default);
+                    flag = paramFlag;
+                }
+                var entry = new ScopeEntry(parameter.Name, reg, parameter.Type, flag);
+                _entries[parameter.Name] = entry;
+                _scopes[^1].Add(entry);
+            }
         }
 
         public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime);
+
+        public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span);
+
+        public void DropAllScopes(TextSpan span) => EmitDropToDepth(0, span);
+
+        private void EmitDropToDepth(int targetDepth, TextSpan span)
+        {
+            for (var s = _scopes.Count - 1; s >= targetDepth; s--)
+                EmitDropList(_scopes[s], span);
+        }
+
+        private void EmitDropList(List<ScopeEntry> entries, TextSpan span)
+        {
+            for (var idx = entries.Count - 1; idx >= 0; idx--)
+            {
+                var entry = entries[idx];
+                if (entry.LiveFlag is { } flag)
+                    EmitDropIfLive(entry.Value, flag, span);
+            }
+        }
+
+        private void EmitDropIfLive(Register value, Register flag, TextSpan span)
+        {
+            var skip = _instructions.Count;
+            Emit(Opcode.JumpIfFalse, default, flag, default, 0, span);
+            Emit(Opcode.Drop, default, value, default, 0, span);
+            Emit(Opcode.LoadConst, flag, default, default, 0, span);
+            Patch(skip, _instructions.Count);
+        }
+
+        private void PushScope() => _scopes.Add([]);
+
+        private void PopScope(TextSpan span)
+        {
+            var entries = _scopes[^1];
+            EmitDropList(entries, span);
+            _scopes.RemoveAt(_scopes.Count - 1);
+            foreach (var entry in entries)
+            {
+                _scope.Remove(entry.Name);
+                _entries.Remove(entry.Name);
+            }
+        }
 
         public void Statement(TypedStatement statement)
         {
@@ -104,9 +262,17 @@ public static class IrLowerer
                     var value = Value(let.Initializer);
                     var variable = NewRegister(let.Name, let.Initializer.Type);
                     _scope[let.Name] = variable;
-                    if (_blockLocals.TryPeek(out var added))
-                        added.Add(let.Name);
                     Emit(Opcode.Copy, variable, value, default, 0, let.Span);
+                    Register? flag = null;
+                    if (let.Initializer.Type.NeedsDrop)
+                    {
+                        var letFlag = NewRegister(null, LumenType.Bool);
+                        Emit(Opcode.LoadConst, letFlag, default, default, 1, let.Span);
+                        flag = letFlag;
+                    }
+                    var letEntry = new ScopeEntry(let.Name, variable, let.Initializer.Type, flag);
+                    _entries[let.Name] = letEntry;
+                    _scopes[^1].Add(letEntry);
                     break;
                 case TypedIf ifStatement:
                     If(ifStatement);
@@ -115,11 +281,15 @@ public static class IrLowerer
                     Loop(loopStatement);
                     break;
                 case TypedBreak brk:
-                    _loopFrames.Peek().Breaks.Add(_instructions.Count);
+                    var breakFrame = _loopFrames.Peek();
+                    EmitDropToDepth(breakFrame.BreakScopeDepth, brk.Span);
+                    breakFrame.Breaks.Add(_instructions.Count);
                     Emit(Opcode.Jump, default, default, default, 0, brk.Span);
                     break;
                 case TypedContinue cont:
-                    _loopFrames.Peek().Continues.Add(_instructions.Count);
+                    var continueFrame = _loopFrames.Peek();
+                    EmitDropToDepth(continueFrame.ContinueScopeDepth, cont.Span);
+                    continueFrame.Continues.Add(_instructions.Count);
                     Emit(Opcode.Jump, default, default, default, 0, cont.Span);
                     break;
                 case TypedCatchStatement catchStatement:
@@ -129,24 +299,35 @@ public static class IrLowerer
                     Assign(assign);
                     break;
                 case TypedExpressionStatement expr:
-                    Expression(expr.Expression);
+                    var exprResult = Expression(expr.Expression);
+                    if (exprResult is { } discarded && expr.Expression.Type.NeedsDrop && expr.Expression is not (TypedName or TypedField or TypedIndex))
+                        Emit(Opcode.Drop, default, discarded, default, 0, expr.Span);
                     break;
                 case TypedReturn { Value: null } ret:
+                    EmitDropToDepth(0, ret.Span);
                     Emit(Opcode.RetVoid, default, default, default, 0, ret.Span);
                     break;
                 case TypedReturn ret:
-                    Emit(Opcode.Ret, default, Value(ret.Value!), default, 0, ret.Span);
+                    var returnValue = Value(ret.Value!);
+                    EmitDropToDepth(0, ret.Span);
+                    Emit(Opcode.Ret, default, returnValue, default, 0, ret.Span);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(statement), statement.GetType().Name, null);
             }
         }
 
-        // Evaluates an expression whose result is stored somewhere. Aggregate values are copied when read from a
-        // variable or container; temporaries (literals, call results) are already fresh.
+        // Evaluates an expression whose result is stored somewhere. POD aggregate values are copied when read from a
+        // variable or container; owning (NeedsDrop) locals are moved (their live flag is cleared).
         private Register Value(TypedExpression expression)
         {
             var register = Expression(expression)!.Value;
+            if (expression.Type.NeedsDrop)
+            {
+                if (expression is TypedName movedName && _entries.TryGetValue(movedName.Name, out var entry) && entry.LiveFlag is { } flag)
+                    Emit(Opcode.LoadConst, flag, default, default, 0, expression.Span);
+                return register;
+            }
             if (expression.Type.IsArray && expression is TypedName or TypedField or TypedIndex)
             {
                 var copy = NewRegister(null, expression.Type);
@@ -178,7 +359,16 @@ public static class IrLowerer
                     if (assign.Operator is { } op)
                         Emit(OpcodeOf(op), variable, variable, value, 0, assign.Span);
                     else
-                        Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
+                    {
+                        if (_entries.TryGetValue(name.Name, out var entry) && entry.LiveFlag is { } flag)
+                        {
+                            EmitDropIfLive(variable, flag, assign.Span);
+                            Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
+                            Emit(Opcode.LoadConst, flag, default, default, 1, assign.Span);
+                        }
+                        else
+                            Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
+                    }
                     break;
 
                 case TypedField field:
@@ -191,6 +381,12 @@ public static class IrLowerer
                         var updated = NewRegister(null, field.Type);
                         Emit(OpcodeOf(fieldOp), updated, current, operand, 0, assign.Span);
                         operand = updated;
+                    }
+                    else if (field.Type.NeedsDrop)
+                    {
+                        var oldField = NewRegister(null, field.Type);
+                        Emit(Opcode.LoadField, oldField, obj, default, field.Index, assign.Span);
+                        Emit(Opcode.Drop, default, oldField, default, 0, assign.Span);
                     }
 
                     Emit(Opcode.StoreField, default, obj, operand, field.Index, assign.Span);
@@ -208,6 +404,12 @@ public static class IrLowerer
                         Emit(OpcodeOf(indexOp), updated, current, elem, 0, assign.Span);
                         elem = updated;
                     }
+                    else if (index.Type.NeedsDrop)
+                    {
+                        var oldElem = NewRegister(null, index.Type);
+                        Emit(Opcode.LoadIndex, oldElem, arr, idx, 0, assign.Span);
+                        Emit(Opcode.Drop, default, oldElem, default, 0, assign.Span);
+                    }
 
                     Emit(Opcode.StoreIndex, elem, arr, idx, 0, assign.Span);
                     break;
@@ -222,13 +424,13 @@ public static class IrLowerer
             var condition = Expression(ifStatement.Condition)!.Value;
             var jumpToElse = _instructions.Count;
             Emit(Opcode.JumpIfFalse, default, condition, default, 0, ifStatement.Span);
-            Block(ifStatement.ThenBody);
+            Block(ifStatement.ThenBody, ifStatement.Span);
             if (ifStatement.ElseBody is { } elseBody)
             {
                 var jumpToEnd = _instructions.Count;
                 Emit(Opcode.Jump, default, default, default, 0, ifStatement.Span);
                 Patch(jumpToElse, _instructions.Count);
-                Block(elseBody);
+                Block(elseBody, ifStatement.Span);
                 Patch(jumpToEnd, _instructions.Count);
             }
             else
@@ -237,8 +439,9 @@ public static class IrLowerer
 
         private void Loop(TypedLoop loop)
         {
-            var outerAdded = new List<string>();
-            _blockLocals.Push(outerAdded);
+            var preLoopDepth = _scopes.Count;
+            PushScope();
+            var initDepth = _scopes.Count;
             if (loop.Init is not null)
                 Statement(loop.Init);
 
@@ -251,9 +454,9 @@ public static class IrLowerer
                 Emit(Opcode.JumpIfFalse, default, condition, default, 0, loop.Span);
             }
 
-            var frame = (Breaks: new List<int>(), Continues: new List<int>());
+            var frame = (Breaks: new List<int>(), Continues: new List<int>(), BreakScopeDepth: preLoopDepth, ContinueScopeDepth: initDepth);
             _loopFrames.Push(frame);
-            Block(loop.Body);
+            Block(loop.Body, loop.Span);
             _loopFrames.Pop();
 
             var stepLabel = _instructions.Count;
@@ -271,9 +474,7 @@ public static class IrLowerer
             foreach (var jump in frame.Breaks)
                 Patch(jump, endLabel);
 
-            _blockLocals.Pop();
-            foreach (var name in outerAdded)
-                _scope.Remove(name);
+            PopScope(loop.Span);
         }
 
         private void CatchStmt(TypedCatchStatement catchStatement)
@@ -284,33 +485,29 @@ public static class IrLowerer
             var endJump = _instructions.Count;
             Emit(Opcode.JumpIfFalse, default, isErr, default, 0, catchStatement.Span);
 
-            var added = new List<string>();
-            _blockLocals.Push(added);
+            PushScope();
             if (catchStatement.ErrorName is { } errorName)
             {
                 var errReg = NewRegister(errorName, LumenType.String);
                 Emit(Opcode.UnwrapErr, errReg, eu, default, 0, catchStatement.Span);
                 _scope[errorName] = errReg;
-                added.Add(errorName);
+                var errEntry = new ScopeEntry(errorName, errReg, LumenType.String, null);
+                _entries[errorName] = errEntry;
+                _scopes[^1].Add(errEntry);
             }
             foreach (var statement in catchStatement.Body)
                 Statement(statement);
-            _blockLocals.Pop();
-            foreach (var name in added)
-                _scope.Remove(name);
+            PopScope(catchStatement.Span);
 
             Patch(endJump, _instructions.Count);
         }
 
-        private void Block(IReadOnlyList<TypedStatement> statements)
+        private void Block(IReadOnlyList<TypedStatement> statements, TextSpan span)
         {
-            var added = new List<string>();
-            _blockLocals.Push(added);
+            PushScope();
             foreach (var statement in statements)
                 Statement(statement);
-            _blockLocals.Pop();
-            foreach (var name in added)
-                _scope.Remove(name);
+            PopScope(span);
         }
 
         private void Patch(int index, int target) =>
@@ -468,6 +665,7 @@ public static class IrLowerer
                     Emit(Opcode.UnwrapErr, msg, eu, default, 0, tryExpr.Span);
                     var propagated = NewRegister(null, tryExpr.ReturnUnionType);
                     Emit(Opcode.MakeErr, propagated, msg, default, 0, tryExpr.Span);
+                    EmitDropToDepth(0, tryExpr.Span);
                     Emit(Opcode.Ret, default, propagated, default, 0, tryExpr.Span);
                     Patch(okJump, _instructions.Count);
                     if (tryExpr.Type.Kind == TypeKind.Void)
