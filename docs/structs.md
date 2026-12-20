@@ -23,7 +23,7 @@ const RGBColor = struct {
 | `self` | Implicit mutable reference to the receiver: mutations are visible to the caller. Only in instance methods (`LUM1037`), cannot be reassigned. The receiver must be a variable, not a temporary (`LUM1033`). |
 | Copying | Provisional: plain POD structs are **copied** by `let`, assignment, argument passing and return. Structs with `fn deinit()` (or containing owning fields/elements) are **move-only**. See [ownership.md](ownership.md). |
 | Assignment | `place = e`, `place += e`, `-=`, `*=`, `/=` where place is a variable or a field (`LUM1033` otherwise). Compound ops follow numeric rules (e.g. `u8` overflow traps `LUM2001`). Compound assignment on structs is `LUM1035`. |
-| Unsupported | Operators on structs and `print(struct)` (`LUM1035`); general module loading and cross-module visibility. |
+| Unsupported | Operators on structs and `print(struct)` (`LUM1035`). For JS-style multi-file modules and `pub` exports, see [modules.md](modules.md). |
 | Interpreter | Struct values live in an arena with liveness tracking (`LUM2005` on use-after-free or double-free); registers hold handles. A reference-interpreter simplification, not a native memory-layout contract. |
 
 ## Interfaces (provisional)

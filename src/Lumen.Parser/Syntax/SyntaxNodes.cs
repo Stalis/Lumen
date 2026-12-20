@@ -29,11 +29,21 @@ public abstract record Statement(TextSpan Span) : SyntaxNode(Span);
 
 public sealed record LetStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null) : Statement(Span);
 
-public sealed record ConstStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null) : Statement(Span);
+public sealed record ConstStatement(string Name, Expression Initializer, TextSpan Span, TypeSyntax? Type = null, bool IsPublic = false) : Statement(Span);
 
 public sealed record ExpressionStatement(Expression Expression, TextSpan Span) : Statement(Span);
 
 public sealed record ImportDeclaration(string Module, string Name, TextSpan Span) : Statement(Span);
+
+public sealed record ImportItem(string Name, string? Alias, TextSpan Span) : SyntaxNode(Span);
+
+/// <summary>JS-style module import: 'import { a, b as c } from "./mod"' or 'import Mod from "./mod"' (optionally 'pub import' for barrel re-export).</summary>
+public sealed record ModuleImportDeclaration(
+    string Path,
+    IReadOnlyList<ImportItem>? NamedItems,
+    string? NamespaceAlias,
+    bool IsPublic,
+    TextSpan Span) : Statement(Span);
 
 // Expressions
 public abstract record Expression(TextSpan Span) : SyntaxNode(Span);
@@ -103,7 +113,8 @@ public sealed record FunctionDeclaration(
     TextSpan Span,
     Expression? ExpressionBody = null,
     IReadOnlyList<FieldInitializer>? Initializers = null,
-    bool IsComptime = false) : Statement(Span);
+    bool IsComptime = false,
+    bool IsPublic = false) : Statement(Span);
 
 public sealed record FieldInitializer(string Name, Expression Value, TextSpan Span) : SyntaxNode(Span);
 

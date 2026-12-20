@@ -95,9 +95,9 @@ public class RunCommand : Command<RunSettings>
 
         var source = new SourceText(settings.FilePath, File.ReadAllText(settings.FilePath));
 
-        var parsed = LumenParser.ParseProgram(source.Content);
-        if (parsed.Program is not { } program)
-            return Report(source, parsed.Diagnostics);
+        var loaded = ModuleLoader.Load(source);
+        if (loaded.Program is not { } program)
+            return Report(loaded.Sources, source, loaded.Diagnostics);
 
         if (settings.Dump == "ast")
         {
@@ -107,7 +107,7 @@ public class RunCommand : Command<RunSettings>
 
         var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
         if (analyzed.Program is not { } typed)
-            return Report(source, analyzed.Diagnostics);
+            return Report(loaded.Sources, source, analyzed.Diagnostics);
 
         if (settings.Dump == "ownership")
         {
@@ -127,12 +127,12 @@ public class RunCommand : Command<RunSettings>
         var result = IrInterpreter.Run(ir, Console.Out);
         if (result.UnhandledError is not null)
             return 1;
-        return result.Succeeded ? 0 : Report(source, result.Diagnostics);
+        return result.Succeeded ? 0 : Report(loaded.Sources, source, result.Diagnostics);
     }
 
-    private static int Report(SourceText source, IReadOnlyList<Diagnostic> diagnostics)
+    private static int Report(IReadOnlyDictionary<string, SourceText> sources, SourceText fallback, IReadOnlyList<Diagnostic> diagnostics)
     {
-        DiagnosticRenderer.WriteAll(source, diagnostics);
+        DiagnosticRenderer.WriteAll(sources, fallback, diagnostics);
         return 1;
     }
 }

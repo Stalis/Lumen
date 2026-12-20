@@ -10,9 +10,13 @@ public static class AstPrinter
     {
         ProgramSyntax p => Print(p),
         LetStatement s => $"(let {s.Name}{(s.Type is null ? "" : ":" + FormatType(s.Type))} {Print(s.Initializer)})",
-        ConstStatement s => $"(const {s.Name}{(s.Type is null ? "" : ":" + FormatType(s.Type))} {Print(s.Initializer)})",
+        ConstStatement s => $"({(s.IsPublic ? "pub " : "")}const {s.Name}{(s.Type is null ? "" : ":" + FormatType(s.Type))} {Print(s.Initializer)})",
         ExpressionStatement s => Print(s.Expression),
         ImportDeclaration s => $"(import {s.Module}:{s.Name})",
+        ModuleImportDeclaration s =>
+            s.NamespaceAlias is { } ns
+                ? $"({(s.IsPublic ? "pub " : "")}import {ns} from \"{s.Path}\")"
+                : $"({(s.IsPublic ? "pub " : "")}import {{{string.Join(" ", (s.NamedItems ?? []).Select(i => i.Alias is null ? i.Name : $"{i.Name} as {i.Alias}"))}}} from \"{s.Path}\")",
         ReturnStatement s => s.Value is null ? "(return)" : $"(return {Print(s.Value)})",
         IfStatement s =>
             $"(if {Print(s.Condition)} (block{string.Concat(s.ThenBody.Select(b => " " + Print(b)))})"
@@ -26,7 +30,7 @@ public static class AstPrinter
         BreakStatement => "(break)",
         ContinueStatement => "(continue)",
         FunctionDeclaration s =>
-            $"({(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{(p.IsMove ? "move " : "")}{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
+            $"({(s.IsPublic ? "pub " : "")}{(s.IsComptime ? "comptime " : "")}fn {s.Name} ({string.Join(" ", s.Parameters.Select(p => $"{(p.IsMove ? "move " : "")}{p.Name}:{FormatType(p.Type)}"))}) {(s.ReturnType is null ? "void" : FormatType(s.ReturnType))}"
             + string.Concat((s.Initializers ?? []).Select(i => $" (init {i.Name} {Print(i.Value)})"))
             + (s.ExpressionBody is null ? string.Concat(s.Body.Select(b => " " + Print(b))) : $" (=> {Print(s.ExpressionBody)})") + ")",
         InterfaceMethodSignature m =>

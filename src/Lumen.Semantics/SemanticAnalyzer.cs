@@ -774,6 +774,14 @@ public static class SemanticAnalyzer
         _ => false,
     };
 
+    private static string DisplayName(string name)
+    {
+        if (!name.StartsWith("$m", StringComparison.Ordinal))
+            return name;
+        var underscore = name.IndexOf('_');
+        return underscore > 2 ? name[(underscore + 1)..] : name;
+    }
+
     private static void Report(
         List<Diagnostic> diagnostics,
         string code,
@@ -2128,10 +2136,10 @@ public static class SemanticAnalyzer
             {
                 if (!errorSet.Contains(member.Member))
                 {
-                    Error(UnknownField, $"Error set '{errorSet.Name}' has no error '{member.Member}'.", member.Span);
+                    Error(UnknownField, $"Error set '{DisplayName(errorSet.Name)}' has no error '{member.Member}'.", member.Span);
                     return new TypedError(member.Span);
                 }
-                return new TypedErrorTag($"{errorSet.Name}.{member.Member}", member.Member, errorSet.Type, member.Span);
+                return new TypedErrorTag($"{DisplayName(errorSet.Name)}.{member.Member}", member.Member, errorSet.Type, member.Span);
             }
 
             var savedInPlace = _inPlaceExpr;

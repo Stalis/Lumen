@@ -74,14 +74,25 @@ public static class LumenParser
                 from closeArg in Token.EqualTo(TokenKind.RightParen)
                 select new ArgList(args, SpanOf(closeArg)));
 
+    private static readonly TokenListParser<TokenKind, string> QualifiedName =
+        from first in Token.EqualTo(TokenKind.Identifier)
+        from second in (from dot in Token.EqualTo(TokenKind.Dot)
+                        from part in Token.EqualTo(TokenKind.Identifier)
+                        select part.ToStringValue()).OptionalOrDefault()
+        select second is null ? first.ToStringValue() : $"{first.ToStringValue()}.{second}";
+
     private static readonly TokenListParser<TokenKind, Expression> StructLiteralParser =
         from name in Token.EqualTo(TokenKind.Identifier)
+        from member in (from dot in Token.EqualTo(TokenKind.Dot)
+                        from part in Token.EqualTo(TokenKind.Identifier)
+                        select part.ToStringValue()).OptionalOrDefault()
         from typeArgs in ComptimeTypeArgs.Select(a => (ArgList?)a).Try().OptionalOrDefault()
         from open in Token.EqualTo(TokenKind.LeftBrace)
         from values in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightBrace)
         select (Expression)new StructLiteral(
-            name.ToStringValue(), values, Cover(SpanOf(name), SpanOf(close)), typeArgs?.Arguments);
+            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
+            values, Cover(SpanOf(name), SpanOf(close)), typeArgs?.Arguments);
 
     private static readonly TokenListParser<TokenKind, Expression> ArrayLiteralParser =
         from open in Token.EqualTo(TokenKind.LeftBracket)
@@ -215,15 +226,25 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> CallTypeParser =
         from name in Token.EqualTo(TokenKind.Identifier)
+        from member in (from dot in Token.EqualTo(TokenKind.Dot)
+                        from part in Token.EqualTo(TokenKind.Identifier)
+                        select part.ToStringValue()).OptionalOrDefault()
         from open in Token.EqualTo(TokenKind.LeftParen)
         from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
         from close in Token.EqualTo(TokenKind.RightParen)
-        select (TypeSyntax)new CallTypeSyntax(name.ToStringValue(), args, Cover(SpanOf(name), SpanOf(close)));
+        select (TypeSyntax)new CallTypeSyntax(
+            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
+            args, Cover(SpanOf(name), SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> GenericCallTypeParser =
         from name in Token.EqualTo(TokenKind.Identifier)
+        from member in (from dot in Token.EqualTo(TokenKind.Dot)
+                        from part in Token.EqualTo(TokenKind.Identifier)
+                        select part.ToStringValue()).OptionalOrDefault()
         from args in GenericArgs
-        select (TypeSyntax)new CallTypeSyntax(name.ToStringValue(), args.Arguments, Cover(SpanOf(name), args.End));
+        select (TypeSyntax)new CallTypeSyntax(
+            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
+            args.Arguments, Cover(SpanOf(name), args.End));
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
         (from amp in Token.EqualTo(TokenKind.Ampersand)
@@ -239,10 +260,10 @@ public static class LumenParser
         .Or(from bang in Token.EqualTo(TokenKind.Bang)
             from payload in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
-        .Or((from errorSet in Token.EqualTo(TokenKind.Identifier)
+        .Or((from errorSet in QualifiedName
              from bang in Token.EqualTo(TokenKind.Bang)
              from payload in Parse.Ref(() => TypeParser!)
-             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(errorSet), payload.Span), errorSet.ToStringValue())).Try())
+             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, payload.Span, errorSet)).Try())
         .Or(from open in Token.EqualTo(TokenKind.LeftBracket)
             from length in ArrayLength
             from close in Token.EqualTo(TokenKind.RightBracket)
@@ -252,8 +273,13 @@ public static class LumenParser
         .Or(CallTypeParser.Try())
         .Or(Token.EqualTo(TokenKind.Type)
                  .Select(t => (TypeSyntax)new NamedTypeSyntax("type", SpanOf(t))))
-        .Or(Token.EqualTo(TokenKind.Identifier)
-                 .Select(t => (TypeSyntax)new NamedTypeSyntax(t.ToStringValue(), SpanOf(t))));
+        .Or(from first in Token.EqualTo(TokenKind.Identifier)
+            from second in (from dot in Token.EqualTo(TokenKind.Dot)
+                            from part in Token.EqualTo(TokenKind.Identifier)
+                            select part).OptionalOrDefault()
+            select (TypeSyntax)new NamedTypeSyntax(
+                second.HasValue ? $"{first.ToStringValue()}.{second.ToStringValue()}" : first.ToStringValue(),
+                second.HasValue ? Cover(SpanOf(first), SpanOf(second)) : SpanOf(first)));
 
     // Optional ': Type'.
     private static readonly TokenListParser<TokenKind, TypeSyntax?> TypeAnnotation =
@@ -626,12 +652,66 @@ public static class LumenParser
         from value in Expr
         select (Statement)new AssignStatement(target, op, value, Cover(target.Span, value.Span));
 
-    private static readonly TokenListParser<TokenKind, Statement> Import =
-        from import in Token.EqualTo(TokenKind.Import)
-        from module in Token.EqualTo(TokenKind.Identifier)
-        from colon in Token.EqualTo(TokenKind.Colon)
+    private static readonly TokenListParser<TokenKind, ImportItem> ImportItemParser =
         from name in Token.EqualTo(TokenKind.Identifier)
-        select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name)));
+        from alias in (from asKw in Token.EqualToValue(TokenKind.Identifier, "as")
+                       from target in Token.EqualTo(TokenKind.Identifier)
+                       select target).OptionalOrDefault()
+        select new ImportItem(
+            name.ToStringValue(),
+            alias.HasValue ? alias.ToStringValue() : null,
+            alias.HasValue ? Cover(SpanOf(name), SpanOf(alias)) : SpanOf(name));
+
+    private static readonly TokenListParser<TokenKind, Statement> NamedModuleImport =
+        from import in Token.EqualTo(TokenKind.Import)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from items in ImportItemParser.ManyDelimitedBy(
+            Token.EqualTo(TokenKind.NewLine).Many()
+                 .IgnoreThen(Token.EqualTo(TokenKind.Comma))
+                 .IgnoreThen(Token.EqualTo(TokenKind.NewLine).Many()))
+        from trailing in Token.EqualTo(TokenKind.Comma).OptionalOrDefault()
+        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        from fromKw in Token.EqualToValue(TokenKind.Identifier, "from")
+        from path in Token.EqualTo(TokenKind.StringLiteral)
+        select (Statement)new ModuleImportDeclaration(
+            UnquoteSimple(path.ToStringValue()), items, null, false, Cover(SpanOf(import), SpanOf(path)));
+
+    private static readonly TokenListParser<TokenKind, Statement> NamespaceModuleImport =
+        from import in Token.EqualTo(TokenKind.Import)
+        from ns in Token.EqualTo(TokenKind.Identifier)
+        from fromKw in Token.EqualToValue(TokenKind.Identifier, "from")
+        from path in Token.EqualTo(TokenKind.StringLiteral)
+        select (Statement)new ModuleImportDeclaration(
+            UnquoteSimple(path.ToStringValue()), null, ns.ToStringValue(), false, Cover(SpanOf(import), SpanOf(path)));
+
+    private static readonly TokenListParser<TokenKind, Statement> Import =
+        NamedModuleImport.Try()
+            .Or(NamespaceModuleImport.Try())
+            .Or(from import in Token.EqualTo(TokenKind.Import)
+                from module in Token.EqualTo(TokenKind.Identifier)
+                from colon in Token.EqualTo(TokenKind.Colon)
+                from name in Token.EqualTo(TokenKind.Identifier)
+                select (Statement)new ImportDeclaration(module.ToStringValue(), name.ToStringValue(), Cover(SpanOf(import), SpanOf(name))));
+
+    private static string UnquoteSimple(string raw) =>
+        raw.Length >= 2 ? raw[1..^1] : raw;
+
+    private static readonly TokenListParser<TokenKind, Statement> PubStatement =
+        from pub in Token.EqualTo(TokenKind.Pub)
+        from inner in NamedModuleImport.Try()
+            .Or(NamespaceModuleImport.Try())
+            .Or(Const)
+            .Or(ComptimeFunction)
+            .Or(Function)
+        select inner switch
+        {
+            ModuleImportDeclaration mi => mi with { IsPublic = true, Span = Cover(SpanOf(pub), mi.Span) },
+            ConstStatement c => c with { IsPublic = true, Span = Cover(SpanOf(pub), c.Span) },
+            FunctionDeclaration f => f with { IsPublic = true, Span = Cover(SpanOf(pub), f.Span) },
+            _ => inner,
+        };
 
     private static readonly TokenListParser<TokenKind, Statement> CatchStatementParser =
         from target in Equality
@@ -646,7 +726,7 @@ public static class LumenParser
         select (Statement)new CatchStatement(target, errorName, body, Cover(target.Span, SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        Import.Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
+        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -717,7 +797,7 @@ public static class LumenParser
     {
         foreach (var statement in statements)
         {
-            if (statement is ImportDeclaration && !topLevel)
+            if (statement is ImportDeclaration or ModuleImportDeclaration && !topLevel)
                 return statement;
             if (statement is IfStatement ifStatement)
             {

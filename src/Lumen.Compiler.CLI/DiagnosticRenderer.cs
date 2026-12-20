@@ -5,14 +5,25 @@ namespace Lumen.Compiler.CLI;
 
 internal static class DiagnosticRenderer
 {
-    public static void WriteAll(SourceText source, IReadOnlyList<Diagnostic> diagnostics)
+    public static void WriteAll(SourceText source, IReadOnlyList<Diagnostic> diagnostics) =>
+        WriteAll(new Dictionary<string, SourceText>(StringComparer.Ordinal) { [source.FilePath] = source }, source, diagnostics);
+
+    public static void WriteAll(
+        IReadOnlyDictionary<string, SourceText> sources,
+        SourceText fallbackSource,
+        IReadOnlyList<Diagnostic> diagnostics)
     {
         var console = AnsiConsole.Create(new AnsiConsoleSettings
         {
             Out = new AnsiConsoleOutput(Console.Error),
         });
         foreach (var d in diagnostics)
-            Write(console, source, d);
+        {
+            var src = d.FilePath is not null && sources.TryGetValue(d.FilePath, out var found)
+                ? found
+                : fallbackSource;
+            Write(console, src, d);
+        }
     }
 
     private static void Write(IAnsiConsole console, SourceText source, Diagnostic diagnostic)
