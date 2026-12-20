@@ -1,0 +1,39 @@
+const Buffer = struct {
+    id: i32
+    size: i32
+
+    const fn total(): i32 {
+        return self.size
+    }
+
+    fn resize(next: i32) {
+        self.size = next
+    }
+
+    fn deinit() {
+        print(self.id)
+    }
+}
+
+fn inspect(b: &Buffer): i32 {
+    return b.id * 10 + b.total()
+}
+
+fn grow(b: &mut Buffer, delta: i32) {
+    b.resize(b.total() + delta)
+}
+
+fn add(p: &mut i32, delta: i32) {
+    *p += delta
+}
+
+let a = Buffer{1, 4}
+print(inspect(&a))
+grow(&mut a, 3)
+print(inspect(&a))
+
+let b = a
+let count = 10
+add(&mut count, 5)
+print(count)
+print(b.total())

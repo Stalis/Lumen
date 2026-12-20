@@ -71,7 +71,9 @@ fn main() {
 
 Rules:
 - `&T` is a read-only borrow; `&mut T` is an exclusive mutable borrow.
-- `&expr` and `&mut expr` require an addressable place (local, parameter, field, or array element; not a temporary).
+- `&mut T` coerces implicitly to `&T` (read-only view).
+- `&expr` and `&mut expr` require an addressable place (local, parameter, or struct/array field/element; not a temporary). Borrowing an individual scalar field or scalar array element is not yet supported in M4 (`LUM1063`).
+- Explicit dereference `*p` reads a borrow and allows assignment/compound assignment when `p` is `&mut T` (`LUM1064` otherwise).
 - Auto-dereference applies for field access, indexing, and method calls on borrows.
 - Through `&T`, mutating fields/elements or calling non-`const` methods is rejected (`LUM1064`).
 - Aliasing:

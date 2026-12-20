@@ -21,10 +21,10 @@ const RGBColor = struct {
 | Constructors | `fn construct(...) : field(expr), ... { ... }` is called as `Type.construct(...)`. Every field must be initialized exactly once, with initializer expressions evaluated once in source order before the body, in parameter scope. The body receives mutable `self`; its resulting value is returned. No implicit field initialization. |
 | Import | Only `import std:math` is supported. It introduces unqualified `sqrt`, taking one `f32` or `f64` and returning the same type; negative input yields NaN. Imports are top-level; unknown or duplicate imports are rejected. |
 | `self` | Implicit mutable reference to the receiver: mutations are visible to the caller. Only in instance methods (`LUM1037`), cannot be reassigned. The receiver must be a variable, not a temporary (`LUM1033`). |
-| Copying | Provisional: structs are plain data and are **copied** by `let`, assignment, argument passing and return. No move semantics or ownership yet. |
+| Copying | Provisional: plain POD structs are **copied** by `let`, assignment, argument passing and return. Structs with `fn deinit()` (or containing owning fields/elements) are **move-only**. See [ownership.md](ownership.md). |
 | Assignment | `place = e`, `place += e`, `-=`, `*=`, `/=` where place is a variable or a field (`LUM1033` otherwise). Compound ops follow numeric rules (e.g. `u8` overflow traps `LUM2001`). Compound assignment on structs is `LUM1035`. |
 | Unsupported | Operators on structs and `print(struct)` (`LUM1035`); general module loading and cross-module visibility. |
-| Interpreter | Struct values live in a never-freed arena; registers hold handles. A reference-interpreter simplification, not a memory-model statement. |
+| Interpreter | Struct values live in an arena with liveness tracking (`LUM2005` on use-after-free or double-free); registers hold handles. A reference-interpreter simplification, not a native memory-layout contract. |
 
 ## Interfaces (provisional)
 
