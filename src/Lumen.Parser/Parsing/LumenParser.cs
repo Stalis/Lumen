@@ -151,6 +151,13 @@ public static class LumenParser
         .Or(from tryToken in Token.EqualTo(TokenKind.Try)
             from operand in Parse.Ref(() => Unary!)
             select (Expression)new TryExpression(operand, Cover(SpanOf(tryToken), operand.Span)))
+        .Or(from amp in Token.EqualTo(TokenKind.Ampersand)
+            from mut in Token.EqualTo(TokenKind.Mut).OptionalOrDefault()
+            from operand in Parse.Ref(() => Unary!)
+            select (Expression)new BorrowExpression(operand, mut.HasValue, Cover(SpanOf(amp), operand.Span)))
+        .Or(from star in Token.EqualTo(TokenKind.Star)
+            from operand in Parse.Ref(() => Unary!)
+            select (Expression)new DerefExpression(operand, Cover(SpanOf(star), operand.Span)))
         .Or(Postfix);
 
     private static readonly TokenListParser<TokenKind, Expression> Multiplicative =
@@ -209,9 +216,13 @@ public static class LumenParser
         select (TypeSyntax)new CallTypeSyntax(name.ToStringValue(), args.Arguments, Cover(SpanOf(name), args.End));
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
-        (from bang in Token.EqualTo(TokenKind.Bang)
-         from payload in Parse.Ref(() => TypeParser!)
-         select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
+        (from amp in Token.EqualTo(TokenKind.Ampersand)
+         from mut in Token.EqualTo(TokenKind.Mut).OptionalOrDefault()
+         from target in Parse.Ref(() => TypeParser!)
+         select (TypeSyntax)new BorrowTypeSyntax(target, mut.HasValue, Cover(SpanOf(amp), target.Span)))
+        .Or(from bang in Token.EqualTo(TokenKind.Bang)
+            from payload in Parse.Ref(() => TypeParser!)
+            select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
         .Or(from open in Token.EqualTo(TokenKind.LeftBracket)
             from length in ArrayLength
             from close in Token.EqualTo(TokenKind.RightBracket)
@@ -550,8 +561,14 @@ public static class LumenParser
              .Or(Token.EqualTo(TokenKind.StarEquals).Value((BinaryOperator?)BinaryOperator.Multiply))
              .Or(Token.EqualTo(TokenKind.SlashEquals).Value((BinaryOperator?)BinaryOperator.Divide));
 
+    private static readonly TokenListParser<TokenKind, Expression> AssignTarget =
+        (from star in Token.EqualTo(TokenKind.Star)
+         from operand in Parse.Ref(() => Unary!)
+         select (Expression)new DerefExpression(operand, Cover(SpanOf(star), operand.Span)))
+        .Or(Postfix);
+
     private static readonly TokenListParser<TokenKind, Statement> Assignment =
-        from target in Postfix
+        from target in AssignTarget
         from op in AssignOperator
         from value in Expr
         select (Statement)new AssignStatement(target, op, value, Cover(target.Span, value.Span));

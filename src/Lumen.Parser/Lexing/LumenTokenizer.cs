@@ -32,6 +32,7 @@ public static class LumenTokenizer
             ["implements"] = TokenKind.Implements,
             ["true"] = TokenKind.True,
             ["false"] = TokenKind.False,
+            ["mut"] = TokenKind.Mut,
         };
     
     private static readonly Tokenizer<TokenKind> Tokenizer =
@@ -61,6 +62,7 @@ public static class LumenTokenizer
             .Match(Span.EqualTo("=="), TokenKind.EqualsEquals)
             .Match(Span.EqualTo("!="), TokenKind.BangEquals)
             .Match(Character.EqualTo('!'), TokenKind.Bang)
+            .Match(Character.EqualTo('&'), TokenKind.Ampersand)
             .Match(Span.EqualTo("<="), TokenKind.LessEquals)
             .Match(Span.EqualTo(">="), TokenKind.GreaterEquals)
             .Match(Span.EqualTo("+="), TokenKind.PlusEquals)

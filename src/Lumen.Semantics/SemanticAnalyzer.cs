@@ -185,9 +185,9 @@ public static class SemanticAnalyzer
                 }
 
                 var type = comptime.ResolveType(field.Type, env);
-                if (type.IsInterface || type.IsErrorUnion)
+                if (type.IsInterface || type.IsErrorUnion || type.IsBorrow)
                 {
-                    Report(diagnostics, StructNotSupported, "Struct fields cannot have interface or error union types.", field.Span);
+                    Report(diagnostics, StructNotSupported, "Struct fields cannot have interface, error union, or borrow types.", field.Span);
                     type = LumenType.Error;
                 }
 
@@ -767,14 +767,60 @@ public static class SemanticAnalyzer
         bool isComptime = false,
         Action<int>? enqueueCompile = null)
     {
+        private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, bool IsMutable);
+        private sealed record BorrowOrigin(string TargetRoot, int TargetScopeDepth, bool IsMutable);
+
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _varDepth = new(StringComparer.Ordinal);
         private readonly Stack<List<string>> _blockLocals = new();
+        private readonly List<ActiveBorrow> _activeBorrows = [];
+        private readonly Dictionary<string, BorrowOrigin> _borrowOrigins = new(StringComparer.Ordinal);
         private HashSet<string> _moved = new(StringComparer.Ordinal);
         private readonly Stack<HashSet<string>> _loopOuterVars = new();
         private bool _skipMovedCheck;
 
         private bool _hasSelf;
         private int _loopDepth;
+
+        private int CurrentDepth => _blockLocals.Count;
+
+        private static string? RootNameOf(TypedExpression expr) => expr switch
+        {
+            TypedName n => n.Name,
+            TypedField f => RootNameOf(f.Target),
+            TypedIndex i => RootNameOf(i.Target),
+            TypedDeref d => RootNameOf(d.Operand),
+            TypedBorrow b => RootNameOf(b.Operand),
+            _ => null,
+        };
+
+        private bool IsThroughReadOnlyBorrow(TypedExpression expr) => expr switch
+        {
+            TypedName n => _scope.TryGetValue(n.Name, out var t) && t.IsBorrow && !t.IsMutable,
+            TypedField f => f.Target.Type.IsBorrow ? !f.Target.Type.IsMutable : IsThroughReadOnlyBorrow(f.Target),
+            TypedIndex i => i.Target.Type.IsBorrow ? !i.Target.Type.IsMutable : IsThroughReadOnlyBorrow(i.Target),
+            TypedDeref d => !d.Operand.Type.IsMutable || IsThroughReadOnlyBorrow(d.Operand),
+            _ => false,
+        };
+
+        private bool HasActiveBorrow(string root, bool? mutableOnly = null) =>
+            _activeBorrows.Any(b => b.TargetRoot == root && (mutableOnly is null || b.IsMutable == mutableOnly.Value));
+
+        private BorrowOrigin? OriginOf(TypedExpression expr) => expr switch
+        {
+            TypedBorrow b when RootNameOf(b.Operand) is { } root =>
+                _borrowOrigins.TryGetValue(root, out var origin)
+                    ? new BorrowOrigin(origin.TargetRoot, origin.TargetScopeDepth, b.IsMutable)
+                    : new BorrowOrigin(root, _varDepth.TryGetValue(root, out var d) ? d : -1, b.IsMutable),
+            TypedName n when _borrowOrigins.TryGetValue(n.Name, out var origin) => origin,
+            _ => null,
+        };
+
+        private void RemoveBorrowsFor(string varName)
+        {
+            _activeBorrows.RemoveAll(b => b.BorrowVar == varName);
+            _borrowOrigins.Remove(varName);
+        }
 
         private void ConsumeValue(TypedExpression expr)
         {
@@ -784,6 +830,11 @@ public static class SemanticAnalyzer
             {
                 if (_moved.Contains(name.Name))
                     return;
+                if (HasActiveBorrow(name.Name))
+                {
+                    Error(BorrowError, $"Cannot move '{name.Name}' while it is borrowed.", name.Span);
+                    return;
+                }
                 if (name.Name == "self" && _hasSelf)
                 {
                     Error(CannotMove, "Cannot move out of 'self'.", name.Span);
@@ -796,17 +847,26 @@ public static class SemanticAnalyzer
                 }
                 _moved.Add(name.Name);
             }
-            else if (expr is TypedField or TypedIndex)
+            else if (expr is TypedField or TypedIndex or TypedDeref)
             {
-                Error(CannotMove, "Cannot move an owning value out of a field or array element.", expr.Span);
+                Error(CannotMove, "Cannot move an owning value out of a borrowed value, field, or array element.", expr.Span);
             }
         }
 
-        public bool DeclareParameter(string name, LumenType type) => _scope.TryAdd(name, type);
+        public bool DeclareParameter(string name, LumenType type)
+        {
+            if (!_scope.TryAdd(name, type))
+                return false;
+            _varDepth[name] = -1;
+            if (type.IsBorrow)
+                _borrowOrigins[name] = new BorrowOrigin(name, -1, type.IsMutable);
+            return true;
+        }
 
         public void DeclareSelf(LumenType type)
         {
             _scope["self"] = type;
+            _varDepth["self"] = -1;
             _hasSelf = true;
         }
 
@@ -900,8 +960,20 @@ public static class SemanticAnalyzer
                 // Declared even if the initializer failed, to avoid cascading unknown-name errors.
                 var type = declared ?? init.Type;
                 _scope[let.Name] = type;
+                _varDepth[let.Name] = CurrentDepth;
                 _moved.Remove(let.Name);
                 ConsumeValue(init);
+                if (type.IsBorrow && OriginOf(init) is { } origin)
+                {
+                    if (origin.TargetScopeDepth > CurrentDepth)
+                        Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{origin.TargetRoot}'.", let.Span);
+                    else
+                    {
+                        _borrowOrigins[let.Name] = origin;
+                        if (origin.TargetScopeDepth >= 0)
+                            _activeBorrows.Add(new ActiveBorrow(let.Name, origin.TargetRoot, origin.IsMutable));
+                    }
+                }
                 if (_blockLocals.TryPeek(out var added))
                     added.Add(let.Name);
                 return new TypedLet(let.Name, init, let.Span);
@@ -930,9 +1002,33 @@ public static class SemanticAnalyzer
             if (target is TypedError)
                 return null;
 
-            if (target is not (TypedName or TypedField or TypedIndex) || target is TypedName { Name: "self" } && _hasSelf)
+            if (target is not (TypedName or TypedField or TypedIndex or TypedDeref) || target is TypedName { Name: "self" } && _hasSelf)
             {
-                Error(NotAssignable, "The left side of an assignment must be a variable, field, or array element.", assign.Target.Span);
+                Error(NotAssignable, "The left side of an assignment must be a variable, field, array element, or dereference.", assign.Target.Span);
+                return null;
+            }
+
+            if (target is TypedDeref deref && !deref.Operand.Type.IsMutable)
+            {
+                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span);
+                return null;
+            }
+
+            if (target is TypedField or TypedIndex && IsThroughReadOnlyBorrow(target))
+            {
+                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span);
+                return null;
+            }
+
+            if (target is TypedName targetLocal && HasActiveBorrow(targetLocal.Name))
+            {
+                Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span);
+                return null;
+            }
+
+            if (target is TypedField or TypedIndex && RootNameOf(target) is { } mutatedRoot && !_scope.GetValueOrDefault(mutatedRoot)?.IsBorrow == true && HasActiveBorrow(mutatedRoot))
+            {
+                Error(BorrowViolation, $"Cannot mutate '{mutatedRoot}' while it is borrowed.", assign.Target.Span);
                 return null;
             }
 
@@ -960,6 +1056,19 @@ public static class SemanticAnalyzer
             if (assign.Operator is null)
             {
                 ConsumeValue(coerced);
+                if (target.Type.IsBorrow && target is TypedName borrowTarget && OriginOf(coerced) is { } origin)
+                {
+                    var targetDepth = _varDepth.TryGetValue(borrowTarget.Name, out var td) ? td : -1;
+                    if (origin.TargetScopeDepth > targetDepth)
+                    {
+                        Error(BorrowError, $"Borrow assigned to '{borrowTarget.Name}' does not live long enough.", assign.Span);
+                        return null;
+                    }
+                    RemoveBorrowsFor(borrowTarget.Name);
+                    _borrowOrigins[borrowTarget.Name] = origin;
+                    if (origin.TargetScopeDepth >= 0)
+                        _activeBorrows.Add(new ActiveBorrow(borrowTarget.Name, origin.TargetRoot, origin.IsMutable));
+                }
                 if (target is TypedName lhsName)
                 {
                     if (!(targetWasMoved && coerced is TypedName rhsName && rhsName.Name == lhsName.Name))
@@ -996,7 +1105,14 @@ public static class SemanticAnalyzer
 
             var coercedReturn = value is null ? null : Coerce(value, returnType);
             if (coercedReturn is not null)
+            {
                 ConsumeValue(coercedReturn);
+                if (coercedReturn.Type.IsBorrow && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
+                {
+                    Error(BorrowError, "Cannot return a borrow to a local variable.", ret.Span);
+                    return null;
+                }
+            }
             return new TypedReturn(coercedReturn, ret.Span);
         }
 
@@ -1065,7 +1181,9 @@ public static class SemanticAnalyzer
                 foreach (var name in outerAdded)
                 {
                     _scope.Remove(name);
+                    _varDepth.Remove(name);
                     _moved.Remove(name);
+                    RemoveBorrowsFor(name);
                 }
             }
         }
@@ -1112,7 +1230,9 @@ public static class SemanticAnalyzer
                 foreach (var name in added)
                 {
                     _scope.Remove(name);
+                    _varDepth.Remove(name);
                     _moved.Remove(name);
+                    RemoveBorrowsFor(name);
                 }
             }
         }
@@ -1129,7 +1249,9 @@ public static class SemanticAnalyzer
             foreach (var name in added)
             {
                 _scope.Remove(name);
+                _varDepth.Remove(name);
                 _moved.Remove(name);
+                RemoveBorrowsFor(name);
             }
             return typed;
         }
@@ -1218,6 +1340,12 @@ public static class SemanticAnalyzer
                 case UnaryExpression unary:
                     return Negate(unary);
 
+                case BorrowExpression borrow:
+                    return Borrow(borrow);
+
+                case DerefExpression deref:
+                    return Deref(deref);
+
                 case TryExpression tryExpr:
                     return Try(tryExpr, allowVoid);
 
@@ -1277,6 +1405,62 @@ public static class SemanticAnalyzer
                 default:
                     throw new ArgumentOutOfRangeException(nameof(expression), expression.GetType().Name, null);
             }
+        }
+
+        private TypedExpression Borrow(BorrowExpression borrow)
+        {
+            var operand = Infer(borrow.Operand, allowVoid: false);
+            if (operand is TypedError)
+                return operand;
+            if (operand is not (TypedName or TypedField or TypedIndex or TypedDeref))
+            {
+                Error(BorrowError, "Cannot borrow a temporary value; operand must be a variable, field, or array element.", borrow.Operand.Span);
+                return new TypedError(borrow.Span);
+            }
+            if (operand.Type.IsBorrow)
+            {
+                Error(BorrowError, "Nested borrow expressions are not supported.", borrow.Span);
+                return new TypedError(borrow.Span);
+            }
+            if (operand is TypedField or TypedIndex && !operand.Type.IsStruct && !operand.Type.IsArray)
+            {
+                Error(BorrowError, "Borrowing individual scalar fields or array elements is not yet supported in M4.", borrow.Span);
+                return new TypedError(borrow.Span);
+            }
+            var root = RootNameOf(operand);
+            if (borrow.IsMutable)
+            {
+                if (IsThroughReadOnlyBorrow(operand) || (isConst && IsOnSelf(operand)))
+                {
+                    Error(BorrowViolation, "Cannot take a mutable borrow of a read-only value.", borrow.Span);
+                    return new TypedError(borrow.Span);
+                }
+                if (root is not null && HasActiveBorrow(root))
+                {
+                    Error(BorrowViolation, $"Cannot mutably borrow '{root}' while it is already borrowed.", borrow.Span);
+                    return new TypedError(borrow.Span);
+                }
+            }
+            else if (root is not null && HasActiveBorrow(root, mutableOnly: true))
+            {
+                Error(BorrowViolation, $"Cannot borrow '{root}' while it is mutably borrowed.", borrow.Span);
+                return new TypedError(borrow.Span);
+            }
+
+            return new TypedBorrow(operand, borrow.IsMutable, LumenType.Borrow(operand.Type, borrow.IsMutable), borrow.Span);
+        }
+
+        private TypedExpression Deref(DerefExpression deref)
+        {
+            var operand = Infer(deref.Operand, allowVoid: false);
+            if (operand is TypedError)
+                return operand;
+            if (!operand.Type.IsBorrow)
+            {
+                Error(TypeMismatch, $"Cannot dereference non-borrow type '{operand.Type}'.", deref.Operand.Span);
+                return new TypedError(deref.Span);
+            }
+            return new TypedDeref(operand, operand.Type.InnerType!, deref.Span);
         }
 
         private TypedExpression Try(TryExpression tryExpr, bool allowVoid)
@@ -1474,9 +1658,9 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct || argument.Type.IsInterface)
+                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow)
                 {
-                    Error(StructNotSupported, "Cannot print a struct or interface value.", call.Span);
+                    Error(StructNotSupported, "Cannot print a struct, interface, or borrow value.", call.Span);
                     return new TypedError(call.Span);
                 }
                 if (argument.Type.IsArray || argument.Type.Kind == TypeKind.ErrorValue
@@ -1548,6 +1732,19 @@ public static class SemanticAnalyzer
                     return arg;
                 })
                 .ToList();
+            for (var i = 0; i < arguments.Count; i++)
+            {
+                if (!arguments[i].Type.IsBorrow) continue;
+                var originI = OriginOf(arguments[i]);
+                if (originI is null) continue;
+                for (var j = i + 1; j < arguments.Count; j++)
+                {
+                    if (!arguments[j].Type.IsBorrow) continue;
+                    var originJ = OriginOf(arguments[j]);
+                    if (originJ is not null && originI.TargetRoot == originJ.TargetRoot && (originI.IsMutable || originJ.IsMutable))
+                        Error(BorrowViolation, $"Conflicting borrows of '{originI.TargetRoot}' in the same call.", span);
+                }
+            }
             if (receiver is not null)
                 arguments.Insert(0, receiver);
 
@@ -1583,14 +1780,15 @@ public static class SemanticAnalyzer
                 return new TypedTypeQuery(target, member.Member, [], propertyType, member.Span);
             }
 
-            var index = target.Type.Struct?.FieldIndex(member.Member) ?? -1;
+            var structType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            var index = structType.Struct?.FieldIndex(member.Member) ?? -1;
             if (index < 0)
             {
                 Error(UnknownField, $"Type '{target.Type}' has no field '{member.Member}'.", member.Span);
                 return new TypedError(member.Span);
             }
 
-            var field = target.Type.Struct!.Fields[index];
+            var field = structType.Struct!.Fields[index];
             return field.Type.Kind == TypeKind.Error
                 ? new TypedError(member.Span)
                 : new TypedField(target, index, field.Type, member.Span);
@@ -1691,7 +1889,8 @@ public static class SemanticAnalyzer
                     : new TypedInterfaceCall(target, call.Method, arguments, interfaceMethod.ReturnType, call.Span);
             }
 
-            if (target.Type.Struct is not { } info)
+            var targetStructType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            if (targetStructType.Struct is not { } info)
             {
                 Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
                 return new TypedError(call.Span);
@@ -1715,6 +1914,18 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
+            if (!method.IsConst && IsThroughReadOnlyBorrow(target))
+            {
+                Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (!method.IsConst && !target.Type.IsBorrow && RootNameOf(target) is { } receiverRoot && HasActiveBorrow(receiverRoot))
+            {
+                Error(BorrowViolation, $"Cannot call a non-const method on '{receiverRoot}' while it is borrowed.", call.Span);
+                return new TypedError(call.Span);
+            }
+
             if (isConst && IsOnSelf(target) && !method.IsConst)
             {
                 Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
@@ -1723,7 +1934,7 @@ public static class SemanticAnalyzer
 
             // Non-const receivers are passed by reference and must be addressable places.
             // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-            if (target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
+            if (!target.Type.IsBorrow && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
             {
                 Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
                 return new TypedError(call.Span);
@@ -1813,13 +2024,14 @@ public static class SemanticAnalyzer
             if (target is TypedError || index is TypedError)
                 return new TypedError(expression.Span);
 
-            if (!target.Type.IsArray)
+            var arrayType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            if (!arrayType.IsArray)
             {
                 Error(TypeMismatch, $"Cannot index value of type '{target.Type}'.", expression.Target.Span);
                 return new TypedError(expression.Span);
             }
 
-            return new TypedIndex(target, index, target.Type.ElementType!, expression.Span);
+            return new TypedIndex(target, index, arrayType.ElementType!, expression.Span);
         }
 
         private static bool IsOnSelf(TypedExpression expression) => expression switch
@@ -1860,9 +2072,9 @@ public static class SemanticAnalyzer
             var elementType = Finalize(template).Type;
             if (elementType.Kind == TypeKind.Error)
                 return new TypedError(array.Span);
-            if (elementType.IsInterface || elementType.IsErrorUnion)
+            if (elementType.IsInterface || elementType.IsErrorUnion || elementType.IsBorrow)
             {
-                Error(StructNotSupported, "Array elements cannot have interface or error union types.", template.Span);
+                Error(StructNotSupported, "Array elements cannot have interface, error union, or borrow types.", template.Span);
                 return new TypedError(array.Span);
             }
 
@@ -1883,9 +2095,9 @@ public static class SemanticAnalyzer
 
             if (target.IsErrorUnion)
             {
-                if (target.PayloadType!.NeedsDrop)
+                if (target.PayloadType!.NeedsDrop || target.PayloadType.IsBorrow)
                 {
-                    Error(StructNotSupported, $"Error unions cannot hold owning type '{target.PayloadType}' with 'deinit'.", expression.Span);
+                    Error(StructNotSupported, $"Error unions cannot hold '{target.PayloadType}'.", expression.Span);
                     return new TypedError(expression.Span);
                 }
                 if (expression is TypedErrorValue errorValue)
@@ -1905,9 +2117,9 @@ public static class SemanticAnalyzer
             {
                 expression = Finalize(expression);
                 if (expression is TypedError) return expression;
-                if (expression.Type.NeedsDrop)
+                if (expression.Type.NeedsDrop || expression.Type.IsBorrow)
                 {
-                    Error(StructNotSupported, $"Interfaces cannot hold owning type '{expression.Type}' with 'deinit'.", expression.Span);
+                    Error(StructNotSupported, $"Interfaces cannot hold '{expression.Type}'.", expression.Span);
                     return new TypedError(expression.Span);
                 }
                 if (Implements(expression.Type, interfaceInfo))
@@ -1915,6 +2127,9 @@ public static class SemanticAnalyzer
                 Error(TypeMismatch, $"Cannot convert {expression.Type} to '{target}'.", expression.Span);
                 return new TypedError(expression.Span);
             }
+
+            if (target.IsBorrow && expression.Type.IsBorrow && !target.IsMutable && expression.Type.IsMutable && target.InnerType == expression.Type.InnerType)
+                return expression;
 
             if (expression is TypedArrayLiteral array && target.IsArray)
             {

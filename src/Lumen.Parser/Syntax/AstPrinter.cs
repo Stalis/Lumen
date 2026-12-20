@@ -56,6 +56,8 @@ public static class AstPrinter
         StringLiteral e => e.Text,
         NameExpression e => e.Name,
         UnaryExpression e => $"({Symbol(e.Operator)} {Print(e.Operand)})",
+        BorrowExpression e => $"({(e.IsMutable ? "&mut" : "&")} {Print(e.Operand)})",
+        DerefExpression e => $"(* {Print(e.Operand)})",
         TryExpression e => $"(try {Print(e.Operand)})",
         CatchExpression e => $"(catch {Print(e.Target)} {Print(e.Fallback)})",
         CatchStatement s => $"(catch {Print(s.Target)}{(s.ErrorName is null ? "" : $" ({s.ErrorName})")} (block{string.Concat(s.Body.Select(b => " " + Print(b)))}))",
@@ -71,6 +73,7 @@ public static class AstPrinter
         NamedTypeSyntax n => n.Name,
         ArrayTypeSyntax a => $"[{Print(a.Length)}]{FormatType(a.Element)}",
         ErrorUnionTypeSyntax e => $"!{FormatType(e.Payload)}",
+        BorrowTypeSyntax b => $"{(b.IsMutable ? "&mut " : "&")}{FormatType(b.Target)}",
         CallTypeSyntax c => $"{c.Callee}({string.Join(" ", c.Arguments.Select(Print))})",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type.GetType().Name, null),
     };

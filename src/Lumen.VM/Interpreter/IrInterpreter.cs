@@ -239,6 +239,15 @@ public static class IrInterpreter
             case Opcode.NewStruct:
                 registers[i.Dst.Index] = AllocArena(runtime, new long[i.Constant]);
                 break;
+            case Opcode.NewRef:
+                registers[i.Dst.Index] = AllocArena(runtime, [registers[i.A.Index]]);
+                break;
+            case Opcode.LoadRef:
+                registers[i.Dst.Index] = GetLive(runtime, registers[i.A.Index], i.Span)[0];
+                break;
+            case Opcode.StoreRef:
+                GetLive(runtime, registers[i.A.Index], i.Span)[0] = registers[i.B.Index];
+                break;
             case Opcode.LoadField:
                 registers[i.Dst.Index] = GetLive(runtime, registers[i.A.Index], i.Span)[i.Constant];
                 break;

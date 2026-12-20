@@ -32,7 +32,8 @@ public static class IrLowerer
                 indexMap[i] = -1;
         }
 
-        var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
+        var mainBorrowedScalars = CollectBorrowedScalars(program.TopLevel);
+        var main = new Builder("main", program, parameters: [], hasSelf: false, isDestructor: false, mainBorrowedScalars, strings, stringIndices, types, typeIndices, indexMap, isComptime: false);
         foreach (var statement in program.TopLevel)
             main.Statement(statement);
         main.DropCurrentScope(program.TopLevel.Count > 0 ? program.TopLevel[^1].Span : default);
@@ -44,7 +45,8 @@ public static class IrLowerer
             if (!includeComptime && function.IsComptime)
                 continue;
             var isDestructor = function.HasSelf && function.Name.EndsWith(".deinit", StringComparison.Ordinal);
-            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
+            var borrowedScalars = CollectBorrowedScalars(function.Body);
+            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.DropAllScopes(function.Span);
@@ -101,6 +103,8 @@ public static class IrLowerer
                 case TypedCatch c: VisitExpression(c.Target); VisitExpression(c.Fallback); break;
                 case TypedMakeType mt: foreach (var v in mt.CapturedValues) VisitExpression(v); break;
                 case TypedTypeQuery tq: VisitExpression(tq.Target); foreach (var a in tq.Arguments) VisitExpression(a); break;
+                case TypedBorrow br: VisitExpression(br.Operand); break;
+                case TypedDeref dr: VisitExpression(dr.Operand); break;
             }
         }
 
@@ -148,6 +152,73 @@ public static class IrLowerer
         return destructors;
     }
 
+    private static HashSet<string> CollectBorrowedScalars(IReadOnlyList<TypedStatement> statements)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+
+        void VisitExpr(TypedExpression? expr)
+        {
+            if (expr is null) return;
+            switch (expr)
+            {
+                case TypedBorrow { Operand: TypedName name } when !name.Type.IsStruct && !name.Type.IsArray && !name.Type.IsBorrow:
+                    result.Add(name.Name);
+                    break;
+                case TypedBorrow b: VisitExpr(b.Operand); break;
+                case TypedDeref d: VisitExpr(d.Operand); break;
+                case TypedUnary u: VisitExpr(u.Operand); break;
+                case TypedBinary b: VisitExpr(b.Left); VisitExpr(b.Right); break;
+                case TypedCall c: foreach (var a in c.Arguments) VisitExpr(a); break;
+                case TypedInterfaceConvert ic: VisitExpr(ic.Value); break;
+                case TypedInterfaceCall ic: VisitExpr(ic.Receiver); foreach (var a in ic.Arguments) VisitExpr(a); break;
+                case TypedField f: VisitExpr(f.Target); break;
+                case TypedStructLiteral sl: foreach (var v in sl.Values) VisitExpr(v); break;
+                case TypedArrayLiteral al: foreach (var e in al.Elements) VisitExpr(e); break;
+                case TypedIndex ix: VisitExpr(ix.Target); VisitExpr(ix.Index); break;
+                case TypedSqrt s: VisitExpr(s.Argument); break;
+                case TypedPrint p: VisitExpr(p.Argument); break;
+                case TypedErrorValue ev: VisitExpr(ev.Message); break;
+                case TypedWrapOk wo: VisitExpr(wo.Value); break;
+                case TypedTry t: VisitExpr(t.Operand); break;
+                case TypedCatch c: VisitExpr(c.Target); VisitExpr(c.Fallback); break;
+                case TypedMakeType mt: foreach (var v in mt.CapturedValues) VisitExpr(v); break;
+                case TypedTypeQuery tq: VisitExpr(tq.Target); foreach (var a in tq.Arguments) VisitExpr(a); break;
+            }
+        }
+
+        void VisitStmts(IReadOnlyList<TypedStatement> list)
+        {
+            foreach (var stmt in list)
+            {
+                switch (stmt)
+                {
+                    case TypedLet l: VisitExpr(l.Initializer); break;
+                    case TypedAssign a: VisitExpr(a.Target); VisitExpr(a.Value); break;
+                    case TypedReturn r: VisitExpr(r.Value); break;
+                    case TypedIf i:
+                        VisitExpr(i.Condition);
+                        VisitStmts(i.ThenBody);
+                        if (i.ElseBody is not null) VisitStmts(i.ElseBody);
+                        break;
+                    case TypedLoop lp:
+                        if (lp.Init is not null) VisitStmts([lp.Init]);
+                        VisitExpr(lp.Condition);
+                        if (lp.Step is not null) VisitStmts([lp.Step]);
+                        VisitStmts(lp.Body);
+                        break;
+                    case TypedCatchStatement cs:
+                        VisitExpr(cs.Target);
+                        VisitStmts(cs.Body);
+                        break;
+                    case TypedExpressionStatement es: VisitExpr(es.Expression); break;
+                }
+            }
+        }
+
+        VisitStmts(statements);
+        return result;
+    }
+
     private sealed class Builder
     {
         private readonly string _name;
@@ -164,6 +235,8 @@ public static class IrLowerer
         private readonly List<LumenType> _types = [];
         private sealed record ScopeEntry(string Name, Register Value, LumenType Type, Register? LiveFlag);
 
+        private readonly HashSet<string> _borrowedScalars;
+        private readonly Dictionary<string, Register> _refCells = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Register> _scope = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ScopeEntry> _entries = new(StringComparer.Ordinal);
         private readonly List<List<ScopeEntry>> _scopes = [[]];
@@ -175,6 +248,7 @@ public static class IrLowerer
             IReadOnlyList<TypedParameter> parameters,
             bool hasSelf,
             bool isDestructor,
+            HashSet<string> borrowedScalars,
             List<string> strings,
             Dictionary<string, int> stringIndices,
             List<LumenType> typesList,
@@ -185,6 +259,7 @@ public static class IrLowerer
             _name = name;
             _program = program;
             _parameterCount = parameters.Count;
+            _borrowedScalars = borrowedScalars;
             _isComptime = isComptime;
             _strings = strings;
             _stringIndices = stringIndices;
@@ -196,6 +271,12 @@ public static class IrLowerer
                 var parameter = parameters[idx];
                 var reg = NewRegister(parameter.Name, parameter.Type);
                 _scope[parameter.Name] = reg;
+                if (_borrowedScalars.Contains(parameter.Name) && !parameter.Type.IsStruct && !parameter.Type.IsArray && !parameter.Type.IsBorrow)
+                {
+                    var cell = NewRegister(null, parameter.Type);
+                    Emit(Opcode.NewRef, cell, reg, default, 0, default);
+                    _refCells[parameter.Name] = cell;
+                }
                 Register? flag = null;
                 if (!isDestructor && !(hasSelf && idx == 0) && parameter.Type.NeedsDrop)
                 {
@@ -251,6 +332,7 @@ public static class IrLowerer
             {
                 _scope.Remove(entry.Name);
                 _entries.Remove(entry.Name);
+                _refCells.Remove(entry.Name);
             }
         }
 
@@ -262,7 +344,14 @@ public static class IrLowerer
                     var value = Value(let.Initializer);
                     var variable = NewRegister(let.Name, let.Initializer.Type);
                     _scope[let.Name] = variable;
-                    Emit(Opcode.Copy, variable, value, default, 0, let.Span);
+                    if (_borrowedScalars.Contains(let.Name) && !let.Initializer.Type.IsStruct && !let.Initializer.Type.IsArray && !let.Initializer.Type.IsBorrow)
+                    {
+                        var cell = NewRegister(null, let.Initializer.Type);
+                        Emit(Opcode.NewRef, cell, value, default, 0, let.Span);
+                        _refCells[let.Name] = cell;
+                    }
+                    else
+                        Emit(Opcode.Copy, variable, value, default, 0, let.Span);
                     Register? flag = null;
                     if (let.Initializer.Type.NeedsDrop)
                     {
@@ -354,6 +443,20 @@ public static class IrLowerer
             switch (assign.Target)
             {
                 case TypedName name:
+                    if (_refCells.TryGetValue(name.Name, out var nameCell))
+                    {
+                        var rhs = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
+                        if (assign.Operator is { } cellOp)
+                        {
+                            var current = NewRegister(null, name.Type);
+                            Emit(Opcode.LoadRef, current, nameCell, default, 0, assign.Span);
+                            var updated = NewRegister(null, name.Type);
+                            Emit(OpcodeOf(cellOp), updated, current, rhs, 0, assign.Span);
+                            rhs = updated;
+                        }
+                        Emit(Opcode.StoreRef, default, nameCell, rhs, 0, assign.Span);
+                        break;
+                    }
                     var variable = _scope[name.Name];
                     var value = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } op)
@@ -369,6 +472,20 @@ public static class IrLowerer
                         else
                             Emit(Opcode.Copy, variable, value, default, 0, assign.Span);
                     }
+                    break;
+
+                case TypedDeref deref:
+                    var targetCell = Expression(deref.Operand)!.Value;
+                    var derefValue = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
+                    if (assign.Operator is { } derefOp)
+                    {
+                        var current = NewRegister(null, deref.Type);
+                        Emit(Opcode.LoadRef, current, targetCell, default, 0, assign.Span);
+                        var updated = NewRegister(null, deref.Type);
+                        Emit(OpcodeOf(derefOp), updated, current, derefValue, 0, assign.Span);
+                        derefValue = updated;
+                    }
+                    Emit(Opcode.StoreRef, default, targetCell, derefValue, 0, assign.Span);
                     break;
 
                 case TypedField field:
@@ -561,7 +678,28 @@ public static class IrLowerer
                     return str;
 
                 case TypedName name:
+                    if (_refCells.TryGetValue(name.Name, out var loadedCell))
+                    {
+                        var loadedScalar = NewRegister(null, name.Type);
+                        Emit(Opcode.LoadRef, loadedScalar, loadedCell, default, 0, name.Span);
+                        return loadedScalar;
+                    }
                     return _scope[name.Name];
+
+                case TypedBorrow borrow:
+                    if (borrow.Operand is TypedName borrowedName && _refCells.TryGetValue(borrowedName.Name, out var borrowedCell))
+                        return borrowedCell;
+                    if (borrow.Operand is TypedDeref borrowedDeref)
+                        return Expression(borrowedDeref.Operand)!.Value;
+                    return Expression(borrow.Operand)!.Value;
+
+                case TypedDeref deref:
+                    var ptr = Expression(deref.Operand)!.Value;
+                    if (deref.Type.IsStruct || deref.Type.IsArray)
+                        return ptr;
+                    var derefLoaded = NewRegister(null, deref.Type);
+                    Emit(Opcode.LoadRef, derefLoaded, ptr, default, 0, deref.Span);
+                    return derefLoaded;
 
                 case TypedUnary unary:
                     var operand = Expression(unary.Operand)!.Value;

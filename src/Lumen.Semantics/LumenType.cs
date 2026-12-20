@@ -7,6 +7,7 @@ public enum TypeKind
     Interface,
     Array,
     ErrorUnion,
+    Borrow,
     MetaType,
     Bool,
     String,
@@ -73,6 +74,8 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public LumenType? ElementType { get; init; }
     public int ArrayLength { get; init; }
     public LumenType? PayloadType { get; init; }
+    public LumenType? InnerType { get; init; }
+    public bool IsMutable { get; init; }
 
     public static readonly LumenType I8 = new("i8", TypeKind.Int, 8, true);
     public static readonly LumenType I16 = new("i16", TypeKind.Int, 16, true);
@@ -101,12 +104,16 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static LumenType ErrorUnion(LumenType payload) =>
         new($"!{payload.Name}", TypeKind.ErrorUnion) { PayloadType = payload };
 
+    public static LumenType Borrow(LumenType inner, bool isMutable) =>
+        new(isMutable ? $"&mut {inner.Name}" : $"&{inner.Name}", TypeKind.Borrow) { InnerType = inner, IsMutable = isMutable };
+
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
     public bool IsInterface => Kind == TypeKind.Interface;
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
+    public bool IsBorrow => Kind == TypeKind.Borrow;
     public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;

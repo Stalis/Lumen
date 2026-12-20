@@ -74,6 +74,9 @@ public static class IrPrinter
             Opcode.MakeType => $"{dst} = maketype({i.Constant}, [{string.Join(", ", (i.CapturedNames ?? []).Select((n, idx) => $"{n}=r{i.Args![idx].Index}"))}])",
             Opcode.TypeQuery => $"{dst} = typequery r{i.A.Index}.{i.Method}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
             Opcode.Drop => $"drop r{i.A.Index}",
+            Opcode.NewRef => $"{dst} = newref r{i.A.Index}",
+            Opcode.LoadRef => $"{dst} = loadref r{i.A.Index}",
+            Opcode.StoreRef => $"storeref r{i.A.Index} = r{i.B.Index}",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

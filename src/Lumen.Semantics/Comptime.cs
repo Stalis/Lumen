@@ -113,6 +113,15 @@ internal sealed class ComptimeContext(
                 }
                 return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload);
 
+            case BorrowTypeSyntax borrow:
+                var inner = ResolveType(borrow.Target, env);
+                if (inner.IsBorrow)
+                {
+                    Report(SemanticAnalyzer.TypeMismatch, "Nested borrow types are not supported.", borrow.Target.Span);
+                    return LumenType.Error;
+                }
+                return inner.Kind == TypeKind.Error ? LumenType.Error : LumenType.Borrow(inner, borrow.IsMutable);
+
             case CallTypeSyntax call:
                 var evaluated = EvaluateCall(call.Callee, call.Arguments, call.Span, env);
                 if (evaluated is null)

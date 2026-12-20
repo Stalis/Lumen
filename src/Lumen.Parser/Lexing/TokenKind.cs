@@ -25,6 +25,7 @@ public enum TokenKind
     Implements,
     True,
     False,
+    Mut,
 
     // Identifiers
     Identifier,
@@ -39,6 +40,7 @@ public enum TokenKind
     EqualsEquals,
     BangEquals,
     Bang,
+    Ampersand,
     Less,
     LessEquals,
     Greater,

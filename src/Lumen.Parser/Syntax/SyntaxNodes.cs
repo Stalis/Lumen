@@ -15,6 +15,9 @@ public sealed record ArrayTypeSyntax(Expression Length, TypeSyntax Element, Text
 /// <summary>Error union type: '!Payload' (including '!void').</summary>
 public sealed record ErrorUnionTypeSyntax(TypeSyntax Payload, TextSpan Span) : TypeSyntax(Span);
 
+/// <summary>Borrow type: '&Target' or '&mut Target'.</summary>
+public sealed record BorrowTypeSyntax(TypeSyntax Target, bool IsMutable, TextSpan Span) : TypeSyntax(Span);
+
 /// <summary>Type produced by calling a compile-time function, e.g. 'Span(i32, 4)'.</summary>
 public sealed record CallTypeSyntax(string Callee, IReadOnlyList<Expression> Arguments, TextSpan Span) : TypeSyntax(Span);
 
@@ -58,6 +61,10 @@ public sealed record CatchStatement(
     TextSpan Span) : Statement(Span);
 
 public sealed record UnaryExpression(UnaryOperator Operator, Expression Operand, TextSpan Span) : Expression(Span);
+
+public sealed record BorrowExpression(Expression Operand, bool IsMutable, TextSpan Span) : Expression(Span);
+
+public sealed record DerefExpression(Expression Operand, TextSpan Span) : Expression(Span);
 
 public enum BinaryOperator
 {

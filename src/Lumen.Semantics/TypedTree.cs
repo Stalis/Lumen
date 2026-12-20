@@ -62,6 +62,10 @@ public sealed record TypedName(string Name, LumenType Type, TextSpan Span) : Typ
 
 public sealed record TypedUnary(TypedExpression Operand, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public sealed record TypedBorrow(TypedExpression Operand, bool IsMutable, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedDeref(TypedExpression Operand, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedBinary(
     BinaryOperator Operator,
     TypedExpression Left,

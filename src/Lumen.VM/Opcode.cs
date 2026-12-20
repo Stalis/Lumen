@@ -119,4 +119,13 @@ public enum Opcode
 
     /// <summary>Destroys the value in A according to its register type (calls deinit if present, drops fields/elements, frees arena entry).</summary>
     Drop,
+
+    /// <summary>Dst = handle of a new 1-slot arena cell initialized with A.</summary>
+    NewRef,
+
+    /// <summary>Dst = value stored in 1-slot arena cell A.</summary>
+    LoadRef,
+
+    /// <summary>1-slot arena cell A = B.</summary>
+    StoreRef,
 }
