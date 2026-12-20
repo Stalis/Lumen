@@ -1,3 +1,4 @@
+using Lumen.Compiler.CLI;
 using System.ComponentModel;
 using Spectre.Console;
 using Lumen.Parser;
@@ -131,29 +132,7 @@ public class RunCommand : Command<RunSettings>
 
     private static int Report(SourceText source, IReadOnlyList<Diagnostic> diagnostics)
     {
-        foreach (var d in diagnostics)
-        {
-            var (line, column) = LineAndColumn(source.Content, d.Span.Start);
-            AnsiConsole.MarkupLine(
-                $"{Markup.Escape(source.FilePath)}:{line}:{column}: [red]{d.Code}[/] {Markup.Escape(d.Message)}");
-        }
-
+        DiagnosticRenderer.WriteAll(source, diagnostics);
         return 1;
-    }
-
-    private static (int Line, int Column) LineAndColumn(string text, int offset)
-    {
-        var line = 1;
-        var lineStart = 0;
-        for (var i = 0; i < Math.Min(offset, text.Length); i++)
-        {
-            if (text[i] == '\n')
-            {
-                line++;
-                lineStart = i + 1;
-            }
-        }
-
-        return (line, offset - lineStart + 1);
     }
 }

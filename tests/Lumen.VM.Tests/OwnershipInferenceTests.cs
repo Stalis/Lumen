@@ -277,4 +277,34 @@ public class OwnershipInferenceTests
             """;
         Assert.Contains(Pipeline.LowerResult(conflictMutReadSameStatement).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
     }
+
+    [Fact]
+    public void OwnershipDiagnosticsIncludeSecondaryLabelsAndHints()
+    {
+        const string useAfterMove = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+            fn take(move r: Res) {
+            }
+            let a = Res{1}
+            take(a)
+            print(a.id)
+            """;
+        var moveDiag = Assert.Single(Pipeline.LowerResult(useAfterMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+        Assert.NotNull(moveDiag.Labels);
+        Assert.Contains(moveDiag.Labels!, l => l.Message == "value moved here");
+        Assert.NotNull(moveDiag.Hint);
+
+        const string borrowConflict = """
+            let x = 1
+            let r = &mut x
+            print(x)
+            *r = 2
+            """;
+        var borrowDiag = Assert.Single(Pipeline.LowerResult(borrowConflict).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+        Assert.NotNull(borrowDiag.Labels);
+        Assert.Contains(borrowDiag.Labels!, l => l.Message == "mutable borrow created here");
+    }
 }

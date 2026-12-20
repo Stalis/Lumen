@@ -774,8 +774,14 @@ public static class SemanticAnalyzer
         _ => false,
     };
 
-    private static void Report(List<Diagnostic> diagnostics, string code, string message, TextSpan span) =>
-        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span));
+    private static void Report(
+        List<Diagnostic> diagnostics,
+        string code,
+        string message,
+        TextSpan span,
+        IReadOnlyList<DiagnosticLabel>? labels = null,
+        string? hint = null) =>
+        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, labels, hint));
 
     private static bool Implements(
         LumenType source,
@@ -830,7 +836,7 @@ public static class SemanticAnalyzer
         bool isComptime = false,
         Action<int>? enqueueCompile = null)
     {
-        private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable);
+        private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable, TextSpan Span = default);
         private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
 
         private readonly Dictionary<string, LumenType> _scope = new(StringComparer.Ordinal);
@@ -839,6 +845,7 @@ public static class SemanticAnalyzer
         private List<ActiveBorrow> _activeBorrows = [];
         private Dictionary<string, BorrowOrigin> _borrowOrigins = new(StringComparer.Ordinal);
         private HashSet<string> _moved = new(StringComparer.Ordinal);
+        private Dictionary<string, TextSpan> _movedSpans = new(StringComparer.Ordinal);
         private readonly Stack<HashSet<string>> _loopOuterVars = new();
         private bool _skipMovedCheck;
         private bool _inPlaceExpr;
@@ -923,11 +930,19 @@ public static class SemanticAnalyzer
             _ => false,
         };
 
-        private bool HasActiveBorrow(string root, string? fieldPath = null, bool? mutableOnly = null) =>
-            _activeBorrows.Any(b =>
+        private ActiveBorrow? FindActiveBorrow(string root, string? fieldPath = null, bool? mutableOnly = null) =>
+            _activeBorrows.FirstOrDefault(b =>
                 b.TargetRoot == root
                 && PathsOverlap(b.FieldPath, fieldPath)
                 && (mutableOnly is null || b.IsMutable == mutableOnly.Value));
+
+        private bool HasActiveBorrow(string root, string? fieldPath = null, bool? mutableOnly = null) =>
+            FindActiveBorrow(root, fieldPath, mutableOnly) is not null;
+
+        private static IReadOnlyList<DiagnosticLabel>? BorrowLabels(ActiveBorrow? borrow) =>
+            borrow is { Span.Length: > 0 } b
+                ? [new DiagnosticLabel(b.Span, b.IsMutable ? "mutable borrow created here" : "borrow created here")]
+                : null;
 
         private void CheckNotMutablyBorrowed(TypedExpression expr)
         {
@@ -935,8 +950,8 @@ public static class SemanticAnalyzer
                 return;
             if (PathOf(expr) is not { } path)
                 return;
-            if (HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
-                Error(BorrowViolation, $"Cannot read '{path.Root}' while it is mutably borrowed.", expr.Span);
+            if (FindActiveBorrow(path.Root, path.FieldPath, mutableOnly: true) is { } active)
+                Error(BorrowViolation, $"Cannot read '{path.Root}' while it is mutably borrowed.", expr.Span, BorrowLabels(active));
         }
 
         private BorrowOrigin? OriginOf(TypedExpression expr)
@@ -957,11 +972,11 @@ public static class SemanticAnalyzer
         {
             _borrowOrigins[borrowVar] = origin;
             if (origin.TargetScopeDepth >= 0)
-                _activeBorrows.Add(new ActiveBorrow(borrowVar, origin.TargetRoot, origin.FieldPath, origin.IsMutable));
+                _activeBorrows.Add(new ActiveBorrow(borrowVar, origin.TargetRoot, origin.FieldPath, origin.IsMutable, init.Span));
             // When reborrowing through a local/param borrow variable (e.g. &*r1 or &mut r1.f),
             // also block conflicting direct access via r1 while borrowVar is active.
             if (init is TypedBorrow b && PathOf(b.Operand) is { } direct && direct.Root != origin.TargetRoot)
-                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, b.IsMutable));
+                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, b.IsMutable, init.Span));
         }
 
         private void RemoveBorrowsFor(string varName)
@@ -1003,6 +1018,7 @@ public static class SemanticAnalyzer
                         _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar };
                 }
                 _moved.Add(src.Name);
+                _movedSpans[src.Name] = init.Span;
             }
         }
 
@@ -1014,9 +1030,9 @@ public static class SemanticAnalyzer
             {
                 if (_moved.Contains(name.Name))
                     return;
-                if (HasActiveBorrow(name.Name))
+                if (FindActiveBorrow(name.Name) is { } active)
                 {
-                    Error(BorrowError, $"Cannot move '{name.Name}' while it is borrowed.", name.Span);
+                    Error(BorrowError, $"Cannot move '{name.Name}' while it is borrowed.", name.Span, BorrowLabels(active));
                     return;
                 }
                 if (name.Name == "self" && _hasSelf)
@@ -1030,6 +1046,7 @@ public static class SemanticAnalyzer
                     return;
                 }
                 _moved.Add(name.Name);
+                _movedSpans[name.Name] = name.Span;
             }
             else if (expr is TypedField or TypedIndex or TypedDeref)
             {
@@ -1054,7 +1071,13 @@ public static class SemanticAnalyzer
             _hasSelf = true;
         }
 
-        private void Error(string code, string message, TextSpan span) => Report(diagnostics, code, message, span);
+        private void Error(
+            string code,
+            string message,
+            TextSpan span,
+            IReadOnlyList<DiagnosticLabel>? labels = null,
+            string? hint = null) =>
+            Report(diagnostics, code, message, span, labels, hint);
 
         public LumenType ExpressionType(Expression expression) => Finalize(Infer(expression, allowVoid: false)).Type;
 
@@ -1146,6 +1169,7 @@ public static class SemanticAnalyzer
                 _scope[let.Name] = type;
                 _varDepth[let.Name] = CurrentDepth;
                 _moved.Remove(let.Name);
+                _movedSpans.Remove(let.Name);
                 ConsumeValue(init);
                 if (type.IsBorrow)
                 {
@@ -1201,25 +1225,25 @@ public static class SemanticAnalyzer
 
             if (target is TypedDeref deref && !deref.Operand.Type.IsShared && !deref.Operand.Type.IsMutable)
             {
-                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span);
+                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span, hint: "use '&mut' to allow mutation");
                 return null;
             }
 
             if (target is TypedField or TypedIndex && IsThroughReadOnlyBorrow(target))
             {
-                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span);
+                Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span, hint: "use '&mut' to allow mutation");
                 return null;
             }
 
-            if (target is TypedName targetLocal && !target.Type.IsBorrow && HasActiveBorrow(targetLocal.Name))
+            if (target is TypedName targetLocal && !target.Type.IsBorrow && FindActiveBorrow(targetLocal.Name) is { } activeReassign)
             {
-                Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span);
+                Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span, BorrowLabels(activeReassign));
                 return null;
             }
 
-            if (target is TypedField or TypedIndex or TypedDeref && PathOf(target) is { } mutatedPath && HasActiveBorrow(mutatedPath.Root, mutatedPath.FieldPath))
+            if (target is TypedField or TypedIndex or TypedDeref && PathOf(target) is { } mutatedPath && FindActiveBorrow(mutatedPath.Root, mutatedPath.FieldPath) is { } activeMut)
             {
-                Error(BorrowViolation, $"Cannot mutate '{mutatedPath.Root}' while it is borrowed.", assign.Target.Span);
+                Error(BorrowViolation, $"Cannot mutate '{mutatedPath.Root}' while it is borrowed.", assign.Target.Span, BorrowLabels(activeMut));
                 return null;
             }
 
@@ -1264,7 +1288,10 @@ public static class SemanticAnalyzer
                 if (target is TypedName lhsName)
                 {
                     if (!(targetWasMoved && coerced is TypedName rhsName && rhsName.Name == lhsName.Name))
+                    {
                         _moved.Remove(lhsName.Name);
+                        _movedSpans.Remove(lhsName.Name);
+                    }
                 }
             }
             return new TypedAssign(target, assign.Operator, coerced, assign.Span);
@@ -1301,7 +1328,8 @@ public static class SemanticAnalyzer
                 ConsumeValue(coercedReturn);
                 if (coercedReturn.Type.IsBorrow && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
                 {
-                    Error(BorrowError, "Cannot return a borrow to a local variable.", ret.Span);
+                    Error(BorrowError, "Cannot return a borrow to a local variable.", ret.Span,
+                        hint: "return an owned value or wrap it in 'shared(...)' instead");
                     return null;
                 }
             }
@@ -1312,12 +1340,14 @@ public static class SemanticAnalyzer
         {
             var condition = Coerce(Infer(ifStatement.Condition, allowVoid: false), LumenType.Bool);
             var beforeMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var beforeMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
             var beforeBorrows = new List<ActiveBorrow>(_activeBorrows);
             var beforeOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
 
             var thenBody = Block(ifStatement.ThenBody);
             var thenReturns = AlwaysReturns(ifStatement.ThenBody);
             var afterThenMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var afterThenMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
             var afterThenBorrows = new List<ActiveBorrow>(_activeBorrows);
             var afterThenOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
 
@@ -1325,6 +1355,7 @@ public static class SemanticAnalyzer
             if (ifStatement.ElseBody is not null)
             {
                 _moved = new HashSet<string>(beforeMoved, StringComparer.Ordinal);
+                _movedSpans = new Dictionary<string, TextSpan>(beforeMovedSpans, StringComparer.Ordinal);
                 _activeBorrows = new List<ActiveBorrow>(beforeBorrows);
                 _borrowOrigins = new Dictionary<string, BorrowOrigin>(beforeOrigins, StringComparer.Ordinal);
                 elseBody = Block(ifStatement.ElseBody);
@@ -1336,12 +1367,15 @@ public static class SemanticAnalyzer
                 else if (!thenReturns && elseReturns)
                 {
                     _moved = afterThenMoved;
+                    _movedSpans = afterThenMovedSpans;
                     _activeBorrows = afterThenBorrows;
                     _borrowOrigins = afterThenOrigins;
                 }
                 else
                 {
                     _moved.UnionWith(afterThenMoved);
+                    foreach (var (k, v) in afterThenMovedSpans)
+                        _movedSpans.TryAdd(k, v);
                     _activeBorrows = MergeBorrows(_activeBorrows, afterThenBorrows);
                     _borrowOrigins = MergeOrigins(_borrowOrigins, afterThenOrigins);
                 }
@@ -1349,11 +1383,14 @@ public static class SemanticAnalyzer
             else
             {
                 _moved = beforeMoved;
+                _movedSpans = beforeMovedSpans;
                 _activeBorrows = beforeBorrows;
                 _borrowOrigins = beforeOrigins;
                 if (!thenReturns)
                 {
                     _moved.UnionWith(afterThenMoved);
+                    foreach (var (k, v) in afterThenMovedSpans)
+                        _movedSpans.TryAdd(k, v);
                     _activeBorrows = MergeBorrows(_activeBorrows, afterThenBorrows);
                     _borrowOrigins = MergeOrigins(_borrowOrigins, afterThenOrigins);
                 }
@@ -1401,6 +1438,7 @@ public static class SemanticAnalyzer
                     _scope.Remove(name);
                     _varDepth.Remove(name);
                     _moved.Remove(name);
+                    _movedSpans.Remove(name);
                     RemoveBorrowsFor(name);
                 }
             }
@@ -1474,6 +1512,7 @@ public static class SemanticAnalyzer
                 _scope.Remove(name);
                 _varDepth.Remove(name);
                 _moved.Remove(name);
+                _movedSpans.Remove(name);
                 RemoveBorrowsFor(name);
             }
             return typed;
@@ -1552,12 +1591,16 @@ public static class SemanticAnalyzer
 
                     if (!_skipMovedCheck && _moved.Contains(name.Name))
                     {
-                        Error(UseAfterMove, $"Use of moved value '{name.Name}'.", name.Span);
+                        IReadOnlyList<DiagnosticLabel>? labels = _movedSpans.TryGetValue(name.Name, out var movedAt) && movedAt.Length > 0
+                            ? [new DiagnosticLabel(movedAt, "value moved here")]
+                            : null;
+                        var hint = !type.IsBorrow ? $"pass '&{name.Name}' to borrow instead of moving" : null;
+                        Error(UseAfterMove, $"Use of moved value '{name.Name}'.", name.Span, labels, hint);
                         return new TypedError(name.Span);
                     }
 
-                    if (!_skipMovedCheck && !_inPlaceExpr && HasActiveBorrow(name.Name, null, mutableOnly: true))
-                        Error(BorrowViolation, $"Cannot read '{name.Name}' while it is mutably borrowed.", name.Span);
+                    if (!_skipMovedCheck && !_inPlaceExpr && FindActiveBorrow(name.Name, null, mutableOnly: true) is { } activeRead)
+                        Error(BorrowViolation, $"Cannot read '{name.Name}' while it is mutably borrowed.", name.Span, BorrowLabels(activeRead));
 
                     return type.Kind == TypeKind.Error
                         ? new TypedError(name.Span)
@@ -1674,15 +1717,15 @@ public static class SemanticAnalyzer
                         Error(BorrowViolation, "Cannot take a mutable borrow of a read-only value.", borrow.Span);
                         return new TypedError(borrow.Span);
                     }
-                    if (HasActiveBorrow(path.Root, path.FieldPath))
+                    if (FindActiveBorrow(path.Root, path.FieldPath) is { } activeMutBorrow)
                     {
-                        Error(BorrowViolation, $"Cannot mutably borrow '{path.Root}' while it is already borrowed.", borrow.Span);
+                        Error(BorrowViolation, $"Cannot mutably borrow '{path.Root}' while it is already borrowed.", borrow.Span, BorrowLabels(activeMutBorrow));
                         return new TypedError(borrow.Span);
                     }
                 }
-                else if (HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
+                else if (FindActiveBorrow(path.Root, path.FieldPath, mutableOnly: true) is { } activeReadBorrow)
                 {
-                    Error(BorrowViolation, $"Cannot borrow '{path.Root}' while it is mutably borrowed.", borrow.Span);
+                    Error(BorrowViolation, $"Cannot borrow '{path.Root}' while it is mutably borrowed.", borrow.Span, BorrowLabels(activeReadBorrow));
                     return new TypedError(borrow.Span);
                 }
             }
@@ -2267,7 +2310,8 @@ public static class SemanticAnalyzer
 
             if (!method.IsConst && IsThroughReadOnlyBorrow(target))
             {
-                Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span);
+                Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span,
+                    hint: "use '&mut' to allow calling mutating methods");
                 return new TypedError(call.Span);
             }
 
