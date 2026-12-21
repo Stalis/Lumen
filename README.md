@@ -4,7 +4,7 @@
 
 Lumen is an experimental, statically typed programming language exploring ownership inference, deterministic resource management, and compile-time programming. It aims to make everyday resource management automatic while keeping explicit control available when it matters.
 
-> **Early prototype:** the language and its semantics are evolving. The current implementation runs programs through an IR interpreter; native compilation without a mandatory .NET runtime is a project goal, not an implemented backend.
+> **Early prototype:** the language and its semantics are evolving. Programs normally run through an IR interpreter; an experimental C++ backend compiles a small integer-only subset to native executables.
 
 ## A glimpse of Lumen
 
@@ -34,6 +34,11 @@ The example prints `50`. To inspect a program instead of running it, use `--dump
 dotnet run --project src/Lumen.Compiler.CLI --no-build -- run examples/01_basics.lumen --dump ir
 ```
 
+To build the integer-only example with a C++23 compiler (`c++`, or the executable
+named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI -- build examples/01_basics.lumen`.
+It writes `build/01_basics.cpp` and a native executable to `build/`. See
+[the backend limitations](docs/cpp-backend.md).
+
 Run the compiler's .NET test suite and the Lumen example tests with:
 
 ```sh
@@ -48,7 +53,8 @@ archives for Linux x64, Windows x64, and macOS on Apple Silicon and Intel. To
 install the managed tool, download the `.nupkg` into a local directory and run
 `dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
 The managed tool requires a compatible .NET 11 runtime. NativeAOT compiles the
-Lumen CLI itself; Lumen programs still run in the IR interpreter.
+Lumen CLI itself; `lumen run` uses the IR interpreter, while `lumen build`
+supports the experimental native subset described above.
 
 The [CI and release guide](docs/ci-release.md) describes the required service
 configuration and release process.
