@@ -1,5 +1,7 @@
 using Lumen.Compiler.CLI;
 using System.CommandLine;
+using System.ComponentModel;
+using System.Diagnostics;
 using Spectre.Console;
 using Lumen.Parser;
 using Lumen.Parser.Parsing;
@@ -9,9 +11,10 @@ using Lumen.VM;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
 using Lumen.VM.Lowering;
+using Lumen.VM.Native;
 
-var buildFile = new Argument<string>("file") { Description = "The file or folder to build" };
-var build = new Command("build", "Builds the specified file or folder.");
+var buildFile = new Argument<string>("file") { Description = "The Lumen source file to build" };
+var build = new Command("build", "Builds a Lumen source file using the experimental C++ backend.");
 build.Arguments.Add(buildFile);
 build.SetAction(result => BuildCommand.Execute(result.GetRequiredValue(buildFile)));
 
@@ -37,29 +40,68 @@ public static class BuildCommand
 {
     public static int Execute(string filePath)
     {
-        // Styled text with markup
-        AnsiConsole.MarkupLine("[bold blue]Welcome[/] to [green]Spectre.Console[/]!");
-  
-        AnsiConsole.MarkupLine($"You tried to build [green]{Markup.Escape(filePath)}[/]!");
-        
-        // A simple table
-        var table = new Table()
-                    .AddColumn("Feature")
-                    .AddColumn("Description")
-                    .AddRow("[green]Markup[/]", "Rich text with colors and styles")
-                    .AddRow("[blue]Tables[/]", "Structured data display")
-                    .AddRow("[yellow]Progress[/]", "Spinners and progress bars");
-        AnsiConsole.Write(table);
-  
-        // Status spinner for work
-        AnsiConsole.Status()
-                   .Start("Processing...", ctx =>
-                   {
-                       Thread.Sleep(2500);
-                   });
-  
-        AnsiConsole.MarkupLine("[green]Done![/]");
-        
+        if (!File.Exists(filePath))
+        {
+            AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
+            return 1;
+        }
+
+        var source = new SourceText(filePath, File.ReadAllText(filePath));
+        var loaded = ModuleLoader.Load(source);
+        if (loaded.Program is not { } program)
+        {
+            DiagnosticRenderer.WriteAll(loaded.Sources, source, loaded.Diagnostics);
+            return 1;
+        }
+        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
+        if (analyzed.Program is not { } typed)
+        {
+            DiagnosticRenderer.WriteAll(loaded.Sources, source, analyzed.Diagnostics);
+            return 1;
+        }
+        var emitted = CppEmitter.Emit(IrLowerer.Lower(typed));
+        if (emitted.Source is not { } cpp)
+        {
+            DiagnosticRenderer.WriteAll(loaded.Sources, source, emitted.Diagnostics);
+            return 1;
+        }
+
+        var outputDirectory = Path.GetFullPath("build");
+        Directory.CreateDirectory(outputDirectory);
+        var name = Path.GetFileNameWithoutExtension(filePath);
+        var cppPath = Path.Combine(outputDirectory, name + ".cpp");
+        var executable = Path.Combine(outputDirectory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        var temporaryExecutable = Path.Combine(outputDirectory, $".{name}-{Guid.NewGuid():N}.tmp" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        File.WriteAllText(cppPath, cpp);
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("CXX") ?? "c++") { UseShellExecute = false };
+        start.ArgumentList.Add("-std=c++23");
+        start.ArgumentList.Add(cppPath);
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add(temporaryExecutable);
+        try
+        {
+            using var compiler = Process.Start(start);
+            if (compiler is null)
+            {
+                AnsiConsole.MarkupLine("[red]error:[/] could not start C++ compiler.");
+                return 1;
+            }
+            compiler.WaitForExit();
+            if (compiler.ExitCode != 0)
+                return 1;
+            File.Move(temporaryExecutable, executable, overwrite: true);
+        }
+        catch (Win32Exception ex)
+        {
+            AnsiConsole.MarkupLine($"[red]error:[/] cannot start C++ compiler: {Markup.Escape(ex.Message)}");
+            return 1;
+        }
+        finally
+        {
+            if (File.Exists(temporaryExecutable))
+                File.Delete(temporaryExecutable);
+        }
+        AnsiConsole.MarkupLine($"Built [green]{Markup.Escape(executable)}[/]");
         return 0;
     }
 }

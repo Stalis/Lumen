@@ -24,6 +24,8 @@ jobs:
       - run: dotnet restore
       - run: dotnet build --no-restore --configuration Release
       - run: dotnet test --no-build --configuration Release
+      - name: Test generated native programs
+        run: bash tests/native-smoke.sh
 
   codeql:
     runs-on: ubuntu-24.04

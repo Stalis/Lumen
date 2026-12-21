@@ -158,8 +158,8 @@ flowchart TD
     Ownership --> Lowering[Memory lowering]
     Lowering --> IR[Lowered IR]
     IR --> Interpreter[IR interpreter]
-    IR --> C[C backend]
-    C --> Native[Clang / GCC → native binary]
+    IR --> C[Experimental C++23 backend]
+    C --> Native[C++ compiler → native binary]
     IR -. future .-> LLVM[LLVM backend]
     HIR -. compile-time evaluation .-> CT[Compile-time interpreter / type API]
     CT -. specialization / type generation .-> HIR
@@ -179,7 +179,7 @@ This is the target architecture. Compile-time evaluation may run through the sha
 | IR interpreter | Reference execution, memory-model diagnostics, basis for compile-time execution |
 | Native backend | Generating executable code from already-resolved IR |
 
-The backend must not re-decide ownership semantics. C11 code generation compiled with Clang or GCC is proposed for the first native backend; LLVM is considered a later stage rather than a required initial dependency.
+The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [cpp-backend.md](cpp-backend.md) for implemented operations and limitations.
 
 ## 5. Technology Stack
 
@@ -193,7 +193,7 @@ The backend must not re-decide ownership semantics. C11 code generation compiled
 | System.CommandLine | CLI commands | In use |
 | Verify / FsCheck | Snapshot and property-based tests | Candidates |
 | Custom IR and interpreter | Execution and semantics verification | Planned |
-| C11 / Clang | First native backend and minimal runtime | Proposed |
+| C++23 | First native backend | Experimental integer-only slice |
 | LLVM / LLVMSharp | Alternative backend | Future |
 
 The current status reflects prior discussion rather than a repository inspection. Package versions and candidate compatibility should be verified separately when added.
@@ -226,7 +226,7 @@ A full VM, memory management, or native backend is not required for this vertica
 | M3 — IR & Interpreter | HIR, MIR, CFG, IR interpreter | Programs run through IR and a textual dump is available |
 | M4 — Explicit Ownership | Structs, RAII, move, unique, borrow, lifetime checking | Destructors run properly; use-after-move and dangling borrow are rejected |
 | M5 — Inferred Ownership | Ownership inference, escape/liveness analysis, shared/weak | A subset of programs needs no ownership annotations; decisions are inspectable |
-| M6 — Native Compilation | C backend, native runtime, basic C FFI | Native programs run without .NET and match the interpreter's behavior |
+| M6 — Native Compilation | C++ backend, native runtime, basic C FFI | Native programs run without .NET and match the interpreter's behavior |
 | M7 — Type System & Comptime | Structural interfaces, const methods, metadata, type parameterization and generation | Basic compile-time functions and type specializations work |
 | M8 — Standard Library | Strings, collections, IO, allocators | Basic applications can be written in Lumen without significant external wrappers |
 | M9 — Toolchain | Optimization, LLVM (if needed), LSP, formatter, packages | Tooling suitable for practical experiments |
