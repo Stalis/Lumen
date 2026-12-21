@@ -6,23 +6,48 @@ written in C#; generated native programs do not require .NET.
 
 ## Pipeline
 
-1. `ModuleLoader` loads source files and invokes `Lumen.Parser` to tokenize and
-   parse them into syntax nodes with source positions and diagnostics. It resolves
-   imports and visibility and builds the program used by subsequent stages. See
-   [modules](../language/modules.md).
-2. `Lumen.Semantics` resolves names and types and checks program rules. Ownership
-   inference and borrow checking are part of semantic analysis. Compile-time
-   evaluation uses the IR executor provided by `Lumen.VM`.
-3. `IrLowerer` converts the analyzed program to IR. `IrInterpreter` executes
-   that IR, including explicit resource operations and runtime diagnostics.
+1. `ModuleLoader` (in `Lumen.Semantics`) loads source files and invokes
+   `LumenParser.ParseProgram` in `Lumen.Parser` (backed by Superpower's
+   `LumenTokenizer`) to produce syntax nodes with source positions and
+   diagnostics. It resolves imports and visibility, mangles non-entry module
+   declarations into `$m<id>_` namespaces, performs reachability-based
+   tree-shaking, tracks `std:math` usage, and loads companion `*.test.lumen` /
+   `whitebox` blocks. See [modules](../language/modules.md).
+2. `SemanticAnalyzer` (`Lumen.Semantics`) resolves names and types and produces
+   a `TypedProgram` (HIR). It delegates ownership-mode inference to
+   `OwnershipInference` and borrow/lifetime checks to semantic analysis.
+   Compile-time evaluation goes through `IComptimeExecutor`, implemented by
+   `IrComptimeExecutor` in `Lumen.VM`.
+3. `IrLowerer.Lower(typed, includeComptime)` converts `TypedProgram` to
+   `IrProgram` (53 `Opcode` variants). By default `includeComptime` is `false`
+   (omitting `comptime fn`s); `IrComptimeExecutor` passes `true`.
+   `IrInterpreter` exposes `Run` (program execution with `LUM2006` leak
+   check), `RunTests` (isolated runtime per test with `LUM2006` leak check),
+   and `internal ExecuteComptime` (capped at `1,000,000` instructions and call
+   depth `1,000`, without the exit-time `LUM2006` leak check).
 4. For `lumen build`, `CppEmitter` translates the supported IR subset to C++23;
    the CLI invokes a C++ compiler. The [backend guide](native-backend.md) specifies
    the supported subset and diagnostic limitations.
 
-The CLI coordinates these stages and renders diagnostics. `lumen run --dump ast`,
-`--dump ownership`, and `--dump ir` expose intermediate information; they do not
-all run the same number of stages. `lumen test` discovers companion test files
-and executes their tests through the interpreter; see [testing](../language/testing.md).
+The CLI coordinates these stages via `System.CommandLine` and renders
+diagnostics to `stderr` via `DiagnosticRenderer` (Spectre.Console).
+`lumen run --dump ast` (`AstPrinter`), `--dump ownership` (`OwnershipPrinter`),
+and `--dump ir` (`IrPrinter`) stop after parsing, semantic analysis, and IR
+lowering respectively. `lumen run` rejects `*.test.lumen` files only when
+`--dump` is omitted; `lumen build` has no `IsTestFile` guard and relies on
+`CppEmitter` rejecting declared tests with `LUM3001`. `lumen test` discovers
+companion test files (skipping `bin`, `obj`, `.git`, `Library`, and
+`node_modules`) and executes them through the interpreter; see
+[testing](../language/testing.md).
+
+## Diagnostic code families
+
+| Range | Area |
+| --- | --- |
+| `LUM0001`–`LUM0002` | Lexical and syntax errors (`Lumen.Parser`) |
+| `LUM1001`–`LUM1070` | Semantic, module, comptime, ownership/borrow, and test errors (`Lumen.Semantics`) |
+| `LUM2001`–`LUM2007` | Runtime errors: overflow, division by zero, call depth exceeded, index out of bounds, memory error, memory leak, assertion failure (`IrInterpreter`) |
+| `LUM3001` | Unsupported C++23 backend feature (`CppEmitter`) |
 
 The parser, semantics, VM, and CLI have separate projects under `src/`; their
 tests are under `tests/`. See the [README](../../README.md#getting-started) for

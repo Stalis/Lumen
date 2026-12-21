@@ -21,7 +21,7 @@ pub const Point = struct {
 pub fn doubleAdd(a: i32, b: i32): i32 => secret(a + b)
 ```
 
-- `pub` is allowed on top-level `fn`, `comptime fn`, `const` (scalars, aliases, `struct`, `interface`, `error` sets), and `import` (barrel re-exports).
+- `pub` is allowed on top-level `fn`, `comptime fn`, `const` (scalars, aliases, `struct`, `interface`, generic `struct<...>`/`interface<...>`, `error` sets), and file `import` (barrel re-exports). It is not allowed on legacy `import std:math`. `pub` is accepted syntactically on struct and interface method signatures, but member visibility is currently not enforced.
 
 ## 2. Importing
 
@@ -38,16 +38,17 @@ pub import { doubleAdd as add2 } from "./math"
 pub import Math from "./math"
 ```
 
-- Relative paths resolve against the importing file's directory; `.lumen` is appended automatically if omitted.
+- Relative paths resolve against the importing file's directory (absolute paths are also accepted); `.lumen` is appended automatically if omitted. Directories are not resolved to `index.lumen`. Importing `*.test.lumen` files is rejected with `LUM1040`.
 - Multiline named import lists and trailing commas are supported.
-- Legacy `import std:math` remains supported and is deduplicated across modules.
-- Imports are top-level only.
+- Legacy `import std:math` remains supported and is deduplicated across reachable modules in multi-module programs. (Note: `LUM1040` validation for duplicate `import std:math` or unknown `std:*` names currently runs only in the single-file path; in multi-module programs non-`std:math` `std:*` imports are currently dropped during linking.)
+- Imports are top-level only (`LUM0002` otherwise).
 
 ## 3. Linking and Tree-Shaking
 
-`ModuleLoader` loads the module graph, checks exports/visibility/duplicates/cycles (`LUM1040` / `LUM1002`), mangles non-entry module declarations into isolated internal namespaces (`$m<id>_<name>`), and performs **reachability-based tree-shaking** starting from the entry module:
+`ModuleLoader` loads the module graph, checks exports/visibility/duplicates/cycles (`LUM1040` / `LUM1002`), enforces `*.test.lumen` and `whitebox` companion rules (`LUM1070`, see [testing.md](testing.md)), mangles non-entry module declarations into isolated internal namespaces (`$m<id>_<name>`), and performs **reachability-based tree-shaking** starting from the entry module:
 
 - Unused `pub` functions, structs, interfaces, error sets, and `const` declarations from imported modules are omitted before semantic analysis, IR lowering, and execution.
+- Top-level executable statements (`let`, assignments, `print`, etc.) in imported modules are currently ignored during linking (only declarations are collected).
 - Private helpers called by a reachable exported function are retained automatically.
-- Unhandled imported error tags strip the internal module prefix so `main(): !void` still prints the clean `ErrorSet.Tag`.
-- Diagnostics from imported files carry `Diagnostic.FilePath`, so `DiagnosticRenderer` prints the exact source snippet from the failing file.
+- Imported error tags strip the internal `$m<id>_` module prefix via `DisplayName()` across semantic error tags, `print(...)`, `main(): !void`, and test diagnostics (note: one type-mismatch message in `SemanticAnalyzer.cs:3080` currently formats `targetSet.Name` directly).
+- Module-loading, parse, import, and test-placement diagnostics from imported files carry `Diagnostic.FilePath`, so `DiagnosticRenderer` prints the exact source snippet from the failing file. Semantic, comptime, and runtime diagnostics emitted after linking currently leave `FilePath` unset and fall back to the entry file's source.

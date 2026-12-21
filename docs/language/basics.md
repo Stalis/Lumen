@@ -14,8 +14,9 @@ print(result)
 ```
 
 Multiplication has higher precedence than addition, so this prints `50`. Local
-variables may have type annotations, as in `let value: i32 = 10`. See the
-[numeric rules](types-and-control-flow.md) for literal typing and arithmetic errors.
+variables may have type annotations, as in `let value: i32 = 10`. See
+[types and control flow](types-and-control-flow.md) for literal typing,
+arithmetic errors, error unions, arrays, and loops.
 
 ## Functions
 

@@ -15,7 +15,7 @@ The project is in early development. Do not treat aspirational language features
 ## 2. Before changing code
 
 - Inspect the repository structure, relevant source files, project files, tests, and existing conventions before making changes. Do not assume paths or project names from this document are exact.
-- Read the project overview, relevant technical documentation and architecture decision records when present. The overview may be named `lumen-project-overview.md` or located at `docs/overview.md`.
+- Read the project overview (`docs/overview.md`), relevant technical documentation and architecture decision records when present.
 - Follow the requested task. Keep unrelated refactoring out of scope.
 - Preserve existing user changes. Do not revert, overwrite, or reformat unrelated work.
 - If behavior is not specified, distinguish implementation details from language-design decisions. For consequential ambiguities (e.g. copy versus move semantics), propose alternatives or document a provisional decision rather than silently establishing a permanent language contract.
@@ -25,15 +25,16 @@ The project is in early development. Do not treat aspirational language features
 
 Current stack:
 
-- C# / .NET — compiler and tooling.
+- C# / .NET — compiler and tooling (`Lumen.slnx`, `net11.0`, `Nullable`, `ImplicitUsings`, `LangVersion=latest`, `TreatWarningsAsErrors`).
 - Superpower — tokenization and parsing.
+- System.CommandLine — CLI command parsing.
 - Spectre.Console — CLI output and diagnostics.
 - xUnit — initial compiler tests.
 - NuGet Central Package Management (CPM) — use the repository's actual configuration.
 
-Respect `global.json`, project target frameworks, `Directory.Build.props`, `Directory.Packages.props`, `.editorconfig`, and existing naming conventions when present. Do not change SDK versions, language versions, package versions, or build settings without a task-related reason.
+Respect `global.json`, project target frameworks, `Directory.Build.props`, `Directory.Packages.props`, and existing naming conventions (no `.editorconfig` is currently present). Do not change SDK versions, language versions, package versions, or build settings without a task-related reason.
 
-When CPM is enabled, declare package versions in `Directory.Packages.props` using `PackageVersion`, and dependencies in the relevant `.csproj` using versionless `PackageReference`. Do not introduce duplicate references. Use existing packages before proposing new dependencies. Additional CLI frameworks, snapshot libraries, graph libraries and LLVM bindings are optional, not required dependencies.
+When CPM is enabled, declare package versions in `Directory.Packages.props` using `PackageVersion`, and dependencies in the relevant `.csproj` using versionless `PackageReference`. Do not introduce duplicate references. Use existing packages before proposing new dependencies. Snapshot libraries, graph libraries and LLVM bindings are optional, not required dependencies.
 
 Prefer idiomatic C#, explicit domain types, nullable annotations according to project settings, and immutable representations where they simplify reasoning. Records and readonly record structs are appropriate for AST nodes and identifiers, but do not impose them where the existing design is more suitable. Avoid unnecessary interfaces, reflection, dependency injection containers and premature performance optimizations.
 

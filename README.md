@@ -20,7 +20,7 @@ The prototype includes experiments with functions, structs, structural interface
 
 ## Getting started
 
-Install a **.NET 11 SDK** compatible with [global.json](global.json) (prerelease versions are allowed), then from the repository root:
+Install a **.NET 11 SDK** compatible with [global.json](global.json) (`11.0.100`, `latestMajor` roll-forward, prerelease allowed), then from the repository root:
 
 ```sh
 dotnet restore
@@ -35,20 +35,28 @@ dotnet run --project src/Lumen.Compiler.CLI --no-build -- run examples/01_basics
 ```
 
 To build the integer-only example with a C++23 compiler (`c++`, or the executable
-named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI -- build examples/01_basics.lumen`.
-It writes `build/01_basics.cpp` and a native executable to `build/`. See
+named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI --no-build -- build examples/01_basics.lumen`.
+It writes `build/01_basics.cpp` and a native executable (`01_basics` or
+`01_basics.exe` on Windows) to `build/`. See
 [the backend limitations](docs/compiler/native-backend.md).
 
-Run the compiler's .NET test suite and the Lumen example tests with:
+Run the compiler's .NET test suite (which also runs `examples/*.test.lumen`) and
+the Lumen example tests directly with:
 
 ```sh
 dotnet test --no-build
 dotnet run --project src/Lumen.Compiler.CLI --no-build -- test examples
 ```
 
+The CLI uses `--help`/`--version` (via `System.CommandLine`), writes diagnostics
+to `stderr`, and exits with `0` on success or `1` on error. `lumen test [path]`
+accepts a directory (default `.`), a `*.test.lumen` file, or a `.lumen` module
+file (running its companion test file). Calling `lumen run` on a `*.test.lumen`
+file without `--dump` fails with a hint to use `lumen test`.
+
 ## Distribution and releases
 
-GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
+When published, GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
 archives for Linux x64, Windows x64, and macOS on Apple Silicon and Intel. To
 install the managed tool, download the `.nupkg` into a local directory and run
 `dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.

@@ -187,17 +187,17 @@ The backend must not re-decide ownership semantics. The first native backend emi
 | --- | --- | --- |
 | C# / .NET | Core compiler and interpreter | In use |
 | Superpower | Tokenization and parsing | In use |
-| Spectre.Console | CLI output, tables, diagnostics | Integrated |
+| Spectre.Console | CLI output and diagnostics | Integrated |
 | NuGet CPM | Centralized package version management | In use |
 | xUnit | Compiler tests | In use |
 | System.CommandLine | CLI commands | In use |
 | Custom IR and interpreter | Execution and semantics verification | In use |
-| C++23 | First native backend | Experimental integer-only slice |
+| C++23 | First native backend | Experimental `i32`-only slice |
 | LLVM / LLVMSharp | Alternative backend | Future |
 
 ## 6. Current implementation
 
-The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, structs, interfaces, ownership analysis, compile-time evaluation, and modules. These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [the native backend guide](compiler/native-backend.md). Numeric behavior is described in [numeric types, control flow, and errors](language/types-and-control-flow.md).
+The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, fixed-size arrays, error unions, structs, interfaces, ownership analysis (including borrows and `shared`/`weak` reference counting), compile-time evaluation, generics, modules, and language-level tests (`lumen test`). These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [the native backend guide](compiler/native-backend.md). Types, control flow, and errors are described in [types and control flow](language/types-and-control-flow.md).
 
 See the [README](../README.md) for commands and [GitHub Issues](https://github.com/Stalis/Lumen/issues) for current development work.
 
@@ -232,4 +232,4 @@ These questions do not block the initial lexer/parser. However, the first five m
 
 ## 9. Project documentation
 
-See [ownership](language/ownership.md), [ownership inference](language/ownership-inference.md), [compile-time programming](language/compile-time.md), [structs](language/structs-and-interfaces.md), [modules](language/modules.md), and [testing](language/testing.md) for the current prototype and its limits. The [CI and release guide](development/ci-release.md) describes repository automation.
+See [the documentation index](README.md), [language basics](language/basics.md), [ownership](language/ownership.md), [ownership inference](language/ownership-inference.md), [compile-time programming](language/compile-time.md), [structs and interfaces](language/structs-and-interfaces.md), [modules](language/modules.md), [testing](language/testing.md), and [compiler architecture](compiler/architecture.md) for the current prototype and its limits. The [CI and release guide](development/ci-release.md) describes repository automation.
