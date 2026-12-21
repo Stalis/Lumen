@@ -33,9 +33,8 @@ The CLI coordinates these stages via `System.CommandLine` and renders
 diagnostics to `stderr` via `DiagnosticRenderer` (Spectre.Console).
 `lumen run --dump ast` (`AstPrinter`), `--dump ownership` (`OwnershipPrinter`),
 and `--dump ir` (`IrPrinter`) stop after parsing, semantic analysis, and IR
-lowering respectively. `lumen run` rejects `*.test.lumen` files only when
-`--dump` is omitted; `lumen build` has no `IsTestFile` guard and relies on
-`CppEmitter` rejecting declared tests with `LUM3001`. `lumen test` discovers
+lowering respectively. `lumen run` (when `--dump` is omitted) and `lumen build` reject `*.test.lumen`
+files with a help hint pointing to `lumen test <file>`. `lumen test` discovers
 companion test files (skipping `bin`, `obj`, `.git`, `Library`, and
 `node_modules`) and executes them through the interpreter; see
 [testing](../language/testing.md).

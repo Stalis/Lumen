@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Lumen.Compiler.CLI;
+using Spectre.Console;
 
 namespace Lumen.VM.Tests;
 
@@ -39,6 +40,48 @@ public sealed class BuildCommandTests : IDisposable
         var result = BuildCommand.Execute(Path.Combine(_directory, "missing.lumen"), OutputDirectory, "unused", UnexpectedCompiler);
         Assert.Equal(1, result);
         Assert.False(Directory.Exists(OutputDirectory));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void EmptyOrWhitespaceCompilerFallsBackToDefault(string? compilerName)
+    {
+        var source = WriteSource("print(1)\n");
+        var result = BuildCommand.Execute(source, OutputDirectory, compilerName, start =>
+        {
+            Assert.Equal("c++", start.FileName);
+            File.WriteAllText(start.ArgumentList[^1], "bin");
+            return 0;
+        });
+        Assert.Equal(0, result);
+    }
+
+    [Fact]
+    public void TestFileFailsBeforeInvokingCompilerWithHint()
+    {
+        var testPath = Path.Combine(_directory, "sample.test.lumen");
+        File.WriteAllText(testPath, "test \"ok\" { check(true) }\n");
+        using var writer = new StringWriter();
+        var previous = AnsiConsole.Console;
+        var console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(writer) });
+        console.Profile.Width = 4096;
+        AnsiConsole.Console = console;
+        int result;
+        try
+        {
+            result = BuildCommand.Execute(testPath, OutputDirectory, "unused", UnexpectedCompiler);
+        }
+        finally
+        {
+            AnsiConsole.Console = previous;
+        }
+        Assert.Equal(1, result);
+        Assert.False(Directory.Exists(OutputDirectory));
+        var output = writer.ToString();
+        Assert.Contains("is a test file", output);
+        Assert.Contains($"lumen test {testPath}", output);
     }
 
     [Fact]

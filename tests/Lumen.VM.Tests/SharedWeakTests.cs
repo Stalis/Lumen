@@ -1,3 +1,4 @@
+using Lumen.Parser.Parsing;
 using Lumen.Semantics;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
@@ -146,5 +147,45 @@ public class SharedWeakTests
             w.nope()
             """;
         Assert.Contains(Pipeline.LowerResult(unknownWeakMethod).Diagnostics, d => d.Code == SemanticAnalyzer.UnknownMethod);
+    }
+
+    [Fact]
+    public void SharedAndWeakParametersUseReferenceCountedLabelUnlessExplicitMove()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {}
+            }
+
+            fn inspect(s: shared Res): i32 => s.id
+            fn probe(w: weak Res) {
+                w.upgrade() catch (err) {
+                }
+            }
+            fn consume(move s: shared Res) {}
+
+            let r = shared(Res{1})
+            print(inspect(r))
+            probe(weak r)
+            consume(r)
+            """;
+
+        var parsed = LumenParser.ParseProgram(source);
+        Assert.True(parsed.Succeeded);
+        var analyzed = SemanticAnalyzer.Analyze(parsed.Program!, IrComptimeExecutor.Instance);
+        Assert.True(analyzed.Succeeded, string.Join("; ", analyzed.Diagnostics.Select(d => $"{d.Code} {d.Message}")));
+
+        var dump = OwnershipPrinter.Print(analyzed.Program!.OwnershipDecisions!);
+        Assert.Contains("inspect(s: shared Res) -> shared Res [reference-counted handle]", dump);
+        Assert.Contains("probe(w: weak Res) -> weak Res [reference-counted handle]", dump);
+        Assert.Contains("consume(s: shared Res) -> shared Res [explicit: move annotation]", dump);
+        Assert.DoesNotContain("[inferred:", dump);
+
+        var ir = IrPrinter.Print(Pipeline.Lower(source));
+        Assert.Contains("// s: shared Res -> shared Res [reference-counted handle]", ir);
+        Assert.Contains("// w: weak Res -> weak Res [reference-counted handle]", ir);
+        Assert.Contains("// s: shared Res -> shared Res [explicit: move annotation]", ir);
+        Assert.DoesNotContain("[inferred: reference-counted handle]", ir);
     }
 }

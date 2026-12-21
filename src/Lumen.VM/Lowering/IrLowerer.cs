@@ -37,7 +37,7 @@ public static class IrLowerer
             .ToDictionary(
                 g => g.Key,
                 g => string.Join("; ", g.Select(d =>
-                    $"{d.ParameterName}: {d.OriginalType.Name} -> {d.EffectiveType.Name} [{(d.IsExplicit ? "explicit" : "inferred")}: {d.Reason}]")),
+                    $"{d.ParameterName}: {d.OriginalType.Name} -> {d.EffectiveType.Name} [{OwnershipPrinter.FormatLabel(d)}]")),
                 StringComparer.Ordinal);
 
         var mainBorrowedScalars = CollectBorrowedScalars(program.TopLevel);

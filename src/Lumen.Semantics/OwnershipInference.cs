@@ -29,7 +29,6 @@ public static class OwnershipPrinter
         var sb = new StringBuilder();
         foreach (var d in decisions)
         {
-            var origin = d.IsExplicit ? "explicit" : "inferred";
             sb.Append(d.FunctionName)
               .Append('(')
               .Append(d.ParameterName)
@@ -38,13 +37,18 @@ public static class OwnershipPrinter
               .Append(") -> ")
               .Append(d.EffectiveType.Name)
               .Append(" [")
-              .Append(origin)
-              .Append(": ")
-              .Append(d.Reason)
+              .Append(FormatLabel(d))
               .Append("]\n");
         }
         return sb.ToString();
     }
+
+    public static string FormatLabel(OwnershipDecision d) =>
+        d.IsExplicit
+            ? $"explicit: {d.Reason}"
+            : d.OriginalType.IsRc
+                ? d.Reason
+                : $"inferred: {d.Reason}";
 }
 
 /// <summary>
