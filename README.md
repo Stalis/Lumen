@@ -41,6 +41,18 @@ dotnet test --no-build
 dotnet run --project src/Lumen.Compiler.CLI --no-build -- test examples
 ```
 
+## Distribution and releases
+
+GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
+archives for Linux x64, Windows x64, and macOS on Apple Silicon and Intel. To
+install the managed tool, download the `.nupkg` into a local directory and run
+`dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
+The managed tool requires a compatible .NET 11 runtime. NativeAOT compiles the
+Lumen CLI itself; Lumen programs still run in the IR interpreter.
+
+The [CI and release guide](docs/ci-release.md) describes the required service
+configuration and release process.
+
 ## Explore
 
 - [Examples](examples/) — progressively explore the language.

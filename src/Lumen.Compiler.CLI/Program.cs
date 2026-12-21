@@ -1,5 +1,5 @@
 using Lumen.Compiler.CLI;
-using System.ComponentModel;
+using System.CommandLine;
 using Spectre.Console;
 using Lumen.Parser;
 using Lumen.Parser.Parsing;
@@ -9,47 +9,38 @@ using Lumen.VM;
 using Lumen.VM.Interpreter;
 using Lumen.VM.Ir;
 using Lumen.VM.Lowering;
-using Spectre.Console.Cli;
 
-var app = new CommandApp();
-app.Configure(config =>
+var buildFile = new Argument<string>("file") { Description = "The file or folder to build" };
+var build = new Command("build", "Builds the specified file or folder.");
+build.Arguments.Add(buildFile);
+build.SetAction(result => BuildCommand.Execute(result.GetRequiredValue(buildFile)));
+
+var runFile = new Argument<string>("file") { Description = "The Lumen source file to run" };
+var dump = new Option<string?>("--dump") { Description = "Print 'ast', 'ownership', or 'ir' instead of running the program" };
+var run = new Command("run", "Runs the specified Lumen file in the IR interpreter.");
+run.Arguments.Add(runFile);
+run.Options.Add(dump);
+run.SetAction(result => RunCommand.Execute(result.GetRequiredValue(runFile), result.GetValue(dump)));
+
+var testPath = new Argument<string?>("path") { Description = "A test file, module file, or directory", Arity = ArgumentArity.ZeroOrOne };
+var test = new Command("test", "Runs unit tests from '*.test.lumen' files.");
+test.Arguments.Add(testPath);
+test.SetAction(result => TestCommand.Execute(result.GetValue(testPath)));
+
+var root = new RootCommand("Lumen compiler and interpreter") { HelpName = "lumen" };
+root.Subcommands.Add(build);
+root.Subcommands.Add(run);
+root.Subcommands.Add(test);
+return root.Parse(args).Invoke();
+
+public static class BuildCommand
 {
-    config.SetApplicationName("lumen");
-    
-    config.AddCommand<BuildCommand>("build")
-          .WithDescription("Builds the specified file or folder.")
-          .WithExample("build", ".")
-          .WithExample("build", "main.lumen");
-
-    config.AddCommand<RunCommand>("run")
-          .WithDescription("Runs the specified Lumen file in the IR interpreter.")
-          .WithExample("run", "main.lumen")
-          .WithExample("run", "main.lumen", "--dump", "ir");
-
-    config.AddCommand<TestCommand>("test")
-          .WithDescription("Runs unit tests from '*.test.lumen' files.")
-          .WithExample("test")
-          .WithExample("test", "Vector3.lumen")
-          .WithExample("test", "Vector3.test.lumen")
-          .WithExample("test", "src");
-});
-return app.Run(args);
-
-public class BuildSettings : CommandSettings
-{
-    [CommandArgument(0, "<FILE>")]
-    [Description("The file or folder to build")]
-    public required string FilePath { get; init; }
-}
-
-public class BuildCommand : Command<BuildSettings>
-{
-    public override int Execute(CommandContext context, BuildSettings settings, CancellationToken cancellationToken)
+    public static int Execute(string filePath)
     {
         // Styled text with markup
         AnsiConsole.MarkupLine("[bold blue]Welcome[/] to [green]Spectre.Console[/]!");
   
-        AnsiConsole.MarkupLine($"You tried to build [green]{settings.FilePath}[/]!");
+        AnsiConsole.MarkupLine($"You tried to build [green]{Markup.Escape(filePath)}[/]!");
         
         // A simple table
         var table = new Table()
@@ -73,47 +64,36 @@ public class BuildCommand : Command<BuildSettings>
     }
 }
 
-public class RunSettings : CommandSettings
+public static class RunCommand
 {
-    [CommandArgument(0, "<FILE>")]
-    [Description("The Lumen source file to run")]
-    public required string FilePath { get; init; }
-
-    [CommandOption("--dump <KIND>")]
-    [Description("Print 'ast', 'ownership', or 'ir' instead of running the program")]
-    public string? Dump { get; init; }
-}
-
-public class RunCommand : Command<RunSettings>
-{
-    public override int Execute(CommandContext context, RunSettings settings, CancellationToken cancellationToken)
+    public static int Execute(string filePath, string? dump)
     {
-        if (settings.Dump is not (null or "ast" or "ownership" or "ir"))
+        if (dump is not (null or "ast" or "ownership" or "ir"))
         {
             AnsiConsole.MarkupLine("[red]error:[/] --dump must be 'ast', 'ownership', or 'ir'.");
             return 1;
         }
 
-        if (!File.Exists(settings.FilePath))
+        if (!File.Exists(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(settings.FilePath)}");
+            AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
             return 1;
         }
 
-        if (settings.Dump is null && ModuleLoader.IsTestFile(settings.FilePath))
+        if (dump is null && ModuleLoader.IsTestFile(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] '{Markup.Escape(settings.FilePath)}' is a test file.");
-            AnsiConsole.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(settings.FilePath)}");
+            AnsiConsole.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
+            AnsiConsole.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
             return 1;
         }
 
-        var source = new SourceText(settings.FilePath, File.ReadAllText(settings.FilePath));
+        var source = new SourceText(filePath, File.ReadAllText(filePath));
 
         var loaded = ModuleLoader.Load(source);
         if (loaded.Program is not { } program)
             return Report(loaded.Sources, source, loaded.Diagnostics);
 
-        if (settings.Dump == "ast")
+        if (dump == "ast")
         {
             Console.WriteLine(AstPrinter.Print(program));
             return 0;
@@ -123,7 +103,7 @@ public class RunCommand : Command<RunSettings>
         if (analyzed.Program is not { } typed)
             return Report(loaded.Sources, source, analyzed.Diagnostics);
 
-        if (settings.Dump == "ownership")
+        if (dump == "ownership")
         {
             Console.Write(OwnershipPrinter.Print(typed.OwnershipDecisions ?? []));
             return 0;
@@ -131,7 +111,7 @@ public class RunCommand : Command<RunSettings>
 
         var ir = IrLowerer.Lower(typed);
 
-        if (settings.Dump == "ir")
+        if (dump == "ir")
         {
             Console.Write(IrPrinter.Print(ir));
             return 0;
@@ -151,23 +131,16 @@ public class RunCommand : Command<RunSettings>
     }
 }
 
-public class TestSettings : CommandSettings
-{
-    [CommandArgument(0, "[PATH]")]
-    [Description("A '*.test.lumen' file, a module file (runs its companion '*.test.lumen'), or a directory")]
-    public string? Path { get; init; }
-}
-
-public class TestCommand : Command<TestSettings>
+public static class TestCommand
 {
     private static readonly HashSet<string> IgnoredDirs = new(StringComparer.OrdinalIgnoreCase)
     {
         "bin", "obj", ".git", "Library", "node_modules",
     };
 
-    public override int Execute(CommandContext context, TestSettings settings, CancellationToken cancellationToken)
+    public static int Execute(string? path)
     {
-        var target = settings.Path ?? ".";
+        var target = path ?? ".";
         var testFiles = DiscoverTestFiles(target, out var error);
         if (error is not null)
         {

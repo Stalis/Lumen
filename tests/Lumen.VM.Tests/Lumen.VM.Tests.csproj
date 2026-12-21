@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lumen.Parser/Lumen.Parser.csproj" />
     <ProjectReference Include="../../src/Lumen.VM/Lumen.VM.csproj" />
+    <ProjectReference Include="../../src/Lumen.Compiler.CLI/Lumen.Compiler.CLI.csproj" />
   </ItemGroup>
 
 </Project>
