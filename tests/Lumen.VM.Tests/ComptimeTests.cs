@@ -1,3 +1,5 @@
+using Lumen.VM.Interpreter;
+
 namespace Lumen.VM.Tests;
 
 public class ComptimeTests
@@ -209,5 +211,48 @@ public class ComptimeTests
 
         Assert.Empty(diagnostics);
         Assert.Equal("Span<i32, 4>\ni32\n4\ny\nf32\n1\nerror.FieldNotFound\ntrue\ntrue\ntrue\ntrue\n", output);
+    }
+
+    [Fact]
+    public void ComptimeReportsMemoryLeak()
+    {
+        const string source = """
+            comptime fn leak(): i32 {
+                let s = shared(1)
+                let p = &mut s
+                *p = shared(2)
+                return *s
+            }
+
+            const Leaked = leak()
+            print(Leaked)
+            """;
+
+        var result = Pipeline.LowerResult(source);
+        Assert.Contains(result.Diagnostics, d => d.Code == IrInterpreter.MemoryLeak);
+    }
+
+    [Fact]
+    public void ComptimeReturningOwningStructDoesNotReportLeakOrRunDeinitEarly()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            comptime fn make(): Res {
+                return Res{42}
+            }
+
+            let r = make()
+            print(r.id)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("42\n42\n", output);
     }
 }

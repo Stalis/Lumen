@@ -115,7 +115,7 @@ Rules:
 - `Opcode.Drop`: destroys a live value according to its register type (invokes `deinit` if present, then drops fields/elements/error-union payloads in reverse order, and marks the logical allocation as freed).
 - `Opcode.NewRef`, `Opcode.NewFieldRef`, `Opcode.NewIndexRef`, `Opcode.LoadRef`, `Opcode.StoreRef`: reference-slot table entries used for borrowed non-struct/non-array values (scalars, `bool`, `string`, RC handles, error unions), struct fields, array elements, and boxed non-aggregate `shared T` payloads without changing plain unborrowed scalar registers.
 - `IrInterpreter` tracks liveness (`Alive`), owning allocations (`OwnedAllocations`), and shared control blocks (`OwnedSharedBlocks`). Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` or `RunTests` with undropped owning allocations or unfreed shared control blocks fails with `LUM2006`, independent of the .NET GC.
-- `comptime` executes on the same IR and interpreter, so `Drop` and `LUM2005` checks run at compile time (note: `ExecuteComptime` does not currently perform the exit-time `LUM2006` leak check that `Run` and `RunTests` do).
+- `comptime` executes on the same IR and interpreter, so `Drop`, `LUM2005`, and exit-time `LUM2006` leak checks run at compile time (after untracking any owning value returned to the host as a `ComptimeValue`).
 
 ## 6. Shared and weak reference counting (provisional)
 
