@@ -92,6 +92,12 @@ jobs:
           test -n "$SONAR_PROJECT_KEY" || { echo 'SONAR_PROJECT_KEY is required'; exit 1; }
       - name: Install SonarScanner
         run: dotnet tool install --tool-path "$RUNNER_TEMP/sonar" dotnet-sonarscanner
+      - name: Measure Python release automation coverage
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python-coverage"
+          "$RUNNER_TEMP/python-coverage/bin/pip" install coverage==7.16.2
+          "$RUNNER_TEMP/python-coverage/bin/python" -m coverage run -m unittest discover -s tests -p 'test_release_notes.py'
+          "$RUNNER_TEMP/python-coverage/bin/python" -m coverage xml -o "$RUNNER_TEMP/python-coverage.xml"
       - name: Analyze and check quality gate
         shell: bash
         run: |
@@ -100,7 +106,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             branch=("/d:sonar.branch.name=main")
           fi
-          "$RUNNER_TEMP/sonar/dotnet-sonarscanner" begin "/k:$SONAR_PROJECT_KEY" "/o:$SONAR_ORGANIZATION" "/d:sonar.token=$SONAR_TOKEN" /d:sonar.host.url=https://sonarcloud.io /d:sonar.qualitygate.wait=true '/d:sonar.cs.opencover.reportsPaths=**/coverage.opencover.xml' "${branch[@]}"
+          "$RUNNER_TEMP/sonar/dotnet-sonarscanner" begin "/k:$SONAR_PROJECT_KEY" "/o:$SONAR_ORGANIZATION" "/d:sonar.token=$SONAR_TOKEN" /d:sonar.host.url=https://sonarcloud.io /d:sonar.qualitygate.wait=true '/d:sonar.cs.opencover.reportsPaths=**/coverage.opencover.xml' "/d:sonar.python.coverage.reportPaths=$RUNNER_TEMP/python-coverage.xml" "${branch[@]}"
           dotnet build --configuration Release --no-incremental
           dotnet test --configuration Release --no-build --collect:'XPlat Code Coverage' --results-directory "$GITHUB_WORKSPACE/TestResults" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
           "$RUNNER_TEMP/sonar/dotnet-sonarscanner" end "/d:sonar.token=$SONAR_TOKEN"

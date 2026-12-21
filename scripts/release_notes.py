@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 BASELINE = "ed957ea78c58a720103d232f1de8a09d8cb730a3"
-CONVENTIONAL = re.compile(r"^([a-z]+)(?:\([^\n)]+\))?(!)?:\s+(.+)$", re.I)
+CONVENTIONAL = re.compile(r"^([a-z]+)(?:\([^\n)]+\))?(!)?:\s+(\S.*)$", re.I)
 STABLE_TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 

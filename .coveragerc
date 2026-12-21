@@ -1,0 +1,3 @@
+[run]
+source = scripts
+relative_files = True
