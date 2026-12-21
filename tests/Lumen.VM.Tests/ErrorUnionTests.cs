@@ -123,4 +123,40 @@ public class ErrorUnionTests
         Assert.Equal("FileError.NotFound", result.UnhandledError);
         Assert.Equal("77\nFileError.NotFound\n", writer.ToString());
     }
+
+    [Fact]
+    public void AnonymousErrorTagCoercedToExplicitSetIsNormalized()
+    {
+        const string source = """
+            const FileError = error {
+                NotFound
+            }
+
+            fn f(): FileError!i32 {
+                return error.NotFound
+            }
+
+            f() catch (err) {
+                print(err)
+                print(err == FileError.NotFound)
+            }
+
+            test "matches both qualified and anonymous tags" {
+                checkThrowsAs(f(), FileError.NotFound)
+                checkThrowsAs(f(), error.NotFound)
+            }
+            """;
+
+        var ir = Pipeline.Lower(source);
+        var writer = new StringWriter();
+        var runResult = Interpreter.IrInterpreter.Run(ir, writer);
+
+        Assert.True(runResult.Succeeded);
+        Assert.Empty(runResult.Diagnostics);
+        Assert.Equal("FileError.NotFound\ntrue\n", writer.ToString());
+
+        var testResults = Interpreter.IrInterpreter.RunTests(ir);
+        var single = Assert.Single(testResults);
+        Assert.True(single.Result.Succeeded, string.Join("; ", single.Result.Diagnostics.Select(d => d.Message)));
+    }
 }

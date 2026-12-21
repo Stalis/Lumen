@@ -2274,7 +2274,8 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc)
+                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc
+                    || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsRc || argument.Type.PayloadType.IsBorrow))
                 {
                     Error(StructNotSupported, "Cannot print a struct, interface, borrow, or reference-counted handle.", call.Span);
                     return new TypedError(call.Span);
@@ -3105,10 +3106,17 @@ public static class SemanticAnalyzer
                 }
                 if (expression is TypedErrorTag errorTag)
                 {
-                    if (target.ErrorSet is { } targetSet && !targetSet.Contains(errorTag.TagName))
+                    if (target.ErrorSet is { } targetSet)
                     {
-                        Error(TypeMismatch, $"Error '{errorTag.FullName}' is not a member of error set '{targetSet.Name}'.", expression.Span);
-                        return new TypedError(expression.Span);
+                        if (!targetSet.Contains(errorTag.TagName))
+                        {
+                            Error(TypeMismatch, $"Error '{errorTag.FullName}' is not a member of error set '{DisplayName(targetSet.Name)}'.", expression.Span);
+                            return new TypedError(expression.Span);
+                        }
+                        var normalizedName = !errorTag.Type.IsErrorSet
+                            ? $"{DisplayName(targetSet.Name)}.{errorTag.TagName}"
+                            : errorTag.FullName;
+                        return new TypedErrorValue(new TypedString(normalizedName, expression.Span), target, expression.Span);
                     }
                     return new TypedErrorValue(new TypedString(errorTag.FullName, expression.Span), target, expression.Span);
                 }

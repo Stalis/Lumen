@@ -160,6 +160,37 @@ public class ModuleTests
     }
 
     [Fact]
+    public void ImportedErrorSetMismatchDiagnosticStripsModulePrefix()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["fs.lumen"] = """
+                pub const FileError = error {
+                    NotFound
+                }
+                """,
+            ["main.lumen"] = """
+                import { FileError } from "./fs"
+
+                fn open(): FileError!i32 {
+                    return error.Missing
+                }
+                """,
+        };
+
+        var loaded = ModuleLoader.Load(
+            new SourceText("main.lumen", files["main.lumen"]),
+            path => files.TryGetValue(path, out var content) ? content : null);
+        Assert.True(loaded.Succeeded, string.Join("; ", loaded.Diagnostics.Select(d => $"{d.FilePath}: {d.Code} {d.Message}")));
+
+        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance);
+        Assert.False(analyzed.Succeeded);
+        var diag = Assert.Single(analyzed.Diagnostics, d => d.Code == SemanticAnalyzer.TypeMismatch);
+        Assert.Contains("FileError", diag.Message);
+        Assert.DoesNotContain("$m", diag.Message);
+    }
+
+    [Fact]
     public void CrossModuleOwnershipAndGenericsWorkTogether()
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal)
