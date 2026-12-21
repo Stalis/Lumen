@@ -38,7 +38,7 @@ job as a branch protection check for fork PRs without accounting for that skip.
    added later). Leave the environment field blank unless a matching GitHub
    Environment is added to the `publish-nuget` job. The `publish-nuget` job
    requires `contents: read` and `id-token: write` to exchange the GitHub OIDC
-   token via `NuGet/login@v1` for a temporary API key.
+   token via `NuGet/login` (pinned to a full commit SHA for `v1.2.0`) for a temporary API key.
 
 The Sonar job runs the Python release-automation tests
 (`python3 -m unittest discover -s tests -p 'test_release_notes.py'`) with
@@ -100,7 +100,7 @@ and `lumen-osx-x64.tar.gz` (`macos-15-intel`), verifies the executables with
 `SHA256SUMS` before publishing it. Each archive contains the CLI binary and
 `LICENSE`. After the GitHub Release is published, `publish-nuget` uploads the
 `.nupkg` from the `tool-package` artifact to NuGet.org using Trusted Publishing
-(`NuGet/login@v1` and `dotnet nuget push --skip-duplicate`). `main` release runs are
+(`NuGet/login` and `dotnet nuget push --skip-duplicate`). `main` release runs are
 serialized; a pending run may be replaced by a newer push, whose calculation
 includes all unreleased changes. A tag is created for the exact tested commit,
 even if `main` advances during the build; if the tag already exists, publishing
