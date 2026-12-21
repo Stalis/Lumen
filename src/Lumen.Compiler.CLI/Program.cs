@@ -4,7 +4,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using Spectre.Console;
 using Lumen.Parser;
-using Lumen.Parser.Parsing;
 using Lumen.Parser.Syntax;
 using Lumen.Semantics;
 using Lumen.VM;
@@ -34,11 +33,16 @@ var root = new RootCommand("Lumen compiler and interpreter") { HelpName = "lumen
 root.Subcommands.Add(build);
 root.Subcommands.Add(run);
 root.Subcommands.Add(test);
-return root.Parse(args).Invoke();
+return await root.Parse(args).InvokeAsync();
 
+namespace Lumen.Compiler.CLI
+{
 public static class BuildCommand
 {
-    public static int Execute(string filePath)
+    public static int Execute(string filePath) =>
+        Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX") ?? "c++", RunCompiler);
+
+    internal static int Execute(string filePath, string outputDirectory, string compilerName, Func<ProcessStartInfo, int> runCompiler)
     {
         if (!File.Exists(filePath))
         {
@@ -66,28 +70,20 @@ public static class BuildCommand
             return 1;
         }
 
-        var outputDirectory = Path.GetFullPath("build");
         Directory.CreateDirectory(outputDirectory);
         var name = Path.GetFileNameWithoutExtension(filePath);
         var cppPath = Path.Combine(outputDirectory, name + ".cpp");
         var executable = Path.Combine(outputDirectory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var temporaryExecutable = Path.Combine(outputDirectory, $".{name}-{Guid.NewGuid():N}.tmp" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         File.WriteAllText(cppPath, cpp);
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("CXX") ?? "c++") { UseShellExecute = false };
+        var start = new ProcessStartInfo(compilerName) { UseShellExecute = false };
         start.ArgumentList.Add("-std=c++23");
         start.ArgumentList.Add(cppPath);
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(temporaryExecutable);
         try
         {
-            using var compiler = Process.Start(start);
-            if (compiler is null)
-            {
-                AnsiConsole.MarkupLine("[red]error:[/] could not start C++ compiler.");
-                return 1;
-            }
-            compiler.WaitForExit();
-            if (compiler.ExitCode != 0)
+            if (runCompiler(start) != 0)
                 return 1;
             File.Move(temporaryExecutable, executable, overwrite: true);
         }
@@ -104,6 +100,18 @@ public static class BuildCommand
         AnsiConsole.MarkupLine($"Built [green]{Markup.Escape(executable)}[/]");
         return 0;
     }
+    internal static int RunCompiler(ProcessStartInfo start)
+    {
+        using var compiler = Process.Start(start);
+        if (compiler is null)
+        {
+            AnsiConsole.MarkupLine("[red]error:[/] could not start C++ compiler.");
+            return 1;
+        }
+        compiler.WaitForExit();
+        return compiler.ExitCode;
+    }
+
 }
 
 public static class RunCommand
@@ -304,4 +312,6 @@ public static class TestCommand
         found.Sort(StringComparer.Ordinal);
         return found;
     }
+}
+
 }

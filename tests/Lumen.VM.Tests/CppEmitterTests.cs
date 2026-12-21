@@ -37,4 +37,33 @@ public class CppEmitterTests
         Assert.Equal("LUM3001", diagnostic.Code);
         Assert.Contains("Jump", diagnostic.Message);
     }
+
+    [Theory]
+    [InlineData("let a = 5\nprint(-a)\n")]
+    [InlineData("let a = 5\nprint(a - 2)\n")]
+    [InlineData("let a = 5\nprint(a / 2)\n")]
+    public void EmitsSupportedArithmetic(string source)
+    {
+        var result = CppEmitter.Emit(Pipeline.Lower(source));
+        Assert.NotNull(result.Source);
+        Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
+    public void RejectsProgramsWithFunctions()
+    {
+        var result = CppEmitter.Emit(Pipeline.Lower("fn value(): i32 {\nreturn 1\n}\nprint(value())\n"));
+        Assert.Null(result.Source);
+        Assert.Equal("LUM3001", Assert.Single(result.Diagnostics).Code);
+    }
+
+    [Fact]
+    public void EmitsVoidReturn()
+    {
+        var function = new IrFunction("main", 0,
+            [new Instruction(Opcode.RetVoid, default, default, default, 0, default)], [], []);
+        var result = CppEmitter.Emit(new IrProgram([function]));
+        Assert.NotNull(result.Source);
+        Assert.Empty(result.Diagnostics);
+    }
 }

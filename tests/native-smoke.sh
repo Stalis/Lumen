@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 dotnet "$cli" build "$root/examples/01_basics.lumen"
-test "$(./build/01_basics)" = "$(dotnet "$cli" run "$root/examples/01_basics.lumen")"
+[[ "$(./build/01_basics)" == "$(dotnet "$cli" run "$root/examples/01_basics.lumen")" ]]
 
 printf 'let a: i32 = 2147483647\nprint(a + 1)\n' > overflow.lumen
 printf 'let a: i32 = 1\nlet b: i32 = 0\nprint(a / b)\n' > zero.lumen
