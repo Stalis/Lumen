@@ -26,6 +26,8 @@ fork PRs without accounting for that skip.
 The Sonar job runs the Python release-automation tests with coverage.py in a
 temporary virtual environment and imports their XML coverage alongside the
 .NET coverage report.
+Python test files are excluded from coverage measurement; the release script
+itself remains subject to the quality gate.
 
 GitHub repository and Sonar organization administrators must configure the
 external services and secrets. No credentials belong in source control. Verify
