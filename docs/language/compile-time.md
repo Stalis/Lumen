@@ -67,7 +67,7 @@ fn scale(x: i32, comptime factor: i32): i32 => x * factor
   - explicit positional: `swap(i32, &mut a, &mut b)`, `scale(7, 3)`;
   - angle-bracket sugar: `swap<i32>(&mut a, &mut b)`, `adder.plus<10>(5)`, `Adder.pick<i32>(1, 9)`;
   - type and array-length inference: `swap(&mut a, &mut b)`, `first(xs)` for `fn first<T: type, N: usize>(arr: [N]T): T`.
-- **Monomorphization:** each unique `(function, comptime arguments)` tuple generates a cached concrete function (`swap<i32>`, `scale<3>`, `Adder.plus<10>`). There is no runtime overhead or IR change.
+- **Monomorphization:** each unique `(function, comptime arguments)` tuple generates a cached concrete function (`swap<i32>`, `scale<3>`, `Adder.plus<10>`). Compile-time arguments specialize the generated function.
 - **Ownership inference:** each monomorphized instance runs ownership inference independently, so `fn peek<T: type>(x: T): i32` auto-borrows owning structs with `deinit()` while copying POD types by value.
 - **Restrictions:** `comptime` parameters are rejected on interface methods, `construct`, and `deinit` (`LUM1050`); passing a runtime variable or effectful expression where a `comptime` argument is expected fails at compile time (`LUM1001` / `LUM1050`).
 

@@ -41,7 +41,7 @@ Rules:
 Values whose type needs drop are **move-only**:
 - `let b = a` moves ownership from `a` to `b`.
 - `b = a` moves ownership from `a` to `b` (dropping `b`'s previous live value, if any).
-- Passing `a` to a parameter of value type `T` moves ownership into the callee (the callee drops it on exit unless returned or moved further).
+- Passing `a` to an owning parameter moves ownership into the callee (the callee drops it on exit unless returned or moved further). Unannotated owning parameters may instead be inferred as borrows; see [ownership inference](ownership-inference.md).
 - `return a` moves ownership out of the function to the caller.
 - Constructing `Wrapper{a}` or `[a, b]` moves the element(s) into the container.
 - Using, moving, or borrowing a moved-from variable is a compile error (`LUM1061`).

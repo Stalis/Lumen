@@ -6,16 +6,16 @@ written in C#; generated native programs do not require .NET.
 
 ## Pipeline
 
-1. `ModuleLoader` loads source files, parses modules, resolves imports and
-   visibility, and builds the program used by subsequent stages. See [modules](../language/modules.md).
-2. `Lumen.Parser` tokenizes and parses source into syntax nodes with source
-   positions and diagnostics.
-3. `Lumen.Semantics` resolves names and types and checks program rules. Ownership
+1. `ModuleLoader` loads source files and invokes `Lumen.Parser` to tokenize and
+   parse them into syntax nodes with source positions and diagnostics. It resolves
+   imports and visibility and builds the program used by subsequent stages. See
+   [modules](../language/modules.md).
+2. `Lumen.Semantics` resolves names and types and checks program rules. Ownership
    inference and borrow checking are part of semantic analysis. Compile-time
    evaluation uses the IR executor provided by `Lumen.VM`.
-4. `IrLowerer` converts the analyzed program to IR. `IrInterpreter` executes
+3. `IrLowerer` converts the analyzed program to IR. `IrInterpreter` executes
    that IR, including explicit resource operations and runtime diagnostics.
-5. For `lumen build`, `CppEmitter` translates the supported IR subset to C++23;
+4. For `lumen build`, `CppEmitter` translates the supported IR subset to C++23;
    the CLI invokes a C++ compiler. The [backend guide](native-backend.md) specifies
    the supported subset and diagnostic limitations.
 
