@@ -40,13 +40,20 @@ namespace Lumen.Compiler.CLI
 public static class BuildCommand
 {
     public static int Execute(string filePath) =>
-        Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX") ?? "c++", RunCompiler);
+        Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX"), RunCompiler);
 
-    internal static int Execute(string filePath, string outputDirectory, string compilerName, Func<ProcessStartInfo, int> runCompiler)
+    internal static int Execute(string filePath, string outputDirectory, string? compilerName, Func<ProcessStartInfo, int> runCompiler)
     {
         if (!File.Exists(filePath))
         {
             AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
+            return 1;
+        }
+
+        if (ModuleLoader.IsTestFile(filePath))
+        {
+            AnsiConsole.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
+            AnsiConsole.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
             return 1;
         }
 
@@ -76,7 +83,8 @@ public static class BuildCommand
         var executable = Path.Combine(outputDirectory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var temporaryExecutable = Path.Combine(outputDirectory, $".{name}-{Guid.NewGuid():N}.tmp" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         File.WriteAllText(cppPath, cpp);
-        var start = new ProcessStartInfo(compilerName) { UseShellExecute = false };
+        var resolvedCompiler = string.IsNullOrWhiteSpace(compilerName) ? "c++" : compilerName;
+        var start = new ProcessStartInfo(resolvedCompiler) { UseShellExecute = false };
         start.ArgumentList.Add("-std=c++23");
         start.ArgumentList.Add(cppPath);
         start.ArgumentList.Add("-o");

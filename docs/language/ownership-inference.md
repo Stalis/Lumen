@@ -64,7 +64,7 @@ grow(b: Buffer) -> &mut Buffer [inferred: mutated via non-const method 'resize']
 close(b: Buffer) -> Buffer [explicit: move annotation]
 ```
 
-Note: `shared T` and `weak T` parameters currently appear in `--dump ownership` and IR headers as `[inferred: reference-counted handle]` even though they are excluded from lattice inference.
+Direct `shared T` and `weak T` parameters are excluded from lattice inference and appear as `[reference-counted handle]` in `--dump ownership` and IR headers (or `[explicit: move annotation]` when explicitly marked `move`).
 
 `lumen run <file> --dump ir` annotates function headers, live flags, moves, auto-borrows, drops (with exact reason), ref cells, and POD deep copies inline with `// ...`.
 

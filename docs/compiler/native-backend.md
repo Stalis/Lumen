@@ -2,7 +2,9 @@
 
 `lumen build <file>` lowers a program through the existing semantic analyzer and
 IR, emits C++23, and invokes `c++ -std=c++23` (or the executable specified by
-`CXX`; an empty or whitespace `CXX` is not treated as unset). Output is written
+`CXX`; an unset, empty, or whitespace `CXX` falls back to `c++`). Test files
+(`*.test.lumen`) are rejected before loading with a help hint pointing to
+`lumen test <file>`. Output is written
 to `build/<name>.cpp` and `build/<name>` (`.exe` on Windows), relative to the
 current directory, using the source file's base name (different paths sharing a
 filename overwrite the same output). There are no CLI flags to override the
