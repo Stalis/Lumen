@@ -16,6 +16,8 @@ TestResults/
 coverage/
 *.coverage
 *.trx
+__pycache__/
+*.py[cod]
 
 # IDEs and editors
 .idea/

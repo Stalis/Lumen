@@ -6,6 +6,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   schedule:
     - cron: '24 3 * * 1'
   workflow_dispatch:
@@ -13,7 +14,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-main' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check release classification
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ ! "$PR_TITLE" =~ ^[a-z]+(\([^()]+\))?(!)?:\ .+ ]]; then
+            echo 'Use a Conventional Commit title, for example feat: add arrays or fix!: change syntax' >&2
+            exit 1
+          fi
+
   tests:
     runs-on: ubuntu-24.04
     steps:
@@ -24,6 +42,8 @@ jobs:
       - run: dotnet restore
       - run: dotnet build --no-restore --configuration Release
       - run: dotnet test --no-build --configuration Release
+      - name: Test release version calculation
+        run: python3 -m unittest discover -s tests -p 'test_release_notes.py'
       - name: Test generated native programs
         run: bash tests/native-smoke.sh
 
@@ -86,31 +106,52 @@ jobs:
           "$RUNNER_TEMP/sonar/dotnet-sonarscanner" end "/d:sonar.token=$SONAR_TOKEN"
 
   release-metadata:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+      notes_b64: ${{ steps.version.outputs.notes_b64 }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            python3 scripts/release_notes.py
+            base_tag=$(sed -n 's/^base_tag=//p' "$GITHUB_OUTPUT")
+            if [[ -n "$base_tag" ]]; then
+              test "$(gh release view "$base_tag" --json isDraft --jq .isDraft)" = false || { echo 'Previous release is not published; complete or retry it first' >&2; exit 1; }
+            fi
+            version=$(sed -n 's/^version=//p' "$GITHUB_OUTPUT")
+            if [[ -n "$version" ]]; then
+              echo "tag=v$version" >> "$GITHUB_OUTPUT"
+              echo 'prerelease=false' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           tag="$GITHUB_REF_NAME"
           if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
             echo 'Expected a tag like v1.2.3 or v1.2.3-rc.1' >&2; exit 1
           fi
           git fetch origin main
-          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo 'Tag must point to the current main head' >&2; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo 'Tag must point to a commit in main history' >&2; exit 1; }
           version="${tag#v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo 'release=true' >> "$GITHUB_OUTPUT"
           if [[ "$version" == *-* ]]; then echo 'prerelease=true' >> "$GITHUB_OUTPUT"; else echo 'prerelease=false' >> "$GITHUB_OUTPUT"; fi
 
   tool-package:
     needs: [tests, codeql, sonar, release-metadata]
+    if: needs.release-metadata.outputs.release == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +177,7 @@ jobs:
 
   native:
     needs: [tests, codeql, sonar, release-metadata]
+    if: needs.release-metadata.outputs.release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +189,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
@@ -191,6 +235,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -199,15 +245,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.release-metadata.outputs.prerelease }}
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+          NOTES_B64: ${{ needs.release-metadata.outputs.notes_b64 }}
         shell: bash
         run: |
           set -euo pipefail
           cd artifacts
           sha256sum *.nupkg *.zip *.tar.gz > SHA256SUMS
+          git fetch --tags origin
+          if git rev-parse "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$GITHUB_SHA" || { echo 'Release tag points to a different commit' >&2; exit 1; }
+          fi
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft >/dev/null 2>&1; then
+            if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]]; then
+              echo 'Release for this commit is already published'
+              exit 0
+            fi
+            gh release upload "$RELEASE_TAG" --clobber ./*
+            exit 0
+          fi
           extra=()
           if [[ "$PRERELEASE" == 'true' ]]; then extra+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --draft --generate-notes "${extra[@]}" ./*
+          if [[ -n "$NOTES_B64" ]]; then
+            printf '%s' "$NOTES_B64" | base64 -d > "$RUNNER_TEMP/release-notes.md"
+            extra+=(--notes-file "$RUNNER_TEMP/release-notes.md")
+          else
+            extra+=(--generate-notes)
+          fi
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft "${extra[@]}" ./*
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false

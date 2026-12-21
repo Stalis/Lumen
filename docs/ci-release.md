@@ -28,32 +28,58 @@ external services and secrets. No credentials belong in source control. Verify
 that the repository's GitHub Actions settings permit `contents: write`,
 and `security-events: write` for the relevant jobs.
 
-## Creating a release
+## Automatic releases
 
-After the workflow and services are configured, merge changes to `main` and
-create a tag on its current tip, such as `v0.1.0` or `v0.1.0-rc.1`. Pushing the
-tag runs unit tests, CodeQL analysis and Sonar quality gate on that commit. All
-must pass before packaging starts. The pipeline produces a portable NuGet .NET
-Tool package and NativeAOT archives for `linux-x64`, `win-x64`, `osx-arm64`, and
-`osx-x64`. Each native executable is tested on its own runner. The release job
-creates a draft, attaches the package, archives, and `SHA256SUMS`, and publishes
-the GitHub Release. A prerelease tag creates a GitHub prerelease. The package
-version and CLI informational version come from the tag. The package is not
-published to NuGet.org.
+The baseline is version `0.0.1` at commit
+`ed957ea78c58a720103d232f1de8a09d8cb730a3`; it is not a published tag or
+release. A push to `main` after this commit triggers release calculation from
+the latest published stable tag on the first-parent history, or the baseline.
+Only changes since that point are considered. No release is made for changes
+without a `feat`, `fix`, or breaking-change marker.
 
-Test the complete setup with an explicit prerelease version before a stable
-release. Download the `.nupkg` from GitHub Releases and verify installation with
-`dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`,
-where `<directory>` contains the downloaded package. Uninstall with
-`dotnet tool uninstall --global Lumen.Compiler.CLI`. Download the appropriate
-NativeAOT archive and verify it against `SHA256SUMS`. Linux binaries are built on Ubuntu
-24.04 and may require a compatible glibc and system libraries; macOS and Windows
-binaries also require compatible target OS versions.
+Pull request titles must use Conventional Commit syntax. Preserve the PR title
+in the merge commit or squash commit: for example `feat: add arrays`,
+`fix(parser): handle empty input`, or `feat!: change syntax`. The default
+GitHub merge commit format and squash titles are supported. Use `!` in the
+title for breaking changes and describe migration in the PR. A
+`BREAKING CHANGE:` footer in the resulting commit also marks a breaking change.
+The release notes group features, fixes, and breaking changes and link merge
+PRs by number; GitHub Releases is the changelog.
 
-If a run fails after creating a draft GitHub Release, inspect and remove the
-draft before retrying, or verify its assets and publish it manually. Changes to
-`main` after tagging cause validation to fail; create a new version tag from the
-new `main` tip instead of moving a published tag.
+For `0.x`, features and fixes increment the patch version, while breaking
+changes increment the minor version and reset the patch. At `1.0` and later,
+features increment minor, fixes patch, and breaking changes major. This `0.x`
+policy is project-specific; SemVer does not guarantee compatibility before 1.0.
+The highest applicable change determines the increment. Documentation-only and
+other non-release changes are included in a later range but do not bump it.
+
+Tests, CodeQL, and the Sonar quality gate must succeed before packaging. The
+workflow builds a .NET Tool and NativeAOT archives for `linux-x64`, `win-x64`,
+`osx-arm64`, and `osx-x64`, verifies the executables, and creates a draft GitHub
+Release with `SHA256SUMS` before publishing it. Packages are not published to
+NuGet.org. `main` release runs are serialized; a pending run may be replaced by
+a newer push, whose calculation includes all unreleased changes. A tag is
+created for the exact tested commit, even if `main` advances during the build.
+
+A failed release can be rerun for the same commit: its draft assets are
+replaced and the draft is published. If an earlier stable tag has no published
+release, subsequent automatic releases fail instead of skipping that version;
+repair or rerun the earlier release first. Published tags must not be moved.
+
+## Manual prereleases
+
+To test a prerelease, create a tag such as `v0.1.0-rc.1` on a commit in `main`
+history and push it. The tag workflow runs checks and packaging and creates a
+GitHub prerelease with GitHub-generated notes. Stable automatic version
+calculation ignores prerelease tags. Do not publish a tag simultaneously with an
+automatic release for the same version.
+
+Download the `.nupkg` from GitHub Releases and verify installation with
+`dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
+Uninstall with `dotnet tool uninstall --global Lumen.Compiler.CLI`. Check native
+archives against `SHA256SUMS`. Linux binaries are built on Ubuntu 24.04 and may
+require compatible glibc and system libraries; macOS and Windows binaries also
+require compatible target OS versions.
 
 NativeAOT currently reports Superpower IL2090 as a visible warning. Its
 presence is not proof that all trimming-dependent diagnostics are safe; other
