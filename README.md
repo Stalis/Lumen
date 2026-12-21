@@ -62,7 +62,8 @@ configuration and release process.
 ## Explore
 
 - [Examples](examples/) — progressively explore the language.
-- [Project overview and roadmap](docs/lumen-project-overview.md) — design goals and planned compiler architecture (some implementation status notes may be outdated).
+- [Project overview](docs/lumen-project-overview.md) — design goals and intended compiler architecture.
+- [GitHub Issues](https://github.com/Stalis/Lumen/issues) — development work and priorities; check existing issues before proposing work.
 - [Ownership](docs/ownership.md) and [ownership inference](docs/ownership-inference.md).
 - [Compile-time programming](docs/comptime.md), [modules](docs/modules.md), and [testing](docs/testing.md).
 
