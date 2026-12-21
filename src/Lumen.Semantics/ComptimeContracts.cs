@@ -18,14 +18,24 @@ public abstract record ComptimeValue(LumenType Type)
     public string FormatKey() => this switch
     {
         TypeValue t => t.Value.Name,
-        IntValue i => i.Value.ToString(CultureInfo.InvariantCulture),
-        FloatValue f => f.Value.ToString("R", CultureInfo.InvariantCulture),
+        IntValue i => $"{i.IntType.Name}:{i.Value.ToString(CultureInfo.InvariantCulture)}",
+        FloatValue f => $"{f.FloatType.Name}:{f.Value.ToString("R", CultureInfo.InvariantCulture)}",
         BoolValue b => b.Value ? "true" : "false",
         StringValue s => $"\"{s.Value}\"",
         StructValue st => $"{st.StructType.Name}{{{string.Join(", ", st.Fields.Select(f => f.FormatKey()))}}}",
         ArrayValue a => $"[{string.Join(", ", a.Elements.Select(e => e.FormatKey()))}]",
         ErrorUnionValue eu => eu.IsError ? eu.ErrorMessage! : eu.Payload is null ? "ok" : eu.Payload.FormatKey(),
         _ => throw new ArgumentOutOfRangeException(),
+    };
+
+    public string FormatDisplay() => this switch
+    {
+        IntValue i => i.Value.ToString(CultureInfo.InvariantCulture),
+        FloatValue f => f.Value.ToString("R", CultureInfo.InvariantCulture),
+        StructValue st => $"{st.StructType.Name}{{{string.Join(", ", st.Fields.Select(f => f.FormatDisplay()))}}}",
+        ArrayValue a => $"[{string.Join(", ", a.Elements.Select(e => e.FormatDisplay()))}]",
+        ErrorUnionValue eu => eu.IsError ? eu.ErrorMessage! : eu.Payload is null ? "ok" : eu.Payload.FormatDisplay(),
+        _ => FormatKey(),
     };
 
     public TypedExpression ToTypedExpression(TextSpan span) => this switch

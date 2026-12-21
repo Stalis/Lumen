@@ -110,6 +110,7 @@ public static class SemanticAnalyzer
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var genericFunctions = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
         var genericMethods = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
+        var genericInstances = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var allOwnershipDecisions = new List<OwnershipDecision>();
         var nameToSigIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
@@ -397,9 +398,10 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
-            if (signatures.TryGetValue(canonicalName, out var existingSig))
+            var cacheKey = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
+            if (genericInstances.TryGetValue(cacheKey, out var existingSig))
                 return (existingSig, runtimeArgs);
+            var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatDisplay()))}>";
 
             var resolvedParams = runtimeParams
                 .Select(p => comptime.ResolveType(p.Type, instanceEnv))
@@ -414,6 +416,7 @@ public static class SemanticAnalyzer
             var idx = AddSignature(newSig);
             nameToSigIndex[canonicalName] = idx;
             newSig = ordered[idx];
+            genericInstances[cacheKey] = newSig;
 
             // Run single-function ownership inference so generic functions auto-borrow owning types just like concrete ones.
             var candidateInfo = new OwnershipInference.ParamCandidate(
@@ -440,6 +443,7 @@ public static class SemanticAnalyzer
             }
 
             newSig = ResolveSignature(newSig);
+            genericInstances[cacheKey] = newSig;
             EnqueueCompile(idx);
             return (newSig, runtimeArgs);
         }
@@ -762,7 +766,7 @@ public static class SemanticAnalyzer
                 continue;
             }
 
-            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name))
+            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name))
             {
                 Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
                 continue;
@@ -1964,7 +1968,7 @@ public static class SemanticAnalyzer
                     var capturedValues = new List<TypedExpression>();
                     foreach (var (varName, varType) in _scope)
                     {
-                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface)
+                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface || varType.IsBorrow || varType.IsRc)
                             continue;
                         capturedNames.Add(varName);
                         capturedValues.Add(new TypedName(varName, varType, expression.Span));

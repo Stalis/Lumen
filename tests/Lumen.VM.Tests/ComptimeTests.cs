@@ -255,4 +255,30 @@ public class ComptimeTests
         Assert.Empty(diagnostics);
         Assert.Equal("42\n42\n", output);
     }
+
+    [Fact]
+    public void MakeTypeSkipsBorrowAndRcLocalsWithoutCrashing()
+    {
+        const string source = """
+            comptime fn Make(n: i32): type {
+                let b = &n
+                let s = shared(n)
+                let w = weak s
+                let bVal = *b
+                let sVal = *s
+                return struct {
+                    value: i32
+
+                    const fn get(): i32 => value
+                }
+            }
+
+            let x = Make(7){42}
+            print(x.get())
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("42\n", output);
+    }
 }
