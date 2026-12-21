@@ -1253,6 +1253,16 @@ public static class SemanticAnalyzer
             return null;
         }
 
+        private BorrowOrigin? ReceiverOriginOf(TypedExpression receiver, bool isMutable)
+        {
+            if (PathOf(receiver) is not { } path)
+                return null;
+            if (_borrowOrigins.TryGetValue(path.Root, out var baseOrigin))
+                return new BorrowOrigin(baseOrigin.TargetRoot, $"{baseOrigin.FieldPath}{path.FieldPath}", baseOrigin.TargetScopeDepth, isMutable);
+            var depth = _varDepth.TryGetValue(path.Root, out var d) ? d : -1;
+            return new BorrowOrigin(path.Root, path.FieldPath, depth, isMutable);
+        }
+
         private void RecordBorrow(string borrowVar, TypedExpression init, BorrowOrigin origin)
         {
             _borrowOrigins[borrowVar] = origin;
@@ -1261,7 +1271,7 @@ public static class SemanticAnalyzer
             // When reborrowing through a local/param borrow variable (e.g. &*r1 or &mut r1.f),
             // also block conflicting direct access via r1 while borrowVar is active.
             if (init is TypedBorrow b && PathOf(b.Operand) is { } direct && direct.Root != origin.TargetRoot)
-                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, b.IsMutable, init.Span));
+                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, origin.IsMutable, init.Span));
         }
 
         private void RemoveBorrowsFor(string varName)
@@ -1290,18 +1300,21 @@ public static class SemanticAnalyzer
             return merged;
         }
 
-        private void ConsumeBorrow(string newVar, TypedExpression init)
+        private void ConsumeBorrow(string newVar, TypedExpression init, bool? targetIsMutable = null)
         {
             if (init is TypedName src && init.Type is { IsBorrow: true, IsMutable: true } && src.Name != newVar)
             {
                 if (_moved.Contains(src.Name))
                     return;
-                // Moving a &mut borrow transfers exclusivity from src to newVar.
+                var isMutable = targetIsMutable ?? true;
+                // Moving a &mut borrow transfers exclusivity (or narrows to &T) from src to newVar.
                 for (var idx = 0; idx < _activeBorrows.Count; idx++)
                 {
                     if (_activeBorrows[idx].BorrowVar == src.Name)
-                        _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar };
+                        _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar, IsMutable = isMutable };
                 }
+                if (_borrowOrigins.Remove(src.Name, out var origin))
+                    _borrowOrigins[newVar] = origin with { IsMutable = isMutable };
                 _moved.Add(src.Name);
                 _movedSpans[src.Name] = init.Span;
             }
@@ -1459,13 +1472,13 @@ public static class SemanticAnalyzer
                 if (type.IsBorrow)
                 {
                     if (init is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(let.Name, init);
+                        ConsumeBorrow(let.Name, init, type.IsMutable);
                     else if (OriginOf(init) is { } origin)
                     {
                         if (origin.TargetScopeDepth > CurrentDepth)
                             Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{origin.TargetRoot}'.", let.Span);
                         else
-                            RecordBorrow(let.Name, init, origin);
+                            RecordBorrow(let.Name, init, origin with { IsMutable = type.IsMutable });
                     }
                 }
                 if (_blockLocals.TryPeek(out var added))
@@ -1566,9 +1579,9 @@ public static class SemanticAnalyzer
                     }
                     RemoveBorrowsFor(borrowTarget.Name);
                     if (coerced is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(borrowTarget.Name, coerced);
+                        ConsumeBorrow(borrowTarget.Name, coerced, target.Type.IsMutable);
                     else
-                        RecordBorrow(borrowTarget.Name, coerced, origin);
+                        RecordBorrow(borrowTarget.Name, coerced, origin with { IsMutable = target.Type.IsMutable });
                 }
                 if (target is TypedName lhsName)
                 {
@@ -2386,6 +2399,19 @@ public static class SemanticAnalyzer
                     return arg;
                 })
                 .ToList();
+            if (receiver is not null && ReceiverOriginOf(receiver, isMutable: !signature.IsConst) is { } receiverOrigin)
+            {
+                foreach (var arg in arguments)
+                {
+                    if (!arg.Type.IsBorrow) continue;
+                    var argOrigin = OriginOf(arg);
+                    if (argOrigin is not null
+                        && receiverOrigin.TargetRoot == argOrigin.TargetRoot
+                        && PathsOverlap(receiverOrigin.FieldPath, argOrigin.FieldPath)
+                        && (receiverOrigin.IsMutable || argOrigin.IsMutable))
+                        Error(BorrowViolation, $"Conflicting borrows of '{receiverOrigin.TargetRoot}' in the same call.", span);
+                }
+            }
             for (var i = 0; i < arguments.Count; i++)
             {
                 if (!arguments[i].Type.IsBorrow) continue;

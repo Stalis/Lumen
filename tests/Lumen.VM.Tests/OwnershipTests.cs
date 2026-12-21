@@ -653,6 +653,175 @@ public class OwnershipTests
     }
 
     [Fact]
+    public void TracksOriginAcrossMovedMutBorrowAndChecksReceiverAliasingAndNarrowing()
+    {
+        const string returnMovedMutBorrow = """
+            fn bad(): &mut i32 {
+                let x = 1
+                let r1 = &mut x
+                let r2 = r1
+                return r2
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(returnMovedMutBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
+
+        const string assignMovedMutBorrowEscapes = """
+            fn bad() {
+                let outer = 0
+                let r2 = &mut outer
+                if (true) {
+                    let inner = 1
+                    let r1 = &mut inner
+                    r2 = r1
+                }
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(assignMovedMutBorrowEscapes).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
+
+        const string returnReassignedMovedMutBorrow = """
+            fn bad(): &mut i32 {
+                let x = 1
+                let y = 2
+                let r1 = &mut x
+                let r2 = &mut y
+                r2 = r1
+                return r2
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(returnReassignedMovedMutBorrow).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
+
+        const string conflictingMovedMutBorrowCall = """
+            fn both(a: &mut i32, b: &i32) {
+            }
+            let x = 1
+            let r1 = &mut x
+            let r2 = r1
+            both(r2, r2)
+            """;
+        Assert.Contains(Pipeline.LowerResult(conflictingMovedMutBorrowCall).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string conflictingMovedParamReborrowCall = """
+            fn both(a: &mut i32, b: &i32) {
+            }
+            fn bad(r1: &mut i32) {
+                let r2 = r1
+                both(r2, &*r2)
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(conflictingMovedParamReborrowCall).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string receiverConflictsWithReadArg = """
+            const Box = struct {
+                v: i32
+                fn copyFrom(other: &Box) {
+                    self.v = other.v
+                }
+            }
+            let b = Box{1}
+            b.copyFrom(&b)
+            """;
+        Assert.Contains(Pipeline.LowerResult(receiverConflictsWithReadArg).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string receiverConflictsWithMutArg = """
+            const Box = struct {
+                v: i32
+                fn swapWith(other: &mut Box) {
+                    let tmp = self.v
+                    self.v = other.v
+                    other.v = tmp
+                }
+            }
+            let b = Box{1}
+            b.swapWith(&mut b)
+            """;
+        Assert.Contains(Pipeline.LowerResult(receiverConflictsWithMutArg).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string constReceiverConflictsWithMutArg = """
+            const Box = struct {
+                v: i32
+                const fn addInto(other: &mut Box) {
+                    other.v += self.v
+                }
+            }
+            let b = Box{1}
+            b.addInto(&mut b)
+            """;
+        Assert.Contains(Pipeline.LowerResult(constReceiverConflictsWithMutArg).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string nonConflictingReceiverCalls = """
+            const Box = struct {
+                v: i32
+                const fn sumWith(other: &Box): i32 {
+                    return self.v + other.v
+                }
+                fn copyFrom(other: &Box) {
+                    self.v = other.v
+                }
+            }
+            const Pair = struct {
+                first: Box
+                second: Box
+            }
+            let p = Pair{Box{1}, Box{5}}
+            p.first.copyFrom(&p.second)
+            print(p.first.sumWith(&p.first))
+            """;
+        var (okOut, okDiags) = Pipeline.Run(nonConflictingReceiverCalls);
+        Assert.Empty(okDiags);
+        Assert.Equal("10\n", okOut);
+
+        const string narrowMutToReadOnlyCannotMutate = """
+            let x = 1
+            let r1 = &mut x
+            let ro: &i32 = r1
+            *ro = 2
+            """;
+        Assert.Contains(Pipeline.LowerResult(narrowMutToReadOnlyCannotMutate).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string narrowMutToReadOnlyPreservesOrigin = """
+            fn bad(): &i32 {
+                let x = 1
+                let r1 = &mut x
+                let ro: &i32 = r1
+                return ro
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(narrowMutToReadOnlyPreservesOrigin).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
+
+        const string narrowMutToReadOnlyMovesSource = """
+            let x = 1
+            let r1 = &mut x
+            let ro: &i32 = r1
+            *r1 = 2
+            print(*ro)
+            """;
+        Assert.Contains(Pipeline.LowerResult(narrowMutToReadOnlyMovesSource).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
+
+        const string narrowMutToReadOnlyBlocksMutReborrow = """
+            fn both(a: &i32, b: &mut i32) {
+            }
+            let x = 1
+            let r1 = &mut x
+            let ro: &i32 = r1
+            both(ro, &mut x)
+            """;
+        Assert.Contains(Pipeline.LowerResult(narrowMutToReadOnlyBlocksMutReborrow).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+
+        const string narrowMutToReadOnlyAllowsSharedReads = """
+            fn sumBoth(a: &i32, b: &i32): i32 {
+                return *a + *b
+            }
+            let x = 4
+            let r1 = &mut x
+            let ro: &i32 = r1
+            print(sumBoth(ro, &x))
+            """;
+        var (narrowOut, narrowDiags) = Pipeline.Run(narrowMutToReadOnlyAllowsSharedReads);
+        Assert.Empty(narrowDiags);
+        Assert.Equal("8\n", narrowOut);
+    }
+
+    [Fact]
     public void SupportsDisjointFieldAndElementBorrowsAndReborrowCalls()
     {
         const string source = """
