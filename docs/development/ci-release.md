@@ -30,6 +30,15 @@ job as a branch protection check for fork PRs without accounting for that skip.
    and waits for the quality gate; on `refs/tags/*` it passes `/d:sonar.branch.name=main`.
    A missing token fails any non-skipped Sonar run (same-repository PRs, pushes to
    `main`, `v*` tags, and manual runs).
+3. Configure **Trusted Publishing** on NuGet.org for account `Stalis` (no
+   long-lived NuGet API key is stored in GitHub Secrets). Create a policy for
+   package owner `Stalis`, repository owner `Stalis`, repository `Lumen`,
+   workflow file `ci-release.yml` (filename only, without `.github/workflows/`),
+   and glob pattern `Lumen.Compiler.CLI` (or `Lumen.*` if library packages are
+   added later). Leave the environment field blank unless a matching GitHub
+   Environment is added to the `publish-nuget` job. The `publish-nuget` job
+   requires `contents: read` and `id-token: write` to exchange the GitHub OIDC
+   token via `NuGet/login@v1` for a temporary API key.
 
 The Sonar job runs the Python release-automation tests
 (`python3 -m unittest discover -s tests -p 'test_release_notes.py'`) with
@@ -89,14 +98,19 @@ workflow builds a .NET Tool and NativeAOT archives (`fail-fast: false`):
 and `lumen-osx-x64.tar.gz` (`macos-15-intel`), verifies the executables with
 `scripts/verify-native.ps1`, and creates a draft GitHub Release with
 `SHA256SUMS` before publishing it. Each archive contains the CLI binary and
-`LICENSE`. Packages are not published to NuGet.org. `main` release runs are
+`LICENSE`. After the GitHub Release is published, `publish-nuget` uploads the
+`.nupkg` from the `tool-package` artifact to NuGet.org using Trusted Publishing
+(`NuGet/login@v1` and `dotnet nuget push --skip-duplicate`). `main` release runs are
 serialized; a pending run may be replaced by a newer push, whose calculation
 includes all unreleased changes. A tag is created for the exact tested commit,
 even if `main` advances during the build; if the tag already exists, publishing
 fails unless it points to `GITHUB_SHA`.
 
 A failed release can be rerun for the same commit: its draft assets are
-replaced and the draft is published. If the selected base stable tag has no
+replaced and the draft is published. If `publish-nuget` fails after the GitHub
+Release is published (for example, while fixing a Trusted Publishing policy),
+rerun `publish-nuget`; `--skip-duplicate` avoids failing on an already-uploaded
+version. If the selected base stable tag has no
 published release (is draft or missing), subsequent automatic releases fail
 instead of skipping that version; repair or rerun the earlier release first.
 Published tags must not be moved.
@@ -104,12 +118,17 @@ Published tags must not be moved.
 ## Manual tags and prereleases
 
 Pushing any valid `v*` tag (stable or prerelease such as `v0.1.0-rc.1`) on a
-commit in `origin/main` history runs checks, packaging, and GitHub Release
-creation with `--generate-notes`; tags containing `-` are marked as prereleases.
-Stable automatic version calculation ignores prerelease tags. Do not publish a
-tag simultaneously with an automatic release for the same version.
+commit in `origin/main` history runs checks, packaging, GitHub Release creation
+with `--generate-notes`, and NuGet.org publishing; tags containing `-` are
+marked as prereleases on GitHub and published with their prerelease SemVer
+version on NuGet.org. Stable automatic version calculation ignores prerelease
+tags. Do not publish a tag simultaneously with an automatic release for the same
+version.
 
-Download the `.nupkg` from GitHub Releases and verify installation with
+Once published to NuGet.org, install the global .NET Tool with
+`dotnet tool install --global Lumen.Compiler.CLI` (add `--version <version>` or
+`--prerelease` as needed). Alternatively, download the `.nupkg` from GitHub
+Releases and verify installation with
 `dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
 Uninstall with `dotnet tool uninstall --global Lumen.Compiler.CLI`. Check native
 archives against `SHA256SUMS`. Linux binaries are built on Ubuntu 24.04 and may
