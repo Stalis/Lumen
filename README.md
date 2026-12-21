@@ -56,9 +56,12 @@ file without `--dump` fails with a hint to use `lumen test`.
 
 ## Distribution and releases
 
-When published, GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
-archives for Linux x64, Windows x64, and macOS on Apple Silicon and Intel. To
-install the managed tool, download the `.nupkg` into a local directory and run
+When published, releases provide the managed .NET Tool package on NuGet.org and
+on GitHub Releases, along with standalone NativeAOT archives for Linux x64,
+Windows x64, and macOS on Apple Silicon and Intel. To install the managed tool
+from NuGet.org, run `dotnet tool install --global Lumen.Compiler.CLI` (add
+`--version <version>` or `--prerelease` as needed). Alternatively, download the
+`.nupkg` from GitHub Releases into a local directory and run
 `dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
 The managed tool requires a compatible .NET 11 runtime. NativeAOT compiles the
 Lumen CLI itself; `lumen run` uses the IR interpreter, while `lumen build`
