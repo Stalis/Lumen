@@ -1,11 +1,11 @@
 # Ownership, RAII, and Borrows (provisional)
 
-Status: provisional M4 specification — explicit ownership before M5 inference.
+Status: provisional implementation description; see also [ownership inference](ownership-inference.md).
 
 Core choices:
 - **Destructor:** `fn deinit()` (Zig-style, no separate keyword).
 - **Move vs Copy:** types with `deinit` (or containing a field / array element that needs drop) are **move-only (unique)**; plain POD types without destructors remain **copyable**.
-- **Borrows:** `&T` (read-only borrow) and `&mut T` (mutable borrow) with lexical scope checking — no `'a` lifetime annotations.
+- **Borrows:** `&T` (read-only borrow) and `&mut T` (mutable borrow) with lifetime checking — no `'a` lifetime annotations.
 
 ## 1. Destructors (`deinit`)
 
@@ -47,9 +47,9 @@ Values whose type needs drop are **move-only**:
 - Using, moving, or borrowing a moved-from variable is a compile error (`LUM1061`).
 - Reassigning a moved-from variable restores its live state (`a = Resource{2}`).
 - Moving out of a borrowed value (`self`, `&T`, `&mut T`), a struct field, or an array element is rejected (`LUM1062`).
-- Moving an outer owning variable inside a loop body is rejected (`LUM1061`) unless reassigned before the next iteration. (In M4, any move of an outer variable inside a loop body is rejected.)
+- Moving an outer owning variable inside a loop body is rejected (`LUM1061`) unless reassigned before the next iteration.
 - Conditional moves in `if`/`else`: a variable moved in either branch is tracked with a compiler drop flag in IR so runtime destruction executes **at most once** per live value. Reading it after the `if`/`else` without reassigning is `LUM1061`.
-- Move-only types cannot be placed into interfaces in M4 (`LUM1035`). Error unions `!T` **do** support owning payloads; `try` and `catch` consume the error union and move the payload out on `Ok`.
+- Move-only types cannot be placed into interfaces (`LUM1035`). Error unions `!T` **do** support owning payloads; `try` and `catch` consume the error union and move the payload out on `Ok`.
 
 POD types (scalars, `bool`, `string`, structs without `deinit` or owning fields, arrays of POD types) continue to copy as before.
 
@@ -80,8 +80,8 @@ Rules:
 - Auto-dereference applies for field access, indexing, and method calls on borrows.
 - Through `&T`, mutating fields/elements or calling non-`const` methods is rejected (`LUM1064`).
 - Aliasing:
-  - A live `&mut x` prevents any other `&x`, `&mut x`, direct read, direct mutation, or move of `x` in the same scope (`LUM1064` / `LUM1063`).
-  - One or more live `&x` borrows prevent `&mut x`, direct mutation, or move of `x` in the same scope (`LUM1064` / `LUM1063`).
+  - A live `&mut x` prevents any other `&x`, `&mut x`, direct read, direct mutation, or move of `x` while the borrow is live (`LUM1064` / `LUM1063`).
+  - One or more live `&x` borrows prevent `&mut x`, direct mutation, or move of `x` while the borrow is live (`LUM1064` / `LUM1063`).
   - Disjoint struct fields (`&mut p.x` and `&mut p.y`) and disjoint constant array elements (`&mut arr[0]` and `&mut arr[2]`) may be borrowed simultaneously; dynamic indices are treated conservatively as overlapping.
   - `&mut T` bindings are move-only: `let r2 = r1` transfers exclusivity to `r2` and marks `r1` moved (`LUM1061`). Passing `r1` to a call reborrows it for the call.
   - Reborrowing through a borrow variable (`let r2 = &*r1`) blocks conflicting direct access through `r1` while `r2` is active.
@@ -90,7 +90,7 @@ Rules:
 - Lifetime / escape (scope-based, no `'a`):
   - Returning a borrow of a local variable (`return &local` or `return &mut local`) is rejected (`LUM1063`).
   - Assigning a borrow of an inner-scope local to an outer-scope borrow variable is rejected (`LUM1063`).
-  - Storing borrows in structs, arrays, interfaces, or error unions is rejected in M4 (`LUM1035`).
+  - Storing borrows in structs, arrays, interfaces, or error unions is rejected (`LUM1035`).
 - Borrows do **not** own the referenced value; leaving scope with a borrow variable never triggers `deinit`.
 
 ## 4. Diagnostics
@@ -112,7 +112,7 @@ Rules:
 - `IrInterpreter` tracks liveness (`Alive`), owning allocations (`OwnedAllocations`), and shared control blocks (`OwnedSharedBlocks`). Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` with undropped owning allocations or unfreed shared control blocks fails with `LUM2006`, independent of the .NET GC.
 - `comptime` executes on the same IR and interpreter, so `Drop` and move rules behave identically at compile time.
 
-## 6. Shared and Weak Reference Counting (M5c, provisional)
+## 6. Shared and weak reference counting (provisional)
 
 - `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` moves owning `expr` or copies POD values).
 - Copying, assigning, passing, or returning `shared T` retains (`strongCount += 1`) instead of moving or deep-copying.

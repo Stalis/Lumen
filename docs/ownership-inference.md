@@ -1,10 +1,10 @@
-# Ownership Inference (M5a, provisional)
+# Ownership inference (provisional)
 
-Status: provisional M5a specification — **Automatic by default. Explicit when needed.**
+Status: provisional implementation description — **Automatic by default. Explicit when needed.**
 
-## 1. Scope of M5a
+## 1. Scope
 
-M5a infers ownership modes for **unannotated owning (`NeedsDrop`) function parameters**.
+The compiler infers ownership modes for **unannotated owning (`NeedsDrop`) function parameters**.
 Plain POD parameters (scalars, `bool`, `string`, POD structs, arrays of POD types) retain value-copy semantics so observable behavior is never silently changed.
 
 Explicit annotations always win:
@@ -46,7 +46,7 @@ For an **inferred** `Borrow` or `BorrowMut` parameter:
 - Callers may pass an owning variable directly (`inspect(a)`, `grow(a, 3)`) without writing `&` or `&mut`.
 - Explicit `&a` / `&mut a` remain accepted as well.
 - Temporaries passed directly to an inferred borrow parameter (`inspect(make(1))`) are borrowed for the call and dropped at statement exit.
-- All M4 aliasing and mutability rules apply: e.g. passing the same variable to two inferred `BorrowMut` parameters in one call (`both(a, a)`) is rejected with `LUM1064`.
+- The documented aliasing and mutability rules apply: e.g. passing the same variable to two inferred `BorrowMut` parameters in one call (`both(a, a)`) is rejected with `LUM1064`.
 
 ## 4. Inspection (`--dump ownership` and `--dump ir`)
 
@@ -60,7 +60,7 @@ close(b: Buffer) -> Buffer [explicit: move annotation]
 
 `lumen run <file> --dump ir` annotates function headers, live flags, moves, auto-borrows, drops (with exact reason), ref cells, and POD deep copies inline with `// ...`.
 
-## 5. Non-Lexical Lifetimes (M5b)
+## 5. Non-lexical lifetimes
 
 Borrows end at their **last use** rather than the closing `}` of their lexical block:
 

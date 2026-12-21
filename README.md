@@ -61,6 +61,8 @@ configuration and release process.
 
 ## Explore
 
+- [Documentation index](docs/README.md) — language reference, compiler tools and internals, and development guidance.
+
 - [Examples](examples/) — progressively explore the language.
 - [Project overview](docs/lumen-project-overview.md) — design goals and intended compiler architecture.
 - [GitHub Issues](https://github.com/Stalis/Lumen/issues) — development work and priorities; check existing issues before proposing work.

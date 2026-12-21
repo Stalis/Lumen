@@ -15,8 +15,8 @@ The project is in early development. Do not treat aspirational language features
 ## 2. Before changing code
 
 - Inspect the repository structure, relevant source files, project files, tests, and existing conventions before making changes. Do not assume paths or project names from this document are exact.
-- Read the project overview, roadmap, relevant language specifications and architecture decision records when present. The overview may be named `lumen-project-overview.md` or located at `docs/overview.md`.
-- Follow the requested task and its milestone. Keep unrelated refactoring and later milestones out of scope.
+- Read the project overview, relevant technical documentation and architecture decision records when present. The overview may be named `lumen-project-overview.md` or located at `docs/overview.md`.
+- Follow the requested task. Keep unrelated refactoring out of scope.
 - Preserve existing user changes. Do not revert, overwrite, or reformat unrelated work.
 - If behavior is not specified, distinguish implementation details from language-design decisions. For consequential ambiguities (e.g. copy versus move semantics), propose alternatives or document a provisional decision rather than silently establishing a permanent language contract.
 - Prefer the smallest complete, testable vertical slice. Do not create speculative abstractions or empty projects for future functionality.
@@ -69,33 +69,9 @@ Use Superpower's existing token and span types within the syntax layer while the
 
 Keep compiler passes independently testable. Make intermediate representations inspectable through deterministic textual output when needed. Do not optimize by changing observable language semantics.
 
-## 5. Current milestone: language core
+## 5. Current implementation
 
-The initial vertical slice targets the following program:
-
-```text
-let a = 10
-let b = 20
-let result = a + b * 2
-
-print(result)
-```
-
-Expected output: `50`.
-
-The tokenizer is under development. Keyword-prefix handling was reported as a failing test; a dictionary-based classification approach was discussed. Verify the current implementation and test results before treating that issue as resolved or outstanding.
-
-For this milestone:
-
-- Read a complete identifier before classifying it against the keyword dictionary. Keyword matching must be exact and case-sensitive. `let` is a keyword; `letter`, `let2`, and `let_value` are identifiers.
-- Keep `print` an ordinary identifier at the lexical level.
-- Preserve newline tokens while the newline-based statement grammar requires them. Handle LF and CRLF deliberately and retain useful source positions.
-- Recognize numeric literals without deciding their final semantic type in the lexer. Parse unary minus separately from integer literals.
-- Implement expression precedence in the parser, not the tokenizer. Test parentheses and associativity.
-- Build a minimal AST, local variable execution and a built-in `print` sufficient for the first end-to-end test. A simple AST interpreter is acceptable initially; a bytecode VM is not necessary.
-- Support token/AST inspection and actionable diagnostics as CLI features are added. Do not assume proposed commands such as `lumen run` or `lumen dump tokens` already exist.
-
-Do not implement the complete type system, ownership inference, LLVM integration, or a full runtime as part of this milestone unless explicitly requested.
+Consult [the documentation index](docs/README.md) and the code and tests for current behavior. Track planned development in GitHub Issues.
 
 ## 6. Language design constraints
 
@@ -107,7 +83,7 @@ These are project-level design goals; detailed semantics must be established in 
 - **Cycles:** reference counting alone cannot reclaim arbitrary cycles. Do not claim leak freedom or silently add a tracing GC to solve them.
 - **Types:** retain the direction of static typing, postfix annotations, type inference, structural interfaces and const methods. Do not conflate compile-time structural dispatch with runtime polymorphism.
 - **Comptime:** the long-term goal is execution of Lumen code during compilation, including inspection and generation of types through type metadata. Generics should build on that model where practical. Type identity, effects, mutation phases and specialization rules remain design questions.
-- **Native code:** a C11 backend is the proposed first native target; LLVM is a later option. The interpreter's .NET GC must not define or conceal the observable memory semantics of Lumen programs.
+- **Native code:** the experimental native backend targets C++23; LLVM is a later option. The interpreter's .NET GC must not define or conceal the observable memory semantics of Lumen programs.
 
 Do not invent new syntax or language-wide semantics merely to simplify an implementation. If a task requires a new rule, specify the smallest relevant rule, its expected behavior, and tests. Keep accepted specifications and implementation aligned.
 
@@ -137,7 +113,7 @@ Tests to introduce as each stage becomes available:
 | Interpreter | Expected program output and, when implemented, logical allocation and lifetime validation. |
 | Native backend | Compare defined observable behavior with the reference interpreter. |
 
-Prefer deterministic tests without network access, machine-specific absolute paths, or dependence on execution order. Use existing test conventions and fixture directories. Snapshot updates must be reviewed as semantic changes, not blindly accepted. Property-based tests and fuzzing are valuable when relevant but not mandatory infrastructure for the first milestone.
+Prefer deterministic tests without network access, machine-specific absolute paths, or dependence on execution order. Use existing test conventions and fixture directories. Snapshot updates must be reviewed as semantic changes, not blindly accepted. Property-based tests and fuzzing are valuable when relevant but not mandatory infrastructure.
 
 ## 8. Diagnostics and error handling
 
@@ -149,9 +125,7 @@ Prefer deterministic tests without network access, machine-specific absolute pat
 
 ## 9. Documentation and scope control
 
-Keep the overview as the project vision, the roadmap as the sequencing of work, and accepted specifications as the contract for language behavior. Update relevant documentation when a task changes that contract, the public CLI, or build instructions. Record consequential design decisions in the existing decision-log format if present; do not create an elaborate documentation system prematurely.
-
-The proposed progression is infrastructure → language core → semantic analysis → IR → explicit ownership → inferred ownership → native compilation → advanced types and comptime → standard library and tooling. The roadmap is not a request to implement future milestones proactively.
+Keep the overview as the project vision and the technical documentation aligned with the current implementation. Every change to language behavior, compiler internals, the CLI, build instructions, or documented limitations must update the relevant documentation in the same change. Describe provisional behavior and unsupported cases explicitly; track development work in GitHub Issues. Record consequential design decisions in the existing decision-log format if present.
 
 Create a commit after completing each self-contained, independently reviewable stage of work. A stage is complete when its changes are coherent, relevant documentation is updated, and all required checks have passed. If a required check fails or cannot be run, do not commit the stage automatically; report the reason. Include only changes belonging to that stage, and do not include pre-existing user changes without explicit permission. Explicit user instructions about committing take precedence.
 
