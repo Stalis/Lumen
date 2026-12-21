@@ -10,7 +10,7 @@
 | Document version | 0.1 (draft) |
 | Compiler implementation language | C# / .NET |
 
-This document describes the project vision, core language principles, intended compiler architecture, and development sequence. It is a conceptual overview, not a normative specification: syntax and individual semantic decisions may change.
+This document describes the project vision, core language principles, and intended compiler architecture. It is a conceptual overview, not a normative specification: syntax and individual semantic decisions may change. Development work is tracked in [GitHub Issues](https://github.com/Stalis/Lumen/issues).
 
 ## 1. Vision
 
@@ -62,7 +62,7 @@ fn main() {
 }
 ```
 
-The first snippet is the target scenario for the early prototype. Support for user-defined functions, mutability rules, and full program syntax will be determined in later stages.
+The first snippet runs in the prototype. User-defined functions are also supported; see the [examples](../examples) and the documents linked below for the supported subsets and limitations.
 
 ### 2.2. Type System
 
@@ -179,72 +179,42 @@ This is the target architecture. Compile-time evaluation may run through the sha
 | IR interpreter | Reference execution, memory-model diagnostics, basis for compile-time execution |
 | Native backend | Generating executable code from already-resolved IR |
 
-The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [cpp-backend.md](cpp-backend.md) for implemented operations and limitations.
+The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [the native backend guide](compiler/native-backend.md) for implemented operations and limitations.
 
 ## 5. Technology Stack
 
 | Technology | Purpose | Status |
 | --- | --- | --- |
 | C# / .NET | Core compiler and interpreter | In use |
-| Superpower | Tokenization and parsing | Integrated; initial tokenization |
-| Spectre.Console | CLI output, tables, diagnostics | Integrated |
-| NuGet CPM | Centralized package version management | Was being configured |
-| xUnit | Unit tests | In use for initial tokenizer tests |
+| Superpower | Tokenization and parsing | In use |
+| Spectre.Console | CLI output and diagnostics | Integrated |
+| NuGet CPM | Centralized package version management | In use |
+| xUnit | Compiler tests | In use |
 | System.CommandLine | CLI commands | In use |
-| Verify / FsCheck | Snapshot and property-based tests | Candidates |
-| Custom IR and interpreter | Execution and semantics verification | Planned |
-| C++23 | First native backend | Experimental integer-only slice |
+| Custom IR and interpreter | Execution and semantics verification | In use |
+| C++23 | First native backend | Experimental `i32`-only slice |
 | LLVM / LLVMSharp | Alternative backend | Future |
 
-The current status reflects prior discussion rather than a repository inspection. Package versions and candidate compatibility should be verified separately when added.
+## 6. Current implementation
 
-## 6. Current State and Nearest Vertical Slice
+The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, fixed-size arrays, error unions, structs, interfaces, ownership analysis (including borrows and `shared`/`weak` reference counting), compile-time evaluation, generics, modules, and language-level tests (`lumen test`). These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [the native backend guide](compiler/native-backend.md). Types, control flow, and errors are described in [types and control flow](language/types-and-control-flow.md).
 
-A C# project for Lumen has been created, with Superpower and Spectre.Console connected. An initial tokenizer is being implemented for variable declarations, integer literals, arithmetic, and function calls. According to a test-run report, all checks passed except recognizing an identifier starting with a keyword prefix. Classifying fully read identifiers against a keyword dictionary was proposed; its implementation and re-run of tests have not yet been confirmed.
+See the [README](../README.md) for commands and [GitHub Issues](https://github.com/Stalis/Lumen/issues) for current development work.
 
-The immediate goal is to execute the program from section 2.1 and produce `50`.
+## 7. Engineering Principles
 
-- [ ] Finish keyword classification after reading a full identifier; verify `let`, `letter`, `let2`, `let_value`.
-- [ ] Finalize the minimal token set, LF/CRLF and whitespace handling, lexical errors, and token positions.
-- [x] Define a minimal AST for declarations, identifiers, literals, binary expressions, and calls.
-- [x] Implement a parser with arithmetic operator precedence, parentheses, and statement separation.
-- [x] Implement local variable semantics and built-in `print` in a simple interpreter.
-- [x] Add an end-to-end test of the initial program expecting `50`, and negative tests for invalid code.
-- [x] Provide diagnostic output in the CLI: tokens, AST, and errors with source coordinates.
-
-Implemented (provisional decisions, not a language contract): linear register IR in `Lumen.VM` (`lumen run <file>`, `--dump ast|ir`); integers are checked 64-bit; overflow and division by zero are runtime errors; use before declaration and redeclaration are errors; `print` is a built-in function taking one argument.
-
-A full VM, memory management, or native backend is not required for this vertical slice.
-
-## 7. Macro Roadmap
-
-| Milestone | Scope | Completion criterion |
-| --- | --- | --- |
-| M0 — Infrastructure | Project, CLI, diagnostics, tests | A source file is accepted by the CLI and errors are reported with positions |
-| M1 — Language Core | Lexer, parser, AST, arithmetic, variables | The first program runs and prints `50` |
-| M2 — Semantic Analysis | Typing, symbols, scopes, functions, branching | Name and type errors are caught before execution |
-| M3 — IR & Interpreter | HIR, MIR, CFG, IR interpreter | Programs run through IR and a textual dump is available |
-| M4 — Explicit Ownership | Structs, RAII, move, unique, borrow, lifetime checking | Destructors run properly; use-after-move and dangling borrow are rejected |
-| M5 — Inferred Ownership | Ownership inference, escape/liveness analysis, shared/weak | A subset of programs needs no ownership annotations; decisions are inspectable |
-| M6 — Native Compilation | C++ backend, native runtime, basic C FFI | Native programs run without .NET and match the interpreter's behavior |
-| M7 — Type System & Comptime | Structural interfaces, const methods, metadata, type parameterization and generation | Basic compile-time functions and type specializations work |
-| M8 — Standard Library | Strings, collections, IO, allocators | Basic applications can be written in Lumen without significant external wrappers |
-| M9 — Toolchain | Optimization, LLVM (if needed), LSP, formatter, packages | Tooling suitable for practical experiments |
-
-M5 is the primary research milestone. Small experiments with the ownership model and compile-time execution are worth starting earlier rather than waiting for all preceding stages to finish. The numbering reflects a recommended sequence, not a strict schedule. Self-hosting remains an optional long-term goal.
-
-## 8. Engineering Principles
+These are goals for development, not a list of capabilities already implemented.
 
 - **Vertical slices:** each stage results in a working subset of the language.
 - **Specification first:** define the semantics of a complex mechanism before automating its inference.
 - **Explicit before implicit:** implement explicit ownership correctly before inferring it.
 - **Inspectable compiler:** be able to dump tokens, AST, HIR, MIR, CFG, and explanations of ownership decisions.
 - **Testable passes:** independent tests for compiler stages and stable textual representations for snapshot tests.
-- **Reference execution:** the IR interpreter models Lumen memory independently of the .NET GC and helps detect double-free, use-after-free, and leaks.
+- **Reference execution:** evolve the IR interpreter to model Lumen memory independently of the .NET GC and detect double-free, use-after-free, and leaks.
 - **Differential testing:** once a native backend exists, compare its results with the reference interpreter.
 - **Minimal infrastructure:** add new libraries, projects, and layers of abstraction only when genuinely needed.
 
-## 9. Open Architectural Questions
+## 8. Open Architectural Questions
 
 | Question | What needs to be defined |
 | --- | --- |
@@ -260,29 +230,6 @@ M5 is the primary research milestone. Small experiments with the ownership model
 
 These questions do not block the initial lexer/parser. However, the first five must be worked out before declaring Lumen's memory model safe and predictable.
 
-## 10. Project Documentation
+## 9. Project documentation
 
-As the project evolves, this overview should be complemented with separate documents:
-
-```text
-docs/
-├── overview.md
-├── roadmap.md
-├── specification/
-│   ├── lexical-grammar.md
-│   ├── syntax.md
-│   ├── type-system.md
-│   ├── ownership.md
-│   ├── memory-model.md
-│   └── comptime.md
-└── decisions/
-    └── ...
-```
-
-`overview.md` captures the project direction; specifications define testable language behavior; the roadmap describes the development sequence; `decisions/` stores significant architectural decisions and their rationale.
-
----
-
-**First conceptual MVP of Lumen:** a small statically typed program uses structs and functions without mandatory ownership annotations, the compiler explains its decisions, and the IR demonstrates deterministic resource management without a mandatory tracing GC. Native compilation of this subset will be the next proof of concept.
-
-Provisional numeric type rules: see [numeric-types.md](numeric-types.md).
+See [the documentation index](README.md), [language basics](language/basics.md), [ownership](language/ownership.md), [ownership inference](language/ownership-inference.md), [compile-time programming](language/compile-time.md), [structs and interfaces](language/structs-and-interfaces.md), [modules](language/modules.md), [testing](language/testing.md), and [compiler architecture](compiler/architecture.md) for the current prototype and its limits. The [CI and release guide](development/ci-release.md) describes repository automation.

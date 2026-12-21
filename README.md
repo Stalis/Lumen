@@ -16,11 +16,11 @@ let result = a + b * 2
 print(result) // 50
 ```
 
-The prototype includes experiments with functions, structs, structural interfaces, modules, ownership, compile-time evaluation, and language-level tests. See the [examples](examples/) and the corresponding documents for supported behavior and limitations.
+The prototype includes experiments with functions, structs, structural interfaces, modules, ownership, compile-time evaluation, and language-level tests. See the [examples](examples) and the corresponding documents for supported behavior and limitations.
 
 ## Getting started
 
-Install a **.NET 11 SDK** compatible with [global.json](global.json) (prerelease versions are allowed), then from the repository root:
+Install a **.NET 11 SDK** compatible with [global.json](global.json) (`11.0.100`, `latestMajor` roll-forward, prerelease allowed), then from the repository root:
 
 ```sh
 dotnet restore
@@ -35,20 +35,28 @@ dotnet run --project src/Lumen.Compiler.CLI --no-build -- run examples/01_basics
 ```
 
 To build the integer-only example with a C++23 compiler (`c++`, or the executable
-named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI -- build examples/01_basics.lumen`.
-It writes `build/01_basics.cpp` and a native executable to `build/`. See
-[the backend limitations](docs/cpp-backend.md).
+named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI --no-build -- build examples/01_basics.lumen`.
+It writes `build/01_basics.cpp` and a native executable (`01_basics` or
+`01_basics.exe` on Windows) to `build/`. See
+[the backend limitations](docs/compiler/native-backend.md).
 
-Run the compiler's .NET test suite and the Lumen example tests with:
+Run the compiler's .NET test suite (which also runs `examples/*.test.lumen`) and
+the Lumen example tests directly with:
 
 ```sh
 dotnet test --no-build
 dotnet run --project src/Lumen.Compiler.CLI --no-build -- test examples
 ```
 
+The CLI uses `--help`/`--version` (via `System.CommandLine`), writes diagnostics
+to `stderr`, and exits with `0` on success or `1` on error. `lumen test [path]`
+accepts a directory (default `.`), a `*.test.lumen` file, or a `.lumen` module
+file (running its companion test file). Calling `lumen run` on a `*.test.lumen`
+file without `--dump` fails with a hint to use `lumen test`.
+
 ## Distribution and releases
 
-GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
+When published, GitHub Releases provide a managed .NET Tool package and standalone NativeAOT
 archives for Linux x64, Windows x64, and macOS on Apple Silicon and Intel. To
 install the managed tool, download the `.nupkg` into a local directory and run
 `dotnet tool install --global Lumen.Compiler.CLI --version <version> --source <directory>`.
@@ -56,15 +64,18 @@ The managed tool requires a compatible .NET 11 runtime. NativeAOT compiles the
 Lumen CLI itself; `lumen run` uses the IR interpreter, while `lumen build`
 supports the experimental native subset described above.
 
-The [CI and release guide](docs/ci-release.md) describes the required service
+The [CI and release guide](docs/development/ci-release.md) describes the required service
 configuration and release process.
 
 ## Explore
 
-- [Examples](examples/) — progressively explore the language.
-- [Project overview and roadmap](docs/lumen-project-overview.md) — design goals and planned compiler architecture (some implementation status notes may be outdated).
-- [Ownership](docs/ownership.md) and [ownership inference](docs/ownership-inference.md).
-- [Compile-time programming](docs/comptime.md), [modules](docs/modules.md), and [testing](docs/testing.md).
+- [Documentation index](docs/README.md) — language reference, compiler tools and internals, and development guidance.
+
+- [Examples](examples) — progressively explore the language.
+- [Project overview](docs/overview.md) — design goals and intended compiler architecture.
+- [GitHub Issues](https://github.com/Stalis/Lumen/issues) — development work and priorities; check existing issues before proposing work.
+- [Ownership](docs/language/ownership.md) and [ownership inference](docs/language/ownership-inference.md).
+- [Compile-time programming](docs/language/compile-time.md), [modules](docs/language/modules.md), and [testing](docs/language/testing.md).
 
 ## License
 

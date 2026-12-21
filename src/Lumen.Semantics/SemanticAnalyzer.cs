@@ -10,7 +10,7 @@ public sealed record AnalysisResult(TypedProgram? Program, IReadOnlyList<Diagnos
 }
 
 /// <summary>
-/// Resolves names and types. Semantics are provisional (docs/numeric-types.md): literals take their type from
+/// Resolves names and types. Semantics are provisional (docs/language/types-and-control-flow.md): literals take their type from
 /// context and default to i32/f64, there are no implicit conversions, functions are top-level and hoisted,
 /// no shadowing, print is the only built-in.
 /// </summary>
