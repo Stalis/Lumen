@@ -52,8 +52,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
-      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_ORGANIZATION: stalis
+      SONAR_PROJECT_KEY: Stalis_Lumen
     steps:
       - uses: actions/checkout@v4
         with:

@@ -17,11 +17,12 @@ fork PRs without accounting for that skip.
    write permission is required for analysis uploads. On release tags CodeQL
    runs but does not upload SARIF; findings do not themselves block releases.
 2. Import the repository into SonarQube Cloud using its free OSS plan. Configure
-   CI-based .NET analysis rather than automatic analysis. In GitHub repository
-   settings create variables `SONAR_ORGANIZATION` and `SONAR_PROJECT_KEY` with
-   the values from SonarQube Cloud, and secret `SONAR_TOKEN` with an analysis
-   token. The scanner submits OpenCover coverage and waits for the quality gate.
-   Missing configuration fails trusted branch and release jobs.
+   CI-based .NET analysis rather than automatic analysis. The workflow targets
+   organization `stalis` and project `Stalis_Lumen`. In GitHub repository settings
+   add the secret `SONAR_TOKEN` with an analysis token authorized for that project.
+   The scanner submits OpenCover coverage and waits for the quality gate. A missing
+   token fails trusted branch and release jobs.
+
 GitHub repository and Sonar organization administrators must configure the
 external services and secrets. No credentials belong in source control. Verify
 that the repository's GitHub Actions settings permit `contents: write`,
