@@ -1,0 +1,4 @@
+[run]
+source = scripts
+relative_files = True
+branch = True
