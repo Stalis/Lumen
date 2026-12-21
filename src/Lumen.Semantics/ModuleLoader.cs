@@ -278,8 +278,10 @@ public static class ModuleLoader
         }
 
         var entryModule = LoadModule(fullEntryPath, new TextSpan(0, 0), null);
+#pragma warning disable S2583 // LoadModule can return null or add diagnostics through captured state.
         if (entryModule is null || diagnostics.Count > 0)
             return new ModuleLoadResult(null, sources, diagnostics);
+#pragma warning restore S2583
 
         // Fast path: single-file program with no JS-style imports.
         if (modules.Count == 1 && !entryModule.Syntax.Statements.OfType<ModuleImportDeclaration>().Any())
@@ -337,6 +339,7 @@ public static class ModuleLoader
         foreach (var stmt in entryStatements)
             CollectMangledRefs(stmt, Enqueue);
 
+#pragma warning disable S2583 // CollectMangledRefs enqueues reachable symbols via the local Enqueue function.
         while (queue.Count > 0)
         {
             var currentSym = queue.Dequeue();
@@ -344,6 +347,7 @@ public static class ModuleLoader
                 anyStdMath = true;
             CollectMangledRefs(mangledDecls[currentSym], Enqueue);
         }
+#pragma warning restore S2583
 
         var linked = new List<Statement>();
         if (anyStdMath)

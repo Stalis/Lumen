@@ -1037,8 +1037,10 @@ public static class IrInterpreter
             var b = Values.ToDouble(registers[i.B.Index]);
             result = i.Opcode switch
             {
+#pragma warning disable S1244 // Lumen equality follows IEEE 754, including NaN and signed zero.
                 Opcode.Eq => a == b,
                 Opcode.Ne => a != b,
+#pragma warning restore S1244
                 Opcode.Lt => a < b,
                 Opcode.Le => a <= b,
                 Opcode.Gt => a > b,
