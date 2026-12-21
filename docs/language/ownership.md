@@ -119,7 +119,7 @@ Rules:
 
 ## 6. Shared and weak reference counting (provisional)
 
-- `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` requires parentheses and moves owning `expr` or copies POD values). `shared`/`weak` reject borrows, nested `shared`/`weak`, interfaces, and error unions (`LUM1035`); `shared(expr)` also rejects `void` (`LUM1035`). `shared T` and `weak T` break recursive struct layout cycles.
+- `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` requires parentheses and moves owning `expr` or copies POD values). `shared`/`weak` reject borrows, nested `shared`/`weak`, interfaces, and error unions (`LUM1035`); `shared(expr)` also rejects `void` (`LUM1035`), while `shared void` / `weak void` in type syntax fail as unknown type `void` (`LUM1008`). `shared T` and `weak T` break recursive struct layout cycles.
 - Copying, assigning, passing, or returning `shared T` retains (`strongCount += 1`) and `weak T` retains (`weakCount += 1`) instead of moving or deep-copying.
 - Auto-dereference applies to fields, array indexing, and instance methods on `shared T`; `*s` reads/writes the wrapped value (including `shared i32`). There is no read-only `shared const T` variant: mutation and non-`const` methods are allowed through any `shared T` alias without borrow-checker exclusivity.
 - `weak T` (`weak expr`, parentheses not required) creates a non-owning weak handle (`weakCount += 1`). It does not auto-dereference; only `.upgrade()` (0 arguments) is valid. `w.upgrade()` returns an untyped `!shared T` whose expired error string is `"WeakError.Expired"` once `strongCount` reaches `0` (matched in tests via `error.Expired`).

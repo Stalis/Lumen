@@ -191,4 +191,34 @@ public class ComptimeTests
     [InlineData("comptime fn Bad(T: type): type { return T.payloadType() }\nconst X = Bad(i32)", SemanticAnalyzer.ComptimeError)]
     public void RejectsInvalidTypeMetadataQueries(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
+
+    [Theory]
+    [InlineData("const A = [2]&i32", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("const A = [2]&mut i32", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("fn f(x: [2]&i32) {}", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("fn f(x: shared void) {}", SemanticAnalyzer.UnknownType)]
+    [InlineData("fn f(x: weak void) {}", SemanticAnalyzer.UnknownType)]
+    [InlineData("fn f(x: !&i32) {}", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("fn f(x: !&mut i32) {}", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("const Foo = struct {}\nfn Foo() {}", SemanticAnalyzer.DuplicateName)]
+    public void RejectsInvalidComptimeResolvedTypesAndTypeFunctionCollisions(string source, string code) =>
+        Assert.Contains(code, Analyze.Codes(source));
+
+    [Fact]
+    public void FormatKeyDistinguishesNumericTypes()
+    {
+        var i32Val = new ComptimeValue.IntValue(4, LumenType.I32);
+        var i64Val = new ComptimeValue.IntValue(4, LumenType.I64);
+        var usizeVal = new ComptimeValue.IntValue(4, LumenType.Usize);
+        var f32Val = new ComptimeValue.FloatValue(1.5, LumenType.F32);
+        var f64Val = new ComptimeValue.FloatValue(1.5, LumenType.F64);
+
+        Assert.NotEqual(i32Val.FormatKey(), i64Val.FormatKey());
+        Assert.NotEqual(i32Val.FormatKey(), usizeVal.FormatKey());
+        Assert.NotEqual(i64Val.FormatKey(), usizeVal.FormatKey());
+        Assert.NotEqual(f32Val.FormatKey(), f64Val.FormatKey());
+
+        Assert.Equal("4", i32Val.FormatDisplay());
+        Assert.Equal("1.5", f32Val.FormatDisplay());
+    }
 }

@@ -82,9 +82,9 @@ internal sealed class ComptimeContext(
 
             case ArrayTypeSyntax array:
                 var element = ResolveType(array.Element, env);
-                if (element.IsInterface || element.IsErrorUnion)
+                if (element.IsInterface || element.IsErrorUnion || element.IsBorrow)
                 {
-                    Report(SemanticAnalyzer.StructNotSupported, "Array elements cannot have interface or error union types.", array.Element.Span);
+                    Report(SemanticAnalyzer.StructNotSupported, "Array elements cannot have interface, error union, or borrow types.", array.Element.Span);
                     element = LumenType.Error;
                 }
                 var lengthValue = EvaluateValue(array.Length, env);
@@ -121,6 +121,11 @@ internal sealed class ComptimeContext(
                     Report(SemanticAnalyzer.TypeMismatch, "Nested error unions are not supported.", errorUnion.Payload.Span);
                     return LumenType.Error;
                 }
+                if (payload.IsBorrow)
+                {
+                    Report(SemanticAnalyzer.StructNotSupported, $"Error unions cannot hold '{payload}'.", errorUnion.Payload.Span);
+                    return LumenType.Error;
+                }
                 return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload, errorSet);
 
             case BorrowTypeSyntax borrow:
@@ -134,7 +139,7 @@ internal sealed class ComptimeContext(
 
             case RcTypeSyntax rc:
                 var rcInner = ResolveType(rc.Target, env);
-                if (rcInner.IsBorrow || rcInner.IsRc || rcInner.IsInterface || rcInner.IsErrorUnion)
+                if (rcInner.Kind == TypeKind.Void || rcInner.IsBorrow || rcInner.IsRc || rcInner.IsInterface || rcInner.IsErrorUnion)
                 {
                     Report(SemanticAnalyzer.StructNotSupported, $"Cannot wrap '{rcInner}' in '{(rc.IsWeak ? "weak" : "shared")}'.", rc.Target.Span);
                     return LumenType.Error;
@@ -230,20 +235,19 @@ internal sealed class ComptimeContext(
             evaluatedArgs.Add(value);
         }
 
-        var canonicalName = evaluatedArgs.Count == 0
-            ? callee
-            : $"{callee}<{string.Join(", ", evaluatedArgs.Select(a => a.FormatKey()))}>";
+        var cacheKey = FormatCallKey(callee, evaluatedArgs);
+        var displayName = FormatCallName(callee, evaluatedArgs);
 
-        if (_cache.TryGetValue(canonicalName, out var cached))
+        if (_cache.TryGetValue(cacheKey, out var cached))
             return cached;
 
-        if (!_inProgress.Add(canonicalName))
+        if (!_inProgress.Add(cacheKey))
         {
-            Report(SemanticAnalyzer.ComptimeDepthExceeded, $"Cyclic comptime evaluation for '{canonicalName}'.", span);
+            Report(SemanticAnalyzer.ComptimeDepthExceeded, $"Cyclic comptime evaluation for '{displayName}'.", span);
             return null;
         }
 
-        _currentCallNames.Push(canonicalName);
+        _currentCallNames.Push(displayName);
         try
         {
             var returnType = function.ReturnType is null
@@ -269,36 +273,39 @@ internal sealed class ComptimeContext(
             if (execution.Value is null)
                 return null;
 
-            _cache[canonicalName] = execution.Value;
+            _cache[cacheKey] = execution.Value;
             return execution.Value;
         }
         finally
         {
             _currentCallNames.Pop();
-            _inProgress.Remove(canonicalName);
+            _inProgress.Remove(cacheKey);
         }
     }
 
-    void IComptimeHost.EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached)
-    {
-        var canonical = arguments.Count == 0
+    private static string FormatCallKey(string name, IReadOnlyList<ComptimeValue> arguments) =>
+        arguments.Count == 0
             ? name
             : $"{name}<{string.Join(", ", arguments.Select(a => a.FormatKey()))}>";
-        if (_cache.TryGetValue(canonical, out cached))
+
+    private static string FormatCallName(string name, IReadOnlyList<ComptimeValue> arguments) =>
+        arguments.Count == 0
+            ? name
+            : $"{name}<{string.Join(", ", arguments.Select(a => a.FormatDisplay()))}>";
+
+    void IComptimeHost.EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached)
+    {
+        var cacheKey = FormatCallKey(name, arguments);
+        if (_cache.TryGetValue(cacheKey, out cached))
             return;
         cached = null;
-        _currentCallNames.Push(canonical);
+        _currentCallNames.Push(FormatCallName(name, arguments));
     }
 
     void IComptimeHost.ExitCall() => _currentCallNames.Pop();
 
-    void IComptimeHost.CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value)
-    {
-        var canonical = arguments.Count == 0
-            ? name
-            : $"{name}<{string.Join(", ", arguments.Select(a => a.FormatKey()))}>";
-        _cache[canonical] = value;
-    }
+    void IComptimeHost.CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value) =>
+        _cache[FormatCallKey(name, arguments)] = value;
 
     LumenType? IComptimeHost.CreateType(
         int typeExprId,
@@ -323,7 +330,7 @@ internal sealed class ComptimeContext(
                 }
                 var name = callName ?? $"<struct@{structExpr.Span.Start}>";
                 var info = new StructInfo(name);
-                types[name] = info.Type;
+                types.TryAdd(name, info.Type);
                 registerStruct(info, structExpr, snapshot);
                 return info.Type;
             }
@@ -337,7 +344,7 @@ internal sealed class ComptimeContext(
                 }
                 var name = callName ?? $"<interface@{interfaceExpr.Span.Start}>";
                 var info = new InterfaceInfo(name);
-                types[name] = info.Type;
+                types.TryAdd(name, info.Type);
                 registerInterface(info, interfaceExpr, snapshot);
                 return info.Type;
             }
