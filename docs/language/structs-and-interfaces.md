@@ -36,7 +36,7 @@ Conformance is implicit: every required method must exist as an instance method 
 
 Interface calls dispatch to the concrete struct method, but only methods declared by the variable's interface can be called. A receiver must be a variable. Direct arithmetic and printing of interface values are not supported.
 
-Interface values follow Lumen's provisional independent value-copy rules: assignment, argument passing and return copy the contained struct value. Mutating a method receiver changes that interface variable's own copy, not the original struct or another interface copy. Unlike Go's interface-copy representation, copies here do not share a boxed struct. The reference interpreter uses never-freed arenas for both struct and interface values; this does not specify native memory management.
+Interface values follow Lumen's provisional independent value-copy rules: assignment, argument passing and return copy the contained struct value. Mutating a method receiver changes that interface variable's own copy, not the original struct or another interface copy. Unlike Go's interface-copy representation, copies here do not share a boxed struct. The reference interpreter retains arena entries for the lifetime of its runtime while tracking whether values are logically alive; this does not specify native memory management.
 
 `examples/03_structs.lumen` is the declaration; `examples/03_structs_run.lumen` appends a program using it (prints `255`, `7`, `8`).
 

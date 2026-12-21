@@ -20,7 +20,7 @@ const Resource = struct {
 ```
 
 Rules:
-- `deinit` must be a non-static, non-const instance method with zero parameters and `void` return type (`LUM1060` otherwise).
+- `deinit` must be a non-static, non-const instance block method with zero parameters and no explicit return type (`LUM1060` otherwise). Its implicit return type is `void`.
 - `deinit` cannot be called directly in user code (`LUM1060`); the compiler invokes it deterministically when the owning value is destroyed.
 - A type **needs drop** (`NeedsDrop`) if:
   - it is a struct with `deinit`, or

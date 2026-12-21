@@ -44,12 +44,13 @@ Lumen follows `doctest`'s two-tier severity model:
 | `checkFalse(cond[, msg])` | `requireFalse(cond[, msg])` | `(bool[, string])` | Fails if `cond == true` |
 | `checkEq(actual, expected[, msg])` | `requireEq(actual, expected[, msg])` | `(T, T[, string])` | Fails if `actual != expected` (prints both values) |
 | `checkNe(actual, expected[, msg])` | `requireNe(actual, expected[, msg])` | `(T, T[, string])` | Fails if `actual == expected` |
-| `checkApprox(a, b, eps[, msg])` | `requireApprox(a, b, eps[, msg])` | `(F, F, F[, string])` | Fails if `eps < 0`, `NaN`, or `abs(a - b) > eps` |
+| `checkApprox(a, b, eps[, msg])` | `requireApprox(a, b, eps[, msg])` | `(F, F, F[, string])` | Fails if any argument is NaN, `eps < 0`, or `abs(a - b) > eps` |
 | `checkThrows(expr[, msg])` | `requireThrows(expr[, msg])` | `(!T[, string])` | Fails if error union returns `Ok` |
 | `checkThrowsAs(expr, tag[, msg])` | `requireThrowsAs(expr, tag[, msg])` | `(!T, ErrTag[, string])` | Fails if `Ok` or error != `tag` |
 | `checkThrowsNot(expr, tagOrList[, msg])` | `requireThrowsNot(expr, tagOrList[, msg])` | `(!T, ErrTag \| [ErrTag...][, string])` | Fails if `Ok` or error matches any excluded tag |
 | `checkNothrow(expr[, msg])` | `requireNothrow(expr[, msg])` | `(!T[, string])` | Fails if error union returns `Err` |
 
+- Equality checks support integers, floats, booleans, strings, and error values or sets. Operands must have matching types after literal coercion, except that error values and sets can be compared to one another. Struct, interface, and array values are not supported.
 - `check*` / `require*` are scoped to `test "..." { ... }` bodies so regular modules can freely define their own `check` / `require` identifiers; `assert` remains available everywhere.
 - Error checks operate on **error unions only** (`!T`, `ErrSet!T`, `!void`, `ErrSet!void`) and validate error tags against concrete error sets at compile time. Unqualified `error.Tag` matches the tag name of inferred `!T` error unions (e.g., `error.Expired` matches `WeakError.Expired`).
 - Tests participate in full semantic analysis, ownership inference, borrow checking, NLL, and destructor lowering (`deinit()`).
@@ -79,7 +80,7 @@ whitebox {
 - `whitebox { ... }` is allowed **only** at top level in `*.test.lumen` files (`LUM1070` otherwise, `LUM0002` when nested) and may only contain `test` declarations.
 - It grants access **only** to private symbols of the companion module (`Vector3.test.lumen` → `Vector3.lumen`), never to other imported modules.
 - Outside `whitebox { ... }`, private symbols remain inaccessible.
-- If the companion module uses a namespace import (`import V from "./Vector3"`), both unqualified (`clamp(...)`) and qualified (`V.clamp(...)`) access work inside `whitebox`.
+- If the test file uses a namespace import of the companion (`import V from "./Vector3"`), both unqualified (`clamp(...)`) and qualified (`V.clamp(...)`) access work inside `whitebox`.
 - If the companion module does not exist, `ModuleLoader` reports `LUM1070`.
 - `whitebox` tests are labeled `[whitebox]` in `lumen test` output.
 

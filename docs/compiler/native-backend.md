@@ -3,8 +3,10 @@
 `lumen build <file>` lowers a program through the existing semantic analyzer and
 IR, emits C++23, and invokes `c++ -std=c++23` (or the executable specified by
 `CXX`). Output is written to `build/<name>.cpp` and `build/<name>` (`.exe` on
-Windows), relative to the current directory. Existing output files of the same
-name are replaced. The invoked compiler must accept GCC/Clang-style options;
+Windows), relative to the current directory. The C++ file is replaced before
+the compiler runs; the executable is replaced only after compilation succeeds.
+If compilation fails, an existing executable remains and may be stale. The
+invoked compiler must accept GCC/Clang-style options;
 MSVC's `cl` driver is not supported yet. The resulting native program does not
 require .NET, but uses the platform C runtime for output.
 

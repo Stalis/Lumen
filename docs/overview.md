@@ -179,7 +179,7 @@ This is the target architecture. Compile-time evaluation may run through the sha
 | IR interpreter | Reference execution, memory-model diagnostics, basis for compile-time execution |
 | Native backend | Generating executable code from already-resolved IR |
 
-The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [cpp-backend.md](compiler/native-backend.md) for implemented operations and limitations.
+The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [the native backend guide](compiler/native-backend.md) for implemented operations and limitations.
 
 ## 5. Technology Stack
 
@@ -197,18 +197,20 @@ The backend must not re-decide ownership semantics. The first native backend emi
 
 ## 6. Current implementation
 
-The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, structs, interfaces, ownership analysis, compile-time evaluation, and modules. These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [cpp-backend.md](compiler/native-backend.md). Numeric behavior is described in [numeric-types.md](language/types-and-control-flow.md).
+The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, structs, interfaces, ownership analysis, compile-time evaluation, and modules. These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [the native backend guide](compiler/native-backend.md). Numeric behavior is described in [numeric types, control flow, and errors](language/types-and-control-flow.md).
 
 See the [README](../README.md) for commands and [GitHub Issues](https://github.com/Stalis/Lumen/issues) for current development work.
 
 ## 7. Engineering Principles
+
+These are goals for development, not a list of capabilities already implemented.
 
 - **Vertical slices:** each stage results in a working subset of the language.
 - **Specification first:** define the semantics of a complex mechanism before automating its inference.
 - **Explicit before implicit:** implement explicit ownership correctly before inferring it.
 - **Inspectable compiler:** be able to dump tokens, AST, HIR, MIR, CFG, and explanations of ownership decisions.
 - **Testable passes:** independent tests for compiler stages and stable textual representations for snapshot tests.
-- **Reference execution:** the IR interpreter models Lumen memory independently of the .NET GC and helps detect double-free, use-after-free, and leaks.
+- **Reference execution:** evolve the IR interpreter to model Lumen memory independently of the .NET GC and detect double-free, use-after-free, and leaks.
 - **Differential testing:** once a native backend exists, compare its results with the reference interpreter.
 - **Minimal infrastructure:** add new libraries, projects, and layers of abstraction only when genuinely needed.
 
