@@ -229,6 +229,26 @@ public class InterpreterTests
     }
 
     [Fact]
+    public void FloatEqualityUsesExactIeeeSemantics()
+    {
+        const string source = """
+            let zero = 0.0
+            let nan = zero / zero
+            let inf = 1.0 / zero
+            print(zero == -zero)
+            print(nan == nan)
+            print(nan != nan)
+            print(inf == inf)
+            print(0.1 == 0.10000000000000002)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("true\nfalse\ntrue\ntrue\nfalse\n", output);
+    }
+
+    [Fact]
     public void EvaluatesUnifiedLoopsBreakContinueAndComptimeFactorial()
     {
         const string source = """

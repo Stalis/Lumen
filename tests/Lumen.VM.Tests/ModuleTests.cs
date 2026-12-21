@@ -8,6 +8,30 @@ namespace Lumen.VM.Tests;
 
 public class ModuleTests
 {
+    [Fact]
+    public void InvalidEntryStopsModuleLoadingWithDiagnostics()
+    {
+        var result = ModuleLoader.Load(new SourceText("main.lumen", "let x =\n"));
+
+        Assert.False(result.Succeeded);
+        Assert.NotEmpty(result.Diagnostics);
+    }
+
+    [Fact]
+    public void ReachableImportsRetainTransitiveMathDependencies()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["main.lumen"] = "import { root } from \"./math\"\nprint(root(9.0))\n",
+            ["math.lumen"] = "import std:math\npub fn root(x: f64): f64 => sqrt(x)\n",
+        };
+
+        var (output, diagnostics, _, _, _) = RunModules("main.lumen", files);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal("3.0\n", output);
+    }
+
     private static (string Output, IReadOnlyList<Diagnostic> Diagnostics, string? UnhandledError, string Ir, int Shaken) RunModules(
         string entryName,
         IReadOnlyDictionary<string, string> files)
