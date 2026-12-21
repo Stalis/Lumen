@@ -6,6 +6,7 @@ Track planned work in [GitHub Issues](https://github.com/Stalis/Lumen/issues).
 
 ## Language reference
 
+- [Language basics](language-basics.md)
 - [Numeric types, control flow, and errors](numeric-types.md)
 - [Structs and interfaces](structs.md)
 - [Ownership, borrows, and shared values](ownership.md)
