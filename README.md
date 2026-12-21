@@ -16,7 +16,7 @@ let result = a + b * 2
 print(result) // 50
 ```
 
-The prototype includes experiments with functions, structs, structural interfaces, modules, ownership, compile-time evaluation, and language-level tests. See the [examples](examples/) and the corresponding documents for supported behavior and limitations.
+The prototype includes experiments with functions, structs, structural interfaces, modules, ownership, compile-time evaluation, and language-level tests. See the [examples](examples) and the corresponding documents for supported behavior and limitations.
 
 ## Getting started
 
@@ -37,7 +37,7 @@ dotnet run --project src/Lumen.Compiler.CLI --no-build -- run examples/01_basics
 To build the integer-only example with a C++23 compiler (`c++`, or the executable
 named by `CXX`), run `dotnet run --project src/Lumen.Compiler.CLI -- build examples/01_basics.lumen`.
 It writes `build/01_basics.cpp` and a native executable to `build/`. See
-[the backend limitations](docs/cpp-backend.md).
+[the backend limitations](docs/compiler/native-backend.md).
 
 Run the compiler's .NET test suite and the Lumen example tests with:
 
@@ -56,18 +56,18 @@ The managed tool requires a compatible .NET 11 runtime. NativeAOT compiles the
 Lumen CLI itself; `lumen run` uses the IR interpreter, while `lumen build`
 supports the experimental native subset described above.
 
-The [CI and release guide](docs/ci-release.md) describes the required service
+The [CI and release guide](docs/development/ci-release.md) describes the required service
 configuration and release process.
 
 ## Explore
 
 - [Documentation index](docs/README.md) — language reference, compiler tools and internals, and development guidance.
 
-- [Examples](examples/) — progressively explore the language.
-- [Project overview](docs/lumen-project-overview.md) — design goals and intended compiler architecture.
+- [Examples](examples) — progressively explore the language.
+- [Project overview](docs/overview.md) — design goals and intended compiler architecture.
 - [GitHub Issues](https://github.com/Stalis/Lumen/issues) — development work and priorities; check existing issues before proposing work.
-- [Ownership](docs/ownership.md) and [ownership inference](docs/ownership-inference.md).
-- [Compile-time programming](docs/comptime.md), [modules](docs/modules.md), and [testing](docs/testing.md).
+- [Ownership](docs/language/ownership.md) and [ownership inference](docs/language/ownership-inference.md).
+- [Compile-time programming](docs/language/compile-time.md), [modules](docs/language/modules.md), and [testing](docs/language/testing.md).
 
 ## License
 

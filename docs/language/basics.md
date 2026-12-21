@@ -2,7 +2,7 @@
 
 This guide describes the current interpreter's supported examples. Lumen is an
 early prototype; the behavior described here is provisional. The experimental
-[native backend](cpp-backend.md) supports a smaller subset.
+[native backend](../compiler/native-backend.md) supports a smaller subset.
 
 ## Variables and expressions
 
@@ -15,7 +15,7 @@ print(result)
 
 Multiplication has higher precedence than addition, so this prints `50`. Local
 variables may have type annotations, as in `let value: i32 = 10`. See the
-[numeric rules](numeric-types.md) for literal typing and arithmetic errors.
+[numeric rules](types-and-control-flow.md) for literal typing and arithmetic errors.
 
 ## Functions
 
@@ -28,8 +28,8 @@ print(calculate(10, 20))
 ```
 
 This example also prints `50`. The repository contains runnable examples of
-[functions](../examples/02_functions.lumen),
-[structs](../examples/03_structs_run.lumen), and other language features.
+[functions](../../examples/02_functions.lumen),
+[structs](../../examples/03_structs_run.lumen), and other language features.
 
 ## Running examples
 

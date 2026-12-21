@@ -62,7 +62,7 @@ fn main() {
 }
 ```
 
-The first snippet runs in the prototype. User-defined functions are also supported; see the [examples](../examples/) and the documents linked below for the supported subsets and limitations.
+The first snippet runs in the prototype. User-defined functions are also supported; see the [examples](../examples) and the documents linked below for the supported subsets and limitations.
 
 ### 2.2. Type System
 
@@ -179,7 +179,7 @@ This is the target architecture. Compile-time evaluation may run through the sha
 | IR interpreter | Reference execution, memory-model diagnostics, basis for compile-time execution |
 | Native backend | Generating executable code from already-resolved IR |
 
-The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [cpp-backend.md](cpp-backend.md) for implemented operations and limitations.
+The backend must not re-decide ownership semantics. The first native backend emits a small C++23 subset; LLVM is considered a later stage rather than a required initial dependency. See [cpp-backend.md](compiler/native-backend.md) for implemented operations and limitations.
 
 ## 5. Technology Stack
 
@@ -197,7 +197,7 @@ The backend must not re-decide ownership semantics. The first native backend emi
 
 ## 6. Current implementation
 
-The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, structs, interfaces, ownership analysis, compile-time evaluation, and modules. These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [cpp-backend.md](cpp-backend.md). Numeric behavior is described in [numeric-types.md](numeric-types.md).
+The compiler parses and analyzes programs, lowers them to IR, and executes them with an interpreter. It includes experimental functions, structs, interfaces, ownership analysis, compile-time evaluation, and modules. These features have limitations described in the linked documents; they do not implement the complete target model above. The C++ backend supports a smaller subset, documented in [cpp-backend.md](compiler/native-backend.md). Numeric behavior is described in [numeric-types.md](language/types-and-control-flow.md).
 
 See the [README](../README.md) for commands and [GitHub Issues](https://github.com/Stalis/Lumen/issues) for current development work.
 
@@ -230,4 +230,4 @@ These questions do not block the initial lexer/parser. However, the first five m
 
 ## 9. Project documentation
 
-See [ownership](ownership.md), [ownership inference](ownership-inference.md), [compile-time programming](comptime.md), [structs](structs.md), [modules](modules.md), and [testing](testing.md) for the current prototype and its limits. The [CI and release guide](ci-release.md) describes repository automation.
+See [ownership](language/ownership.md), [ownership inference](language/ownership-inference.md), [compile-time programming](language/compile-time.md), [structs](language/structs-and-interfaces.md), [modules](language/modules.md), and [testing](language/testing.md) for the current prototype and its limits. The [CI and release guide](development/ci-release.md) describes repository automation.

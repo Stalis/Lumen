@@ -5,6 +5,8 @@ Status: provisional implementation decisions, not a finalized language contract.
 ```
 const RGBColor = struct {
     r: u8
+    g: u8
+    b: u8
     static fn black(): RGBColor { return RGBColor{0, 0, 0} }
     fn addRed(a: u8) { self.r += a }
 }
@@ -16,10 +18,10 @@ const RGBColor = struct {
 | Fields | Scalar types (`i8..i64`, `u8..u64`, `usize`, `f32`, `f64`, `bool`, `string`), nested structs, and fixed-size arrays `[N]T` (including arrays of structs). Cyclic value layouts with infinite size, interface fields, and error union fields are `LUM1035`. |
 | Literal | `T{a, b, c}` is positional: all fields, in declaration order (`LUM1032` otherwise). Values are typed like `let` initializers (literals take the field type). |
 | Access | `value.field`, unknown field `LUM1030`. Instance methods also resolve bare field names after parameters and locals; these shadow fields. |
-| Methods | Lowered to functions named `Type.method`. `Type.method()` calls a static method, `value.method()` an instance method (`LUM1031` unknown, `LUM1034` static/instance mix-up). `pub` is preserved but has no access effect within the current single source unit; cross-module visibility is not enforced. Expression bodies infer their return type; unannotated block bodies remain void. Cyclic inference is rejected. |
+| Methods | Lowered to functions named `Type.method`. `Type.method()` calls a static method, `value.method()` an instance method (`LUM1031` unknown, `LUM1034` static/instance mix-up). Top-level exports and cross-module visibility are described in [modules](modules.md). Expression bodies infer their return type; unannotated block bodies remain void. Cyclic inference is rejected. |
 | Const | A `const` instance method cannot assign receiver fields or call a non-const method on `self`. Copies in locals are independent. Static methods and constructors cannot be const. |
 | Constructors | `fn construct(...) : field(expr), ... { ... }` is called as `Type.construct(...)`. Every field must be initialized exactly once, with initializer expressions evaluated once in source order before the body, in parameter scope. The body receives mutable `self`; its resulting value is returned. No implicit field initialization. |
-| Import | Only `import std:math` is supported. It introduces unqualified `sqrt`, taking one `f32` or `f64` and returning the same type; negative input yields NaN. Imports are top-level; unknown or duplicate imports are rejected. |
+| Import | See [modules](modules.md) for file imports and `import std:math`. |
 | `self` | Implicit mutable reference to the receiver: mutations are visible to the caller. Only in instance methods (`LUM1037`), cannot be reassigned. The receiver must be a variable, not a temporary (`LUM1033`). |
 | Copying | Provisional: plain POD structs are **copied** by `let`, assignment, argument passing and return. Structs with `fn deinit()` (or containing owning fields/elements) are **move-only**. See [ownership.md](ownership.md). |
 | Assignment | `place = e`, `place += e`, `-=`, `*=`, `/=` where place is a variable or a field (`LUM1033` otherwise). Compound ops follow numeric rules (e.g. `u8` overflow traps `LUM2001`). Compound assignment on structs is `LUM1035`. |
@@ -38,4 +40,4 @@ Interface values follow Lumen's provisional independent value-copy rules: assign
 
 `examples/03_structs.lumen` is the declaration; `examples/03_structs_run.lumen` appends a program using it (prints `255`, `7`, `8`).
 
-Provisional compile-time functions and generics: see [comptime.md](comptime.md).
+Provisional compile-time functions and generics: see [comptime.md](compile-time.md).
