@@ -24,7 +24,8 @@ written in C#; generated native programs do not require .NET.
    `IrInterpreter` exposes `Run` (program execution with `LUM2006` leak
    check), `RunTests` (isolated runtime per test with `LUM2006` leak check),
    and `internal ExecuteComptime` (capped at `1,000,000` instructions and call
-   depth `1,000`, without the exit-time `LUM2006` leak check).
+   depth `1,000`, with exit-time `LUM2006` leak checking after untracking any
+   returned owning value).
 4. For `lumen build`, `CppEmitter` translates the supported IR subset to C++23;
    the CLI invokes a C++ compiler. The [backend guide](native-backend.md) specifies
    the supported subset and diagnostic limitations.

@@ -147,4 +147,44 @@ public class SharedWeakTests
             """;
         Assert.Contains(Pipeline.LowerResult(unknownWeakMethod).Diagnostics, d => d.Code == SemanticAnalyzer.UnknownMethod);
     }
+
+    [Fact]
+    public void CopyingSharedAndWeakThroughBorrowDerefRetainsWithoutDoubleFreeOrLeak()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            fn copyShared(p: &shared Res): shared Res {
+                return *p
+            }
+
+            fn copyWeak(p: &weak Res): weak Res {
+                return *p
+            }
+
+            let first = shared(Res{1})
+            let s = shared(Res{2})
+            let ps = &s
+            let b = *ps
+            let c = copyShared(&s)
+            print(b.id)
+            print(c.id)
+
+            let w = weak s
+            let pw = &w
+            let w2 = *pw
+            let w3 = copyWeak(&w)
+            let upgraded = w2.upgrade() catch shared(Res{99})
+            print(upgraded.id)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("2\n2\n2\n2\n1\n", output);
+    }
 }

@@ -275,7 +275,7 @@ public static class IrLowerer
         private readonly List<Instruction> _instructions = [];
         private readonly List<string?> _names = [];
         private readonly List<LumenType> _types = [];
-        private sealed record ScopeEntry(string Name, Register Value, LumenType Type, Register? LiveFlag);
+        private sealed record ScopeEntry(string Name, Register Value, LumenType Type, Register? LiveFlag, Register? RefCell = null);
 
         private readonly HashSet<string> _borrowedScalars;
         private readonly Dictionary<string, Register> _refCells = new(StringComparer.Ordinal);
@@ -316,11 +316,12 @@ public static class IrLowerer
                 var parameter = parameters[idx];
                 var reg = NewRegister(parameter.Name, parameter.Type);
                 _scope[parameter.Name] = reg;
+                Register? cell = null;
                 if (_borrowedScalars.Contains(parameter.Name) && !parameter.Type.IsStruct && !parameter.Type.IsArray && !parameter.Type.IsBorrow)
                 {
-                    var cell = NewRegister(null, parameter.Type);
-                    Emit(Opcode.NewRef, cell, reg, default, 0, default, $"ref cell for borrowed scalar '{parameter.Name}'");
-                    _refCells[parameter.Name] = cell;
+                    cell = NewRegister(null, parameter.Type);
+                    Emit(Opcode.NewRef, cell.Value, reg, default, 0, default, $"ref cell for borrowed scalar '{parameter.Name}'");
+                    _refCells[parameter.Name] = cell.Value;
                 }
                 Register? flag = null;
                 if (!isDestructor && !(hasSelf && idx == 0) && parameter.Type.NeedsDrop)
@@ -329,7 +330,7 @@ public static class IrLowerer
                     Emit(Opcode.LoadConst, paramFlag, default, default, 1, default, $"owned param '{parameter.Name}' live flag");
                     flag = paramFlag;
                 }
-                var entry = new ScopeEntry(parameter.Name, reg, parameter.Type, flag);
+                var entry = new ScopeEntry(parameter.Name, reg, parameter.Type, flag, cell);
                 _entries[parameter.Name] = entry;
                 _scopes[^1].Add(entry);
             }
@@ -360,14 +361,20 @@ public static class IrLowerer
             {
                 var entry = entries[idx];
                 if (entry.LiveFlag is { } flag)
-                    EmitDropIfLive(entry.Value, flag, span, $"drop '{entry.Name}' ({reason})");
+                    EmitDropIfLive(entry.Value, flag, span, $"drop '{entry.Name}' ({reason})", entry.RefCell);
             }
         }
 
-        private void EmitDropIfLive(Register value, Register flag, TextSpan span, string dropComment)
+        private void EmitDropIfLive(Register value, Register flag, TextSpan span, string dropComment, Register? refCell = null)
         {
             var skip = _instructions.Count;
             Emit(Opcode.JumpIfFalse, default, flag, default, 0, span);
+            if (refCell is { } cell)
+            {
+                var current = NewRegister(null, _types[cell.Index]);
+                Emit(Opcode.LoadRef, current, cell, default, 0, span);
+                value = current;
+            }
             Emit(Opcode.Drop, default, value, default, 0, span, dropComment);
             Emit(Opcode.LoadConst, flag, default, default, 0, span);
             Patch(skip, _instructions.Count);
@@ -428,11 +435,12 @@ public static class IrLowerer
                     PopTempScope(let.Span);
                     var variable = NewRegister(let.Name, let.Initializer.Type);
                     _scope[let.Name] = variable;
+                    Register? cell = null;
                     if (_borrowedScalars.Contains(let.Name) && !let.Initializer.Type.IsStruct && !let.Initializer.Type.IsArray && !let.Initializer.Type.IsBorrow)
                     {
-                        var cell = NewRegister(null, let.Initializer.Type);
-                        Emit(Opcode.NewRef, cell, value, default, 0, let.Span, $"ref cell for borrowed scalar '{let.Name}'");
-                        _refCells[let.Name] = cell;
+                        cell = NewRegister(null, let.Initializer.Type);
+                        Emit(Opcode.NewRef, cell.Value, value, default, 0, let.Span, $"ref cell for borrowed scalar '{let.Name}'");
+                        _refCells[let.Name] = cell.Value;
                     }
                     else
                         Emit(Opcode.Copy, variable, value, default, 0, let.Span);
@@ -443,7 +451,7 @@ public static class IrLowerer
                         Emit(Opcode.LoadConst, letFlag, default, default, 1, let.Span, $"owning local '{let.Name}' live flag");
                         flag = letFlag;
                     }
-                    var letEntry = new ScopeEntry(let.Name, variable, let.Initializer.Type, flag);
+                    var letEntry = new ScopeEntry(let.Name, variable, let.Initializer.Type, flag, cell);
                     _entries[let.Name] = letEntry;
                     _scopes[^1].Add(letEntry);
                     break;
@@ -501,7 +509,7 @@ public static class IrLowerer
             var register = Expression(expression)!.Value;
             if (expression.Type.IsRc)
             {
-                if (expression is TypedName or TypedField or TypedIndex)
+                if (expression is TypedName or TypedField or TypedIndex or TypedDeref)
                 {
                     var retained = NewRegister(null, expression.Type);
                     Emit(Opcode.Retain, retained, register, default, 0, expression.Span,
@@ -556,8 +564,16 @@ public static class IrLowerer
                             var updated = NewRegister(null, name.Type);
                             Emit(OpcodeOf(cellOp), updated, current, rhs, 0, assign.Span);
                             rhs = updated;
+                            Emit(Opcode.StoreRef, default, nameCell, rhs, 0, assign.Span);
                         }
-                        Emit(Opcode.StoreRef, default, nameCell, rhs, 0, assign.Span);
+                        else if (_entries.TryGetValue(name.Name, out var cellEntry) && cellEntry.LiveFlag is { } cellFlag)
+                        {
+                            EmitDropIfLive(cellEntry.Value, cellFlag, assign.Span, $"drop old '{name.Name}' before reassignment", nameCell);
+                            Emit(Opcode.StoreRef, default, nameCell, rhs, 0, assign.Span);
+                            Emit(Opcode.LoadConst, cellFlag, default, default, 1, assign.Span, $"restore '{name.Name}' live flag");
+                        }
+                        else
+                            Emit(Opcode.StoreRef, default, nameCell, rhs, 0, assign.Span);
                         break;
                     }
                     var variable = _scope[name.Name];

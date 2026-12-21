@@ -164,6 +164,15 @@ public static class IrInterpreter
             var args = arguments.Select(a => Encode(runtime, a)).ToArray();
             var rawResult = Execute(runtime, program.Functions[entryFunctionIndex + 1], args, 0);
             var value = returnType.Kind == TypeKind.Void ? null : Decode(runtime, rawResult, returnType);
+            if (returnType.NeedsDrop)
+                UntrackReturnedOwnership(runtime, rawResult, returnType);
+            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+            if (leaked > 0)
+                return new ComptimeExecutionResult(null, [new Diagnostic(
+                    MemoryLeak,
+                    $"Resource leak detected: {leaked} owning value(s) were not dropped.",
+                    DiagnosticSeverity.Error,
+                    callSpan)]);
             return new ComptimeExecutionResult(value, []);
         }
         catch (ComptimeAbort)
@@ -176,8 +185,44 @@ public static class IrInterpreter
         }
     }
 
-    // Struct values live in 'Arena'; a struct register holds an index into it. Entries are never freed: this is a
-    // simplification of the reference interpreter, not a statement about Lumen's memory model.
+    // Removes the returned value's owning handles without running deinit(), because ownership is transferred
+    // to the host as a decoded ComptimeValue (which may be materialized later at runtime).
+    private static void UntrackReturnedOwnership(Runtime runtime, long raw, LumenType type)
+    {
+        var handle = (int)raw;
+        if (type.Struct is { } info)
+        {
+            runtime.OwnedAllocations.Remove(handle);
+            if (handle >= 0 && handle < runtime.Alive.Count && runtime.Alive[handle])
+            {
+                var data = runtime.Arena[handle];
+                for (var idx = 0; idx < info.Fields.Count; idx++)
+                {
+                    if (info.Fields[idx].Type.NeedsDrop)
+                        UntrackReturnedOwnership(runtime, data[idx], info.Fields[idx].Type);
+                }
+            }
+        }
+        else if (type.IsArray && type.ElementType is { } element)
+        {
+            runtime.OwnedAllocations.Remove(handle);
+            if (element.NeedsDrop && handle >= 0 && handle < runtime.Alive.Count && runtime.Alive[handle])
+            {
+                var data = runtime.Arena[handle];
+                for (var idx = 0; idx < data.Length; idx++)
+                    UntrackReturnedOwnership(runtime, data[idx], element);
+            }
+        }
+        else if (type.IsErrorUnion)
+        {
+            var eu = runtime.ErrorUnions[handle];
+            if (!eu.IsError && eu.PayloadType.NeedsDrop)
+                UntrackReturnedOwnership(runtime, eu.Value, eu.PayloadType);
+        }
+    }
+
+    // Struct values live in 'Arena'; a struct register holds an index into it. DropValue marks Alive[handle] = false
+    // and removes handles from OwnedAllocations/OwnedSharedBlocks, though list slots are not reused.
     private static long Execute(Runtime runtime, IrFunction function, long[] args, int depth)
     {
         var registers = new long[function.RegisterCount];
