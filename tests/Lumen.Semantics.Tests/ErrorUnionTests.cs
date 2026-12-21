@@ -39,6 +39,7 @@ public class ErrorUnionTests
     [InlineData("fn f(): !void {}\nlet x = f() catch 0", SemanticAnalyzer.NoValue)]
     [InlineData("fn f(): !i32 { return 1 }\nlet x = f() catch \"bad\"", SemanticAnalyzer.TypeMismatch)]
     [InlineData("fn f(): !i32 { return 1 }\nf() catch (err) {}\nprint(err)", SemanticAnalyzer.UnknownName)]
+    [InlineData("const Res = struct {\n id: i32\n}\nlet s = shared(Res{1})\nlet w = weak s\nprint(w.upgrade())", SemanticAnalyzer.StructNotSupported)]
     public void RejectsInvalidErrorUnions(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
 }

@@ -50,5 +50,5 @@ pub import Math from "./math"
 - Unused `pub` functions, structs, interfaces, error sets, and `const` declarations from imported modules are omitted before semantic analysis, IR lowering, and execution.
 - Top-level executable statements (`let`, assignments, `print`, etc.) in imported modules are currently ignored during linking (only declarations are collected).
 - Private helpers called by a reachable exported function are retained automatically.
-- Imported error tags strip the internal `$m<id>_` module prefix via `DisplayName()` across semantic error tags, `print(...)`, `main(): !void`, and test diagnostics (note: one type-mismatch message in `SemanticAnalyzer.cs:3080` currently formats `targetSet.Name` directly).
+- Imported error tags strip the internal `$m<id>_` module prefix via `DisplayName()` across semantic error tags, mismatch diagnostics, `print(...)`, `main(): !void`, and test diagnostics.
 - Module-loading, parse, import, and test-placement diagnostics from imported files carry `Diagnostic.FilePath`, so `DiagnosticRenderer` prints the exact source snippet from the failing file. Semantic, comptime, and runtime diagnostics emitted after linking currently leave `FilePath` unset and fall back to the entry file's source.
