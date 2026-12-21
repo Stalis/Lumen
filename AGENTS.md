@@ -153,7 +153,9 @@ Keep the overview as the project vision, the roadmap as the sequencing of work, 
 
 The proposed progression is infrastructure → language core → semantic analysis → IR → explicit ownership → inferred ownership → native compilation → advanced types and comptime → standard library and tooling. The roadmap is not a request to implement future milestones proactively.
 
-Do not commit or push changes, create releases, install global tools, or make unrelated repository-wide changes unless requested. Never include secrets, machine-local configuration or generated build outputs in source changes.
+Create a commit after completing each self-contained, independently reviewable stage of work. A stage is complete when its changes are coherent, relevant documentation is updated, and all required checks have passed. If a required check fails or cannot be run, do not commit the stage automatically; report the reason. Include only changes belonging to that stage, and do not include pre-existing user changes without explicit permission. Explicit user instructions about committing take precedence.
+
+Do not push changes, create releases, install global tools, or make unrelated repository-wide changes unless requested. Never include secrets, machine-local configuration or generated build outputs in source changes.
 
 ## 10. Definition of done for agent tasks
 
