@@ -9,6 +9,17 @@ namespace Lumen.VM.Tests;
 public class ModuleTests
 {
     [Fact]
+    public void SingleFileProgramUsesFastPath()
+    {
+        var result = ModuleLoader.Load(new SourceText("main.lumen", "print(42)\n"));
+
+        Assert.True(result.Succeeded);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(0, result.ShakenDeclarationCount);
+        Assert.Single(result.Program!.Statements);
+    }
+
+    [Fact]
     public void InvalidEntryStopsModuleLoadingWithDiagnostics()
     {
         var result = ModuleLoader.Load(new SourceText("main.lumen", "let x =\n"));

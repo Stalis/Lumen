@@ -284,8 +284,10 @@ public static class ModuleLoader
 #pragma warning restore S2583
 
         // Fast path: single-file program with no JS-style imports.
+#pragma warning disable S2583 // LoadModule populates the captured modules dictionary.
         if (modules.Count == 1 && !entryModule.Syntax.Statements.OfType<ModuleImportDeclaration>().Any())
             return new ModuleLoadResult(entryModule.Syntax, sources, []);
+#pragma warning restore S2583
 
         // Rewrite all non-entry module declarations into a mangled declaration pool for tree-shaking.
         var mangledDecls = new Dictionary<string, Statement>(StringComparer.Ordinal);
