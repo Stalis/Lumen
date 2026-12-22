@@ -18,7 +18,7 @@ public class TestFrameworkTests
             path => files.TryGetValue(path, out var content) ? content : null);
         Assert.True(loaded.Succeeded, string.Join("; ", loaded.Diagnostics.Select(d => $"{d.FilePath}: {d.Code} {d.Message}")));
 
-        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance);
+        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
         Assert.True(analyzed.Succeeded, string.Join("; ", analyzed.Diagnostics.Select(d => $"{d.Code} {d.Message}")));
 
         var ir = IrLowerer.Lower(analyzed.Program!);
@@ -390,7 +390,7 @@ public class TestFrameworkTests
             new SourceText("math.test.lumen", leakOutside["math.test.lumen"]),
             path => leakOutside.TryGetValue(path, out var content) ? content : null);
         Assert.True(outsideLoaded.Succeeded);
-        var outsideAnalyzed = SemanticAnalyzer.Analyze(outsideLoaded.Program!, IrComptimeExecutor.Instance);
+        var outsideAnalyzed = SemanticAnalyzer.Analyze(outsideLoaded.Program!, IrComptimeExecutor.Instance, outsideLoaded.ModuleFilePaths);
         Assert.False(outsideAnalyzed.Succeeded);
         Assert.Contains(outsideAnalyzed.Diagnostics, d => d.Code == SemanticAnalyzer.UnknownFunction);
 
@@ -413,7 +413,7 @@ public class TestFrameworkTests
             new SourceText("math.test.lumen", leakOther["math.test.lumen"]),
             path => leakOther.TryGetValue(path, out var content) ? content : null);
         Assert.True(otherLoaded.Succeeded);
-        var otherAnalyzed = SemanticAnalyzer.Analyze(otherLoaded.Program!, IrComptimeExecutor.Instance);
+        var otherAnalyzed = SemanticAnalyzer.Analyze(otherLoaded.Program!, IrComptimeExecutor.Instance, otherLoaded.ModuleFilePaths);
         Assert.False(otherAnalyzed.Succeeded);
         Assert.Contains(otherAnalyzed.Diagnostics, d => d.Code is SemanticAnalyzer.UnknownName or SemanticAnalyzer.UnknownFunction);
     }

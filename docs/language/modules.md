@@ -40,7 +40,7 @@ pub import Math from "./math"
 
 - Relative paths resolve against the importing file's directory (absolute paths are also accepted); `.lumen` is appended automatically if omitted. Directories are not resolved to `index.lumen`. Importing `*.test.lumen` files is rejected with `LUM1040`.
 - Multiline named import lists and trailing commas are supported.
-- Legacy `import std:math` remains supported and is deduplicated across reachable modules in multi-module programs. (Note: `LUM1040` validation for duplicate `import std:math` or unknown `std:*` names currently runs only in the single-file path; in multi-module programs non-`std:math` `std:*` imports are currently dropped during linking.)
+- Legacy `import std:math` remains supported, validated per module (`LUM1040` for unknown `std:*` names or duplicate `import std:math` within the same module, with that module's `FilePath`), and deduplicated across reachable modules in multi-module programs.
 - Imports are top-level only (`LUM0002` otherwise).
 
 ## 3. Linking and Tree-Shaking
@@ -48,7 +48,7 @@ pub import Math from "./math"
 `ModuleLoader` loads the module graph, checks exports/visibility/duplicates/cycles (`LUM1040` / `LUM1002`), enforces `*.test.lumen` and `whitebox` companion rules (`LUM1070`, see [testing.md](testing.md)), mangles non-entry module declarations into isolated internal namespaces (`$m<id>_<name>`), and performs **reachability-based tree-shaking** starting from the entry module:
 
 - Unused `pub` functions, structs, interfaces, error sets, and `const` declarations from imported modules are omitted before semantic analysis, IR lowering, and execution.
-- Top-level executable statements (`let`, assignments, `print`, etc.) in imported modules are currently ignored during linking (only declarations are collected).
+- Top-level executable statements (`let`, assignments, `print`, `if`, loops, etc.) in imported (non-entry) modules are rejected with `LUM1040` carrying the imported module's `FilePath`, except in the companion module loaded for a `*.test.lumen` file's `whitebox` tests (whose top-level statements are skipped during test linking).
 - Private helpers called by a reachable exported function are retained automatically.
 - Imported error tags strip the internal `$m<id>_` module prefix via `DisplayName()` across semantic error tags, mismatch diagnostics, `print(...)`, `main(): !void`, and test diagnostics.
-- Module-loading, parse, import, and test-placement diagnostics from imported files carry `Diagnostic.FilePath`, so `DiagnosticRenderer` prints the exact source snippet from the failing file. Semantic, comptime, and runtime diagnostics emitted after linking currently leave `FilePath` unset and fall back to the entry file's source.
+- Module-loading, parse, import, test-placement, semantic, comptime, and runtime diagnostics emitted from imported files carry `Diagnostic.FilePath` (tracked via module-prefix mapping from `ModuleLoader` into `SemanticAnalyzer`, `TypedFunction`, and `IrFunction`), so `DiagnosticRenderer` prints the exact source snippet from the failing file. Single-file and entry-module diagnostics leave `FilePath` unset after linking and use the entry file's source.

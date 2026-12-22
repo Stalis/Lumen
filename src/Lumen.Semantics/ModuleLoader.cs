@@ -8,7 +8,8 @@ public sealed record ModuleLoadResult(
     ProgramSyntax? Program,
     IReadOnlyDictionary<string, SourceText> Sources,
     IReadOnlyList<Diagnostic> Diagnostics,
-    int ShakenDeclarationCount = 0)
+    int ShakenDeclarationCount = 0,
+    IReadOnlyDictionary<string, string>? ModuleFilePaths = null)
 {
     public bool Succeeded => Program is not null;
 }
@@ -166,8 +167,20 @@ public static class ModuleLoader
                             if (c.IsPublic)
                                 module.Exports[c.Name] = mangledConst;
                             break;
-                        case ImportDeclaration imp when imp.Module == "std" && imp.Name == "math":
-                            module.HasStdMath = true;
+                        case ImportDeclaration imp:
+                            if (imp.Module != "std" || imp.Name != "math" || module.HasStdMath)
+                            {
+                                diagnostics.Add(new Diagnostic(
+                                    SemanticAnalyzer.InvalidImport,
+                                    $"Unknown or duplicate import '{imp.Module}:{imp.Name}'.",
+                                    DiagnosticSeverity.Error,
+                                    imp.Span,
+                                    FilePath: path));
+                            }
+                            else
+                            {
+                                module.HasStdMath = true;
+                            }
                             break;
                     }
                 }
@@ -324,9 +337,25 @@ public static class ModuleLoader
                         mangledDecls[rewrittenConst.Name] = rewrittenConst;
                         declModules[rewrittenConst.Name] = module;
                         break;
+                    case ModuleImportDeclaration:
+                    case ImportDeclaration:
+                        break;
+                    default:
+                        if (ReferenceEquals(module, entryModule.Companion))
+                            break;
+                        diagnostics.Add(new Diagnostic(
+                            SemanticAnalyzer.InvalidImport,
+                            "Imported modules cannot contain top-level executable statements.",
+                            DiagnosticSeverity.Error,
+                            stmt.Span,
+                            FilePath: module.Path));
+                        break;
                 }
             }
         }
+
+        if (diagnostics.Count > 0)
+            return new ModuleLoadResult(null, sources, diagnostics);
 
         // Reachability-based tree-shaking starting from entry module statements.
         var needed = new HashSet<string>(StringComparer.Ordinal);
@@ -362,8 +391,15 @@ public static class ModuleLoader
         }
         linked.AddRange(entryStatements);
 
+        var moduleFilePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var module in modules.Values)
+        {
+            if (module.Id > 0)
+                moduleFilePaths[module.Prefix] = module.Path;
+        }
+
         var shakenCount = mangledDecls.Count - needed.Count;
-        return new ModuleLoadResult(new ProgramSyntax(linked, entryModule.Syntax.Span), sources, [], shakenCount);
+        return new ModuleLoadResult(new ProgramSyntax(linked, entryModule.Syntax.Span), sources, [], shakenCount, moduleFilePaths);
     }
 
     private static string NormalizePath(string path) =>

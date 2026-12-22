@@ -64,7 +64,7 @@ public static class BuildCommand
             DiagnosticRenderer.WriteAll(loaded.Sources, source, loaded.Diagnostics);
             return 1;
         }
-        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
+        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
         if (analyzed.Program is not { } typed)
         {
             DiagnosticRenderer.WriteAll(loaded.Sources, source, analyzed.Diagnostics);
@@ -157,7 +157,7 @@ public static class RunCommand
             return 0;
         }
 
-        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
+        var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
         if (analyzed.Program is not { } typed)
             return Report(loaded.Sources, source, analyzed.Diagnostics);
 
@@ -231,7 +231,7 @@ public static class TestCommand
                 continue;
             }
 
-            var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance);
+            var analyzed = SemanticAnalyzer.Analyze(program, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
             if (analyzed.Program is not { } typed)
             {
                 DiagnosticRenderer.WriteAll(loaded.Sources, source, analyzed.Diagnostics);

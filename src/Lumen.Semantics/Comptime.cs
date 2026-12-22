@@ -15,7 +15,10 @@ internal sealed class ComptimeContext(
     Func<TypedProgram> buildProgram,
     Action<StructInfo, StructTypeExpression, IReadOnlyDictionary<string, ComptimeValue>> registerStruct,
     Action<InterfaceInfo, InterfaceTypeExpression, IReadOnlyDictionary<string, ComptimeValue>> registerInterface,
-    TryResolveConstDelegate tryResolveConst) : IComptimeHost
+    TryResolveConstDelegate tryResolveConst,
+    Func<string?>? getCurrentFilePath = null,
+    Func<string?, string?>? swapFilePath = null,
+    Func<string, string?>? resolveSymbolFilePath = null) : IComptimeHost
 {
     public bool TryResolveConst(string name, out ComptimeValue value)
     {
@@ -216,12 +219,22 @@ internal sealed class ComptimeContext(
             return null;
         }
 
+        var calleePath = resolveSymbolFilePath?.Invoke(callee) ?? getCurrentFilePath?.Invoke();
         var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
         var evaluatedArgs = new List<ComptimeValue>(function.Parameters.Count);
         for (var i = 0; i < function.Parameters.Count; i++)
         {
             var parameter = function.Parameters[i];
-            var paramType = ResolveType(parameter.Type, paramEnv, allowMetaType: true);
+            LumenType paramType;
+            var prev = swapFilePath?.Invoke(calleePath);
+            try
+            {
+                paramType = ResolveType(parameter.Type, paramEnv, allowMetaType: true);
+            }
+            finally
+            {
+                swapFilePath?.Invoke(prev);
+            }
             if (paramType.Kind == TypeKind.Error)
                 return null;
             var value = EvaluateValue(argumentExpressions[i], callerEnv, paramType);
@@ -229,7 +242,7 @@ internal sealed class ComptimeContext(
                 return null;
             if (!paramEnv.TryAdd(parameter.Name, value))
             {
-                Report(SemanticAnalyzer.DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
+                Report(SemanticAnalyzer.DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, calleePath);
                 return null;
             }
             evaluatedArgs.Add(value);
@@ -250,9 +263,21 @@ internal sealed class ComptimeContext(
         _currentCallNames.Push(displayName);
         try
         {
-            var returnType = function.ReturnType is null
-                ? LumenType.Void
-                : ResolveType(function.ReturnType, paramEnv, allowMetaType: true);
+            LumenType returnType;
+            if (function.ReturnType is null)
+                returnType = LumenType.Void;
+            else
+            {
+                var prev = swapFilePath?.Invoke(calleePath);
+                try
+                {
+                    returnType = ResolveType(function.ReturnType, paramEnv, allowMetaType: true);
+                }
+                finally
+                {
+                    swapFilePath?.Invoke(prev);
+                }
+            }
             if (returnType.Kind == TypeKind.Error)
                 return null;
 
@@ -372,6 +397,6 @@ internal sealed class ComptimeContext(
         return LumenType.Error;
     }
 
-    private void Report(string code, string message, TextSpan span) =>
-        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span));
+    private void Report(string code, string message, TextSpan span, string? filePath = null) =>
+        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, FilePath: filePath ?? getCurrentFilePath?.Invoke()));
 }
