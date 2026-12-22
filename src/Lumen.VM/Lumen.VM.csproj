@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lumen.VM.Tests" />
     <ProjectReference Include="../Lumen.Parser/Lumen.Parser.csproj" />
     <ProjectReference Include="../Lumen.Semantics/Lumen.Semantics.csproj" />
   </ItemGroup>

@@ -228,4 +228,84 @@ public class SharedWeakTests
         Assert.Contains("// s: shared Res -> shared Res [explicit: move annotation]", ir);
         Assert.DoesNotContain("[inferred: reference-counted handle]", ir);
     }
+
+    [Fact]
+    public void OverwritingSharedAndWeakThroughDerefDropsOldImmediately()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            let s = shared(Res{1})
+            let p = &mut s
+            *p = shared(Res{2})
+            print(s.id)
+
+            let a = shared(Res{10})
+            let b = shared(Res{20})
+            let w = weak a
+            let pw = &mut w
+            *pw = weak b
+            let upgraded = w.upgrade() catch shared(Res{99})
+            print(upgraded.id)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("1\n2\n20\n20\n10\n2\n", output);
+    }
+
+    [Fact]
+    public void SelfAssigningSharedAndWeakThroughDerefKeepsRefcountBalanced()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            let s = shared(Res{7})
+            let ps = &mut s
+            *ps = *ps
+            print(s.id)
+
+            let w = weak s
+            let pw = &mut w
+            *pw = *pw
+            let upgraded = w.upgrade() catch shared(Res{99})
+            print(upgraded.id)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("7\n7\n7\n", output);
+    }
+
+    [Fact]
+    public void OverwritingOwningErrorUnionThroughDerefDropsOldImmediately()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            let eu: !Res = Res{1}
+            let p = &mut eu
+            *p = Res{2}
+            print(99)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("1\n99\n2\n", output);
+    }
 }

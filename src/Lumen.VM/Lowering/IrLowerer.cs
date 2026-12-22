@@ -607,6 +607,12 @@ public static class IrLowerer
                         Emit(OpcodeOf(derefOp), updated, current, derefValue, 0, assign.Span);
                         derefValue = updated;
                     }
+                    else if (deref.Type.NeedsDrop)
+                    {
+                        var oldValue = NewRegister(null, deref.Type);
+                        Emit(Opcode.LoadRef, oldValue, targetCell, default, 0, assign.Span);
+                        Emit(Opcode.Drop, default, oldValue, default, 0, assign.Span, "drop overwritten value");
+                    }
                     Emit(Opcode.StoreRef, default, targetCell, derefValue, 0, assign.Span);
                     break;
 

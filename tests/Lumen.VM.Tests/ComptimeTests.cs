@@ -1,4 +1,7 @@
+using Lumen.Parser;
+using Lumen.Semantics;
 using Lumen.VM.Interpreter;
+using Lumen.VM.Ir;
 
 namespace Lumen.VM.Tests;
 
@@ -216,20 +219,51 @@ public class ComptimeTests
     [Fact]
     public void ComptimeReportsMemoryLeak()
     {
-        const string source = """
-            comptime fn leak(): i32 {
-                let s = shared(1)
-                let p = &mut s
-                *p = shared(2)
-                return *s
-            }
+        var callSpan = new TextSpan(10, 6);
+        var main = new IrFunction(
+            "main",
+            0,
+            [new Instruction(Opcode.RetVoid, default, default, default, 0, default)],
+            [],
+            []);
+        var leak = new IrFunction(
+            "leak",
+            0,
+            [
+                new Instruction(Opcode.LoadConst, new Register(0), default, default, 1, default),
+                new Instruction(Opcode.NewShared, new Register(1), new Register(0), default, 0, default),
+                new Instruction(Opcode.RetVoid, default, default, default, 0, default),
+            ],
+            [null, "s"],
+            [LumenType.I32, LumenType.Shared(LumenType.I32)],
+            IsComptime: true);
 
-            const Leaked = leak()
-            print(Leaked)
-            """;
+        var program = new IrProgram([main, leak]);
+        var result = IrInterpreter.ExecuteComptime(
+            program,
+            entryFunctionIndex: 0,
+            arguments: [],
+            returnType: LumenType.Void,
+            host: new NoOpComptimeHost(),
+            callSpan: callSpan);
 
-        var result = Pipeline.LowerResult(source);
-        Assert.Contains(result.Diagnostics, d => d.Code == IrInterpreter.MemoryLeak);
+        Assert.Contains(result.Diagnostics, d => d.Code == IrInterpreter.MemoryLeak && d.Span == callSpan);
+    }
+
+    private sealed class NoOpComptimeHost : IComptimeHost
+    {
+        public LumenType? CreateType(
+            int typeExprId,
+            IReadOnlyList<string> capturedNames,
+            IReadOnlyList<ComptimeValue> capturedValues,
+            TextSpan span) => null;
+
+        public void EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached) =>
+            cached = null;
+
+        public void ExitCall() { }
+
+        public void CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value) { }
     }
 
     [Fact]
