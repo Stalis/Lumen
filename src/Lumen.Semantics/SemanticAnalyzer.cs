@@ -1573,7 +1573,9 @@ public static class SemanticAnalyzer
             if (assign.Operator is null)
             {
                 ConsumeValue(coerced);
-                if (target.Type.IsBorrow && target is TypedName borrowTarget && OriginOf(coerced) is { } origin)
+                if (target.Type.IsBorrow && target is TypedName borrowTarget
+                    && !(coerced is TypedName selfBorrow && selfBorrow.Name == borrowTarget.Name)
+                    && OriginOf(coerced) is { } origin)
                 {
                     var targetDepth = _varDepth.TryGetValue(borrowTarget.Name, out var td) ? td : -1;
                     if (origin.TargetScopeDepth > targetDepth)

@@ -953,4 +953,28 @@ public class OwnershipTests
             """;
         Assert.Contains(Pipeline.LowerResult(useAfterTryMove).Diagnostics, d => d.Code == SemanticAnalyzer.UseAfterMove);
     }
+
+    [Fact]
+    public void BorrowSelfAssignmentPreservesOriginAndActiveBorrow()
+    {
+        const string returnSelfAssigned = """
+            fn bad(): &mut i32 {
+                let x = 1
+                let r1 = &mut x
+                r1 = r1
+                return r1
+            }
+            """;
+        Assert.Contains(Pipeline.LowerResult(returnSelfAssigned).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowError);
+
+        const string aliasAfterSelfAssign = """
+            fn both(a: &mut i32, b: &mut i32) {
+            }
+            let x = 1
+            let r1 = &mut x
+            r1 = r1
+            both(r1, &mut x)
+            """;
+        Assert.Contains(Pipeline.LowerResult(aliasAfterSelfAssign).Diagnostics, d => d.Code == SemanticAnalyzer.BorrowViolation);
+    }
 }
