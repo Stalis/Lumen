@@ -34,7 +34,8 @@ public sealed record IrFunction(
     IReadOnlyList<string?> RegisterNames,
     IReadOnlyList<LumenType> RegisterTypes,
     bool IsComptime = false,
-    string? HeaderComment = null)
+    string? HeaderComment = null,
+    string? FilePath = null)
 {
     public int RegisterCount => RegisterNames.Count;
 }

@@ -23,7 +23,8 @@ public sealed record TypedFunction(
     IReadOnlyList<TypedStatement> Body,
     TextSpan Span,
     bool IsComptime = false,
-    bool HasSelf = false);
+    bool HasSelf = false,
+    string? FilePath = null);
 
 public abstract record TypedStatement(TextSpan Span);
 

@@ -66,7 +66,7 @@ public static class IrLowerer
             var isDestructor = function.HasSelf && function.Name.EndsWith(".deinit", StringComparison.Ordinal);
             var borrowedScalars = CollectBorrowedScalars(function.Body);
             ownershipByFn.TryGetValue(function.Name, out var headerComment);
-            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime, headerComment);
+            var builder = new Builder(function.Name, program, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime, headerComment, function.FilePath);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.DropAllScopes(function.Span);
@@ -267,6 +267,7 @@ public static class IrLowerer
         private readonly int _parameterCount;
         private readonly bool _isComptime;
         private readonly string? _headerComment;
+        private readonly string? _filePath;
         private readonly List<string> _strings;
         private readonly Dictionary<string, int> _stringIndices;
         private readonly List<LumenType> _typesList;
@@ -298,7 +299,8 @@ public static class IrLowerer
             Dictionary<LumenType, int> typeIndices,
             int[] indexMap,
             bool isComptime,
-            string? headerComment)
+            string? headerComment,
+            string? filePath = null)
         {
             _name = name;
             _program = program;
@@ -306,6 +308,7 @@ public static class IrLowerer
             _borrowedScalars = borrowedScalars;
             _isComptime = isComptime;
             _headerComment = headerComment;
+            _filePath = filePath;
             _strings = strings;
             _stringIndices = stringIndices;
             _typesList = typesList;
@@ -336,7 +339,7 @@ public static class IrLowerer
             }
         }
 
-        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime, _headerComment);
+        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime, _headerComment, _filePath);
 
         public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span, "scope exit");
 

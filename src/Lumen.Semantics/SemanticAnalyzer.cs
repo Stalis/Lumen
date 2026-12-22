@@ -104,9 +104,20 @@ public static class SemanticAnalyzer
         bool IsConst,
         IReadOnlyDictionary<string, ComptimeValue>? BaseEnv);
 
-    public static AnalysisResult Analyze(ProgramSyntax program, IComptimeExecutor? comptimeExecutor = null)
+    public static AnalysisResult Analyze(
+        ProgramSyntax program,
+        IComptimeExecutor? comptimeExecutor = null,
+        IReadOnlyDictionary<string, string>? moduleFilePaths = null)
     {
         var diagnostics = new List<Diagnostic>();
+        string? currentFilePath = null;
+        string? FilePathFor(string? name) => ResolveModuleFilePath(name, moduleFilePaths) ?? currentFilePath;
+        string? SwapFilePath(string? next)
+        {
+            var prev = currentFilePath;
+            currentFilePath = next;
+            return prev;
+        }
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var genericFunctions = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
         var genericMethods = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
@@ -120,7 +131,7 @@ public static class SemanticAnalyzer
         var comptimeFunctions = new Dictionary<string, FunctionDeclaration>(StringComparer.Ordinal);
         var pendingImplements = new List<(StructInfo Info, IReadOnlyList<InterfaceReference> Implements, IReadOnlyDictionary<string, ComptimeValue>? Env)>();
         var topLevelComptimeEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-        var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var declaredErrorSets, out var otherConsts, out var types);
+        var structs = DeclareTypes(program, diagnostics, moduleFilePaths, out var declaredStructs, out var declaredInterfaces, out var declaredErrorSets, out var otherConsts, out var types);
         var pendingConsts = otherConsts.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var evaluatingConsts = new HashSet<string>(StringComparer.Ordinal);
         var evaluatedConsts = new HashSet<string>(StringComparer.Ordinal);
@@ -152,20 +163,21 @@ public static class SemanticAnalyzer
         if (hasMath)
         {
             foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name == "sqrt"))
-                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span, filePath: FilePathFor(declaration.Name));
         }
 
         // Collect comptime functions before resolving fields and signatures so type positions can call them.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => f.IsComptime))
         {
+            var declFilePath = FilePathFor(declaration.Name);
             if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
+                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span, filePath: declFilePath);
                 continue;
             }
             if (comptimeFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name) || LumenType.TryParse(declaration.Name) is not null)
             {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span, filePath: declFilePath);
                 continue;
             }
             comptimeFunctions[declaration.Name] = declaration;
@@ -179,72 +191,88 @@ public static class SemanticAnalyzer
             IReadOnlyList<MethodDeclaration> methods,
             IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var method in methods)
+            var prevFilePath = SwapFilePath(FilePathFor(structName));
+            try
             {
-                var function = method.Function;
-                var isConstructor = function.Name == "construct" && function.Initializers is { Count: > 0 };
-                if (function.Name == "construct" && !isConstructor)
-                    Report(diagnostics, InvalidConstructor, "A construct method requires an initializer list.", method.Span);
-                if (isConstructor && (method.IsStatic || function.ReturnType is not null || function.ExpressionBody is not null))
-                    Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span);
-                if (method.IsConst && (method.IsStatic || function.Name == "construct"))
-                    Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span);
-                if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
-                    Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span);
-                if (info.Methods.ContainsKey(function.Name))
+                foreach (var method in methods)
                 {
-                    Report(diagnostics, DuplicateMember, $"'{structName}.{function.Name}' is already declared.", method.Span);
-                    continue;
-                }
-
-                var qualified = $"{structName}.{function.Name}";
-                if (function.Parameters.Any(p => p.IsComptime))
-                {
-                    if (isConstructor || function.Name == "deinit")
+                    var function = method.Function;
+                    var isConstructor = function.Name == "construct" && function.Initializers is { Count: > 0 };
+                    if (function.Name == "construct" && !isConstructor)
+                        Report(diagnostics, InvalidConstructor, "A construct method requires an initializer list.", method.Span, filePath: currentFilePath);
+                    if (isConstructor && (method.IsStatic || function.ReturnType is not null || function.ExpressionBody is not null))
+                        Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span, filePath: currentFilePath);
+                    if (method.IsConst && (method.IsStatic || function.Name == "construct"))
+                        Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span, filePath: currentFilePath);
+                    if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
+                        Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span, filePath: currentFilePath);
+                    if (info.Methods.ContainsKey(function.Name))
                     {
-                        Report(diagnostics, ComptimeError, $"'{function.Name}' cannot have comptime parameters.", method.Span);
+                        Report(diagnostics, DuplicateMember, $"'{structName}.{function.Name}' is already declared.", method.Span, filePath: currentFilePath);
                         continue;
                     }
-                    genericMethods[qualified] = new GenericFunctionTemplate(
-                        qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env);
-                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst);
-                    continue;
+
+                    var qualified = $"{structName}.{function.Name}";
+                    if (function.Parameters.Any(p => p.IsComptime))
+                    {
+                        if (isConstructor || function.Name == "deinit")
+                        {
+                            Report(diagnostics, ComptimeError, $"'{function.Name}' cannot have comptime parameters.", method.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        genericMethods[qualified] = new GenericFunctionTemplate(
+                            qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env);
+                        info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst);
+                        continue;
+                    }
+
+                    var parameterTypes = function.Parameters
+                        .Select(p => comptime.ResolveType(p.Type, env))
+                        .ToArray();
+                    var returnType = isConstructor ? info.Type : function.ReturnType is null
+                        ? LumenType.Void
+                        : comptime.ResolveType(function.ReturnType, env);
+
+                    var signature = new Signature(
+                        ordered.Count, qualified, function, parameterTypes, returnType,
+                        method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
+                        isConstructor ? info.Type : null, env);
+                    var methodIndex = AddSignature(signature);
+                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst);
                 }
-
-                var parameterTypes = function.Parameters
-                    .Select(p => comptime.ResolveType(p.Type, env))
-                    .ToArray();
-                var returnType = isConstructor ? info.Type : function.ReturnType is null
-                    ? LumenType.Void
-                    : comptime.ResolveType(function.ReturnType, env);
-
-                var signature = new Signature(
-                    ordered.Count, qualified, function, parameterTypes, returnType,
-                    method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
-                    isConstructor ? info.Type : null, env);
-                var methodIndex = AddSignature(signature);
-                info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst);
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
         void RegisterStructFields(StructInfo info, IReadOnlyList<FieldDeclaration> fields, IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var field in fields)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (info.FieldIndex(field.Name) >= 0)
+                foreach (var field in fields)
                 {
-                    Report(diagnostics, DuplicateMember, $"Field '{field.Name}' is already declared.", field.Span);
-                    continue;
-                }
+                    if (info.FieldIndex(field.Name) >= 0)
+                    {
+                        Report(diagnostics, DuplicateMember, $"Field '{field.Name}' is already declared.", field.Span, filePath: currentFilePath);
+                        continue;
+                    }
 
-                var type = comptime.ResolveType(field.Type, env);
-                if (type.IsInterface || type.IsErrorUnion || type.IsBorrow)
-                {
-                    Report(diagnostics, StructNotSupported, "Struct fields cannot have interface, error union, or borrow types.", field.Span);
-                    type = LumenType.Error;
-                }
+                    var type = comptime.ResolveType(field.Type, env);
+                    if (type.IsInterface || type.IsErrorUnion || type.IsBorrow)
+                    {
+                        Report(diagnostics, StructNotSupported, "Struct fields cannot have interface, error union, or borrow types.", field.Span, filePath: currentFilePath);
+                        type = LumenType.Error;
+                    }
 
-                info.Fields.Add(new StructField(field.Name, type));
+                    info.Fields.Add(new StructField(field.Name, type));
+                }
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -254,7 +282,7 @@ public static class SemanticAnalyzer
             {
                 if (HasCyclicLayout(field.Type, info, []))
                 {
-                    Report(diagnostics, StructNotSupported, $"Struct '{info.Name}' has a cyclic value layout with infinite size.", span);
+                    Report(diagnostics, StructNotSupported, $"Struct '{info.Name}' has a cyclic value layout with infinite size.", span, filePath: FilePathFor(info.Name));
                     return;
                 }
             }
@@ -262,24 +290,32 @@ public static class SemanticAnalyzer
 
         void RegisterInterfaceMethods(InterfaceInfo info, IReadOnlyList<InterfaceMethodSignature> methods, IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var method in methods)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (info.Methods.ContainsKey(method.Name))
+                foreach (var method in methods)
                 {
-                    Report(diagnostics, DuplicateMember, $"'{info.Name}.{method.Name}' is already declared.", method.Span);
-                    continue;
+                    if (info.Methods.ContainsKey(method.Name))
+                    {
+                        Report(diagnostics, DuplicateMember, $"'{info.Name}.{method.Name}' is already declared.", method.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var parameter in method.Parameters)
+                    {
+                        if (parameter.IsComptime)
+                            Report(diagnostics, ComptimeError, "Interface methods cannot have comptime parameters.", parameter.Span, filePath: currentFilePath);
+                        if (!names.Add(parameter.Name))
+                            Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                    }
+                    var parameters = method.Parameters.Select(p => comptime.ResolveType(p.Type, env)).ToArray();
+                    var result = method.ReturnType is null ? LumenType.Void : comptime.ResolveType(method.ReturnType, env);
+                    info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
                 }
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var parameter in method.Parameters)
-                {
-                    if (parameter.IsComptime)
-                        Report(diagnostics, ComptimeError, "Interface methods cannot have comptime parameters.", parameter.Span);
-                    if (!names.Add(parameter.Name))
-                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                }
-                var parameters = method.Parameters.Select(p => comptime.ResolveType(p.Type, env)).ToArray();
-                var result = method.ReturnType is null ? LumenType.Void : comptime.ResolveType(method.ReturnType, env);
-                info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -300,6 +336,7 @@ public static class SemanticAnalyzer
             var comptimeValues = new List<ComptimeValue>(comptimeParams.Count);
             List<Expression> runtimeArgs;
 
+            var templateFilePath = FilePathFor(template.Name);
             if (callArgs.Count == allParams.Count)
             {
                 runtimeArgs = new List<Expression>(runtimeParams.Count);
@@ -308,7 +345,16 @@ public static class SemanticAnalyzer
                     var p = allParams[i];
                     if (p.IsComptime)
                     {
-                        var pType = comptime.ResolveType(p.Type, instanceEnv, allowMetaType: true);
+                        LumenType pType;
+                        var prevFilePath = SwapFilePath(templateFilePath);
+                        try
+                        {
+                            pType = comptime.ResolveType(p.Type, instanceEnv, allowMetaType: true);
+                        }
+                        finally
+                        {
+                            SwapFilePath(prevFilePath);
+                        }
                         if (pType.Kind == TypeKind.Error)
                             return null;
                         var value = comptime.EvaluateValue(callArgs[i], callerEnv, pType);
@@ -316,7 +362,7 @@ public static class SemanticAnalyzer
                             return null;
                         if (!instanceEnv.TryAdd(p.Name, value))
                         {
-                            Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span);
+                            Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span, filePath: templateFilePath);
                             return null;
                         }
                         comptimeValues.Add(value);
@@ -403,12 +449,22 @@ public static class SemanticAnalyzer
                 return (existingSig, runtimeArgs);
             var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatDisplay()))}>";
 
-            var resolvedParams = runtimeParams
-                .Select(p => comptime.ResolveType(p.Type, instanceEnv))
-                .ToArray();
-            var resolvedReturn = template.Declaration.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
+            LumenType[] resolvedParams;
+            LumenType resolvedReturn;
+            var prevSigFilePath = SwapFilePath(templateFilePath);
+            try
+            {
+                resolvedParams = runtimeParams
+                    .Select(p => comptime.ResolveType(p.Type, instanceEnv))
+                    .ToArray();
+                resolvedReturn = template.Declaration.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
+            }
+            finally
+            {
+                SwapFilePath(prevSigFilePath);
+            }
             var syntheticDecl = template.Declaration with { Name = canonicalName, Parameters = runtimeParams };
             var newSig = new Signature(
                 ordered.Count, canonicalName, syntheticDecl, resolvedParams, resolvedReturn,
@@ -457,23 +513,31 @@ public static class SemanticAnalyzer
                 return signature;
             if (!resolving.Add(signature.Index))
             {
-                Report(diagnostics, InferenceCycle, $"Cannot infer cyclic return type for '{signature.Name}'.", signature.Declaration.Span);
+                Report(diagnostics, InferenceCycle, $"Cannot infer cyclic return type for '{signature.Name}'.", signature.Declaration.Span, filePath: FilePathFor(signature.Name));
                 return signature with { ReturnType = LumenType.Error };
             }
 
-            var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
-                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                genericFunctions, genericMethods, InstantiateGeneric);
-            if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
-            for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
-                inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
-            var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
-            signature = signature with { ReturnType = type };
-            ordered[signature.Index] = signature;
-            signatures[signature.Name] = signature;
-            resolving.Remove(signature.Index);
-            resolved.Add(signature.Index);
-            return signature;
+            var prevFilePath = SwapFilePath(FilePathFor(signature.Name));
+            try
+            {
+                var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
+                    LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath);
+                if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
+                for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
+                    inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
+                var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
+                signature = signature with { ReturnType = type };
+                ordered[signature.Index] = signature;
+                signatures[signature.Name] = signature;
+                resolving.Remove(signature.Index);
+                resolved.Add(signature.Index);
+                return signature;
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         TypedFunction CompileFunction(int fnIndex)
@@ -482,76 +546,85 @@ public static class SemanticAnalyzer
                 return existing;
             var signature = ResolveSignature(ordered[fnIndex]);
             var declaration = signature.Declaration;
-            var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
-                signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
-                ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                genericFunctions, genericMethods, InstantiateGeneric);
-
-            var parameters = new List<TypedParameter>();
-            if (signature.SelfType is { } selfType)
+            var fnFilePath = FilePathFor(signature.Name);
+            var prevFilePath = SwapFilePath(fnFilePath);
+            try
             {
-                parameters.Add(new TypedParameter("self", selfType));
-                analyzer.DeclareSelf(selfType);
-            }
+                var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
+                    signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
+                    ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath);
 
-            for (var i = 0; i < declaration.Parameters.Count; i++)
-            {
-                var parameter = declaration.Parameters[i];
-                parameters.Add(new TypedParameter(parameter.Name, signature.ParameterTypes[i]));
-                if (hasMath && parameter.Name == "sqrt" || signature.ConstructorType is not null && parameter.Name == "self"
-                    || !analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
-                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-            }
-
-            var body = new List<TypedStatement>();
-            if (signature.ConstructorType is { } constructorType)
-            {
-                var values = new TypedExpression?[constructorType.Struct!.Fields.Count];
-                foreach (var initializer in declaration.Initializers!)
+                var parameters = new List<TypedParameter>();
+                if (signature.SelfType is { } selfType)
                 {
-                    var index = constructorType.Struct.FieldIndex(initializer.Name);
-                    if (index < 0)
-                    {
-                        Report(diagnostics, UnknownField, $"Unknown field '{initializer.Name}'.", initializer.Span);
-                        continue;
-                    }
-                    if (values[index] is not null)
-                    {
-                        Report(diagnostics, DuplicateMember, $"Field '{initializer.Name}' is initialized more than once.", initializer.Span);
-                        continue;
-                    }
-                    var value = analyzer.Initializer(initializer.Value, constructorType.Struct.Fields[index].Type);
-                    var name = $"$init{index}";
-                    body.Add(new TypedLet(name, value, initializer.Span));
-                    values[index] = new TypedName(name, constructorType.Struct.Fields[index].Type, initializer.Span);
+                    parameters.Add(new TypedParameter("self", selfType));
+                    analyzer.DeclareSelf(selfType);
                 }
-                for (var i = 0; i < values.Length; i++)
-                    if (values[i] is null)
+
+                for (var i = 0; i < declaration.Parameters.Count; i++)
+                {
+                    var parameter = declaration.Parameters[i];
+                    parameters.Add(new TypedParameter(parameter.Name, signature.ParameterTypes[i]));
+                    if (hasMath && parameter.Name == "sqrt" || signature.ConstructorType is not null && parameter.Name == "self"
+                        || !analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
+                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                }
+
+                var body = new List<TypedStatement>();
+                if (signature.ConstructorType is { } constructorType)
+                {
+                    var values = new TypedExpression?[constructorType.Struct!.Fields.Count];
+                    foreach (var initializer in declaration.Initializers!)
                     {
-                        Report(diagnostics, InvalidConstructor, $"Field '{constructorType.Struct.Fields[i].Name}' is not initialized.", declaration.Span);
-                        values[i] = new TypedError(declaration.Span);
+                        var index = constructorType.Struct.FieldIndex(initializer.Name);
+                        if (index < 0)
+                        {
+                            Report(diagnostics, UnknownField, $"Unknown field '{initializer.Name}'.", initializer.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        if (values[index] is not null)
+                        {
+                            Report(diagnostics, DuplicateMember, $"Field '{initializer.Name}' is initialized more than once.", initializer.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        var value = analyzer.Initializer(initializer.Value, constructorType.Struct.Fields[index].Type);
+                        var name = $"$init{index}";
+                        body.Add(new TypedLet(name, value, initializer.Span));
+                        values[index] = new TypedName(name, constructorType.Struct.Fields[index].Type, initializer.Span);
                     }
-                body.Add(new TypedLet("self", new TypedStructLiteral(values.Select(v => v!).ToArray(), constructorType, declaration.Span), declaration.Span));
-                analyzer.DeclareSelf(constructorType);
-                if (declaration.Body.OfType<ReturnStatement>().Any())
-                    Report(diagnostics, InvalidConstructor, "Constructors cannot return explicitly.", declaration.Span);
+                    for (var i = 0; i < values.Length; i++)
+                        if (values[i] is null)
+                        {
+                            Report(diagnostics, InvalidConstructor, $"Field '{constructorType.Struct.Fields[i].Name}' is not initialized.", declaration.Span, filePath: currentFilePath);
+                            values[i] = new TypedError(declaration.Span);
+                        }
+                    body.Add(new TypedLet("self", new TypedStructLiteral(values.Select(v => v!).ToArray(), constructorType, declaration.Span), declaration.Span));
+                    analyzer.DeclareSelf(constructorType);
+                    if (declaration.Body.OfType<ReturnStatement>().Any())
+                        Report(diagnostics, InvalidConstructor, "Constructors cannot return explicitly.", declaration.Span, filePath: currentFilePath);
+                }
+                if (declaration.ExpressionBody is { } expression)
+                    body.Add(analyzer.ExpressionReturn(expression));
+                body.AddRange(analyzer.AnalyzeStatements(declaration.Body));
+
+                var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
+                if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
+                    Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span, filePath: currentFilePath);
+
+                if (isVoidErrorUnion && !AlwaysReturns(declaration.Body))
+                    body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
+                if (signature.ConstructorType is { } resultType)
+                    body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
+
+                var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null, FilePath: fnFilePath);
+                compiled[fnIndex] = result;
+                return result;
             }
-            if (declaration.ExpressionBody is { } expression)
-                body.Add(analyzer.ExpressionReturn(expression));
-            body.AddRange(analyzer.AnalyzeStatements(declaration.Body));
-
-            var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
-            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
-                Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span);
-
-            if (isVoidErrorUnion && !AlwaysReturns(declaration.Body))
-                body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
-            if (signature.ConstructorType is { } resultType)
-                body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
-
-            var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null);
-            compiled[fnIndex] = result;
-            return result;
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         void DrainCompileQueue()
@@ -575,7 +648,7 @@ public static class SemanticAnalyzer
                     if (sig.SelfType is { } st) dummyParams.Add(new TypedParameter("self", st));
                     for (var p = 0; p < sig.Declaration.Parameters.Count; p++)
                         dummyParams.Add(new TypedParameter(sig.Declaration.Parameters[p].Name, sig.ParameterTypes[p]));
-                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null));
+                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null, FilePath: FilePathFor(sig.Name)));
                 }
             }
             return new TypedProgram(list, []);
@@ -591,24 +664,32 @@ public static class SemanticAnalyzer
                 return existing.Index;
             }
             var decl = comptimeFunctions[callee];
-            var paramTypes = new List<LumenType>(decl.Parameters.Count);
-            var localEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-            foreach (var p in decl.Parameters)
+            var prevFilePath = SwapFilePath(FilePathFor(callee));
+            try
             {
-                var pt = comptime.ResolveType(p.Type, localEnv, allowMetaType: true);
-                paramTypes.Add(pt);
-                if (paramEnv is not null && paramEnv.TryGetValue(p.Name, out var boundVal))
-                    localEnv[p.Name] = boundVal;
+                var paramTypes = new List<LumenType>(decl.Parameters.Count);
+                var localEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+                foreach (var p in decl.Parameters)
+                {
+                    var pt = comptime.ResolveType(p.Type, localEnv, allowMetaType: true);
+                    paramTypes.Add(pt);
+                    if (paramEnv is not null && paramEnv.TryGetValue(p.Name, out var boundVal))
+                        localEnv[p.Name] = boundVal;
+                }
+                var resolvedReturn = returnType ?? (decl.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(decl.ReturnType, localEnv, allowMetaType: true));
+                var sig = new Signature(ordered.Count, callee, decl, paramTypes, resolvedReturn, IsComptime: true);
+                var idx = AddSignature(sig);
+                EnqueueCompile(idx);
+                if (returnType is not null)
+                    CompileFunction(idx);
+                return idx;
             }
-            var resolvedReturn = returnType ?? (decl.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(decl.ReturnType, localEnv, allowMetaType: true));
-            var sig = new Signature(ordered.Count, callee, decl, paramTypes, resolvedReturn, IsComptime: true);
-            var idx = AddSignature(sig);
-            EnqueueCompile(idx);
-            if (returnType is not null)
-                CompileFunction(idx);
-            return idx;
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         (int Index, LumenType ReturnType)? CompileThunk(
@@ -617,9 +698,11 @@ public static class SemanticAnalyzer
             IReadOnlyDictionary<string, ComptimeValue>? env)
         {
             var diagnosticsBefore = diagnostics.Count;
+            var thunkFilePath = currentFilePath;
             var thunkDecl = new FunctionDeclaration("$comptime", [], null, [], expression.Span, expression, IsComptime: true);
             var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, thunkDecl,
-                expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile);
+                expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile,
+                filePath: thunkFilePath);
 
             TypedExpression typedExpr;
             LumenType returnType;
@@ -639,7 +722,7 @@ public static class SemanticAnalyzer
 
             var sig = new Signature(ordered.Count, "$comptime", thunkDecl, [], returnType, ComptimeEnv: env, IsComptime: true);
             var idx = AddSignature(sig);
-            compiled[idx] = new TypedFunction("$comptime", [], returnType, [new TypedReturn(typedExpr, expression.Span)], expression.Span, IsComptime: true);
+            compiled[idx] = new TypedFunction("$comptime", [], returnType, [new TypedReturn(typedExpr, expression.Span)], expression.Span, IsComptime: true, FilePath: thunkFilePath);
             return (idx, returnType);
         }
 
@@ -661,23 +744,34 @@ public static class SemanticAnalyzer
                     pendingImplements.Add((info, expr.Implements, env));
             },
             (info, expr, env) => RegisterInterfaceMethods(info, expr.Methods, env),
-            (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal));
+            (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal),
+            getCurrentFilePath: () => currentFilePath,
+            swapFilePath: SwapFilePath,
+            resolveSymbolFilePath: FilePathFor);
 
         // Validate comptime function parameter declarations up front (even without call sites).
         foreach (var declaration in comptimeFunctions.Values)
         {
-            var paramNames = new HashSet<string>(StringComparer.Ordinal);
-            var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-            foreach (var parameter in declaration.Parameters)
+            var prevFilePath = SwapFilePath(FilePathFor(declaration.Name));
+            try
             {
-                if (!paramNames.Add(parameter.Name))
-                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
-                if (paramType.Kind == TypeKind.MetaType)
-                    paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
+                var paramNames = new HashSet<string>(StringComparer.Ordinal);
+                var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+                foreach (var parameter in declaration.Parameters)
+                {
+                    if (!paramNames.Add(parameter.Name))
+                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                    var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
+                    if (paramType.Kind == TypeKind.MetaType)
+                        paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
+                }
+                if (declaration.ReturnType is not null)
+                    comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
             }
-            if (declaration.ReturnType is not null)
-                comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         bool TryEvaluateConst(string name, out ComptimeValue? value)
@@ -694,9 +788,11 @@ public static class SemanticAnalyzer
                 value = null;
                 return false;
             }
+            var prevFilePath = SwapFilePath(FilePathFor(name));
             if (!evaluatingConsts.Add(name))
             {
-                Report(diagnostics, ComptimeDepthExceeded, $"Cyclic const declaration '{name}'.", constant.Span);
+                Report(diagnostics, ComptimeDepthExceeded, $"Cyclic const declaration '{name}'.", constant.Span, filePath: currentFilePath);
+                SwapFilePath(prevFilePath);
                 value = null;
                 return false;
             }
@@ -733,16 +829,18 @@ public static class SemanticAnalyzer
             finally
             {
                 evaluatingConsts.Remove(name);
+                SwapFilePath(prevFilePath);
             }
         }
 
         foreach (var (declaration, expr) in declaredErrorSets)
         {
+            var errFilePath = FilePathFor(declaration.Name);
             var info = types[declaration.Name].ErrorSet!;
             foreach (var tag in expr.Tags)
             {
                 if (!info.Tags.Add(tag.Name))
-                    Report(diagnostics, DuplicateMember, $"Error tag '{tag.Name}' is already declared in '{info.Name}'.", tag.Span);
+                    Report(diagnostics, DuplicateMember, $"Error tag '{tag.Name}' is already declared in '{info.Name}'.", tag.Span, filePath: errFilePath);
             }
         }
 
@@ -760,33 +858,41 @@ public static class SemanticAnalyzer
         // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
         {
-            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+            var prevFilePath = SwapFilePath(FilePathFor(declaration.Name));
+            try
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
-                continue;
-            }
+                if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+                {
+                    Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span, filePath: currentFilePath);
+                    continue;
+                }
 
-            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name))
+                if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name))
+                {
+                    Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span, filePath: currentFilePath);
+                    continue;
+                }
+
+                if (declaration.Parameters.Any(p => p.IsComptime))
+                {
+                    genericFunctions[declaration.Name] = new GenericFunctionTemplate(
+                        declaration.Name, declaration, null, false, topLevelComptimeEnv);
+                    continue;
+                }
+
+                var parameterTypes = declaration.Parameters
+                    .Select(p => comptime.ResolveType(p.Type, env: topLevelComptimeEnv))
+                    .ToArray();
+                var returnType = declaration.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
+
+                AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
+            }
+            finally
             {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
-                continue;
+                SwapFilePath(prevFilePath);
             }
-
-            if (declaration.Parameters.Any(p => p.IsComptime))
-            {
-                genericFunctions[declaration.Name] = new GenericFunctionTemplate(
-                    declaration.Name, declaration, null, false, topLevelComptimeEnv);
-                continue;
-            }
-
-            var parameterTypes = declaration.Parameters
-                .Select(p => comptime.ResolveType(p.Type, env: topLevelComptimeEnv))
-                .ToArray();
-            var returnType = declaration.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
-
-            AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
         }
 
         // Collect top-level unit tests ('test "name" { ... }') and 'whitebox { ... }' tests as implicit '() -> !void' functions.
@@ -886,27 +992,35 @@ public static class SemanticAnalyzer
         // Check implements clauses after all declared and comptime-generated structs/methods have been analyzed.
         foreach (var (info, implemented, env) in pendingImplements)
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var ifaceRef in implemented)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (!seen.Add(ifaceRef.Name))
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var ifaceRef in implemented)
                 {
-                    Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span);
-                    continue;
+                    if (!seen.Add(ifaceRef.Name))
+                    {
+                        Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    TypeSyntax ifaceSyntax = ifaceRef.TypeArguments is { Count: > 0 } typeArgs
+                        ? new CallTypeSyntax(ifaceRef.Name, typeArgs, ifaceRef.Span)
+                        : new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span);
+                    var ifaceType = comptime.ResolveType(ifaceSyntax, env);
+                    if (ifaceType.Kind == TypeKind.Error)
+                        continue;
+                    if (ifaceType.Interface is not { } ifaceInfo)
+                    {
+                        Report(diagnostics, TypeMismatch, $"'{ifaceRef.Name}' is not an interface.", ifaceRef.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    if (!Implements(info.Type, ifaceInfo, signatures, ResolveSignature))
+                        Report(diagnostics, TypeMismatch, $"'{info.Name}' does not implement interface '{ifaceInfo.Name}'.", ifaceRef.Span, filePath: currentFilePath);
                 }
-                TypeSyntax ifaceSyntax = ifaceRef.TypeArguments is { Count: > 0 } typeArgs
-                    ? new CallTypeSyntax(ifaceRef.Name, typeArgs, ifaceRef.Span)
-                    : new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span);
-                var ifaceType = comptime.ResolveType(ifaceSyntax, env);
-                if (ifaceType.Kind == TypeKind.Error)
-                    continue;
-                if (ifaceType.Interface is not { } ifaceInfo)
-                {
-                    Report(diagnostics, TypeMismatch, $"'{ifaceRef.Name}' is not an interface.", ifaceRef.Span);
-                    continue;
-                }
-                if (!Implements(info.Type, ifaceInfo, signatures, ResolveSignature))
-                    Report(diagnostics, TypeMismatch, $"'{info.Name}' does not implement interface '{ifaceInfo.Name}'.", ifaceRef.Span);
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -943,6 +1057,7 @@ public static class SemanticAnalyzer
     private static Dictionary<string, StructInfo> DeclareTypes(
         ProgramSyntax program,
         List<Diagnostic> diagnostics,
+        IReadOnlyDictionary<string, string>? moduleFilePaths,
         out List<(ConstStatement Declaration, StructTypeExpression Expression)> declaredStructs,
         out List<(ConstStatement Declaration, InterfaceTypeExpression Expression)> declaredInterfaces,
         out List<(ConstStatement Declaration, ErrorSetTypeExpression Expression)> declaredErrorSets,
@@ -960,14 +1075,15 @@ public static class SemanticAnalyzer
         foreach (var declaration in program.Statements.OfType<ConstStatement>())
         {
             var name = declaration.Name;
+            var filePath = ResolveModuleFilePath(name, moduleFilePaths);
             if (IsReservedBuiltin(name))
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span);
+                Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span, filePath: filePath);
                 continue;
             }
             if (LumenType.TryParse(name) is not null || !constNames.Add(name))
             {
-                Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span, filePath: filePath);
                 continue;
             }
             if (declaration.Initializer is StructTypeExpression structExpr)
@@ -1060,14 +1176,29 @@ public static class SemanticAnalyzer
         return underscore > 2 ? name[(underscore + 1)..] : name;
     }
 
+    internal static string? ResolveModuleFilePath(
+        string? symbolName,
+        IReadOnlyDictionary<string, string>? moduleFilePaths)
+    {
+        if (symbolName is null || moduleFilePaths is null || moduleFilePaths.Count == 0)
+            return null;
+        if (!symbolName.StartsWith("$m", StringComparison.Ordinal))
+            return null;
+        var underscore = symbolName.IndexOf('_');
+        if (underscore <= 2)
+            return null;
+        return moduleFilePaths.TryGetValue(symbolName[..(underscore + 1)], out var path) ? path : null;
+    }
+
     private static void Report(
         List<Diagnostic> diagnostics,
         string code,
         string message,
         TextSpan span,
         IReadOnlyList<DiagnosticLabel>? labels = null,
-        string? hint = null) =>
-        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, labels, hint));
+        string? hint = null,
+        string? filePath = null) =>
+        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, labels, hint, filePath));
 
     private static bool Implements(
         LumenType source,
@@ -1123,7 +1254,8 @@ public static class SemanticAnalyzer
         Action<int>? enqueueCompile = null,
         Dictionary<string, GenericFunctionTemplate>? genericFunctions = null,
         Dictionary<string, GenericFunctionTemplate>? genericMethods = null,
-        Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null)
+        Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null,
+        string? filePath = null)
     {
         private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable, TextSpan Span = default);
         private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
@@ -1379,7 +1511,7 @@ public static class SemanticAnalyzer
             TextSpan span,
             IReadOnlyList<DiagnosticLabel>? labels = null,
             string? hint = null) =>
-            Report(diagnostics, code, message, span, labels, hint);
+            Report(diagnostics, code, message, span, labels, hint, filePath);
 
         public LumenType ExpressionType(Expression expression) => Finalize(Infer(expression, allowVoid: false)).Type;
 
