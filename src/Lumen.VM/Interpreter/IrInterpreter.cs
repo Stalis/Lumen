@@ -273,7 +273,7 @@ public static class IrInterpreter
                                 i.Span);
                         var callee = runtime.Program.Functions[(int)i.Constant];
                         var callArgs = BuildCallArgs(i, registers);
-                        registers[i.Dst.Index] = runtime.ComptimeHost is not null && callee.IsComptime && !callee.Name.StartsWith('$')
+                        registers[i.Dst.Index] = runtime.ComptimeHost is not null && callee.IsComptime && callee.Name != "$comptime"
                             ? ExecuteComptimeCall(runtime, function, i, callee, callArgs, depth + 1)
                             : Execute(runtime, callee, callArgs, depth + 1);
                         break;

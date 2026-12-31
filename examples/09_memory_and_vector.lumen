@@ -1,0 +1,47 @@
+import std:mem
+import { Vector, VecError } from "std:vec"
+
+pub const Resource = struct {
+    id: i32
+
+    fn deinit() {
+        print(self.id)
+    }
+
+    pub fn rename(newId: i32) {
+        self.id = newId
+    }
+}
+
+pub fn slotReuseDemo(): AllocError!i32 {
+    let raw = try alloc<Resource>()
+    let slot = raw.init(Resource{10})
+    slot.rename(15)
+    let first = slot.id
+
+    // Destroy inner Resource and reuse the exact same slot without reallocating.
+    let recycled = slot.deinit()
+    let slot2 = recycled.init(Resource{42})
+    let second = slot2.id
+
+    let empty = slot2.deinit()
+    empty.dealloc()
+    return first + second
+}
+
+pub fn sumVector(): !i32 {
+    let v = Vector<i32>.construct()
+    for (let i: i32 = 1; i <= 5; i += 1) {
+        try v.push(i * 10)
+    }
+
+    let third = try v.getMut(2)
+    *third += 5
+
+    let sum: i32 = 0
+    for (let i: usize = 0; i < v.length(); i += 1) {
+        let item = try v.get(i)
+        sum += *item
+    }
+    return sum
+}

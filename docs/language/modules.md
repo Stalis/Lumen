@@ -40,7 +40,7 @@ pub import Math from "./math"
 
 - Relative paths resolve against the importing file's directory (absolute paths are also accepted); `.lumen` is appended automatically if omitted. Directories are not resolved to `index.lumen`. Importing `*.test.lumen` files is rejected with `LUM1040`.
 - Multiline named import lists and trailing commas are supported.
-- Legacy `import std:math` remains supported, validated per module (`LUM1040` for unknown `std:*` names or duplicate `import std:math` within the same module, with that module's `FilePath`), and deduplicated across reachable modules in multi-module programs.
+- Standard built-in imports `import std:math` (`sqrt`) and `import std:mem` (`AllocError`, `UninitSlot<T>`, `Slot<T>`, `RawBuffer<T>`, `alloc`, `allocBuffer`, `emptyBuffer`) are validated per module (`LUM1040` for unknown or duplicate `std:*` imports within the same module, with that module's `FilePath`) and deduplicated across reachable modules in multi-module programs. Standard Lumen library modules such as `import { Vector, VecError } from "std:vec"` (or `import Vec from "std:vec"`) resolve through the same module linker and tree-shaker as file modules.
 - Imports are top-level only (`LUM0002` otherwise).
 
 ## 3. Linking and Tree-Shaking

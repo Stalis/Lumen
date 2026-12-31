@@ -91,7 +91,9 @@ public static class ModuleLoader
                 SourceText source;
                 if (!sources.TryGetValue(path, out source!))
                 {
-                    var content = readFile(path);
+                    var content = StdModules.TryGetSource(path, out var stdContent)
+                        ? stdContent
+                        : readFile(path);
                     if (content is null)
                     {
                         diagnostics.Add(new Diagnostic(
@@ -416,6 +418,8 @@ public static class ModuleLoader
 
     private static string ResolveImportPath(string fromPath, string rawImport)
     {
+        if (rawImport.StartsWith("std:", StringComparison.Ordinal))
+            return rawImport;
         var withExt = rawImport.EndsWith(".lumen", StringComparison.Ordinal) ? rawImport : rawImport + ".lumen";
         if (Path.IsPathRooted(withExt))
             return Path.GetFullPath(withExt);
