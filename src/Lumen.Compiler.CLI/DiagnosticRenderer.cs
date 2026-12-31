@@ -5,18 +5,12 @@ namespace Lumen.Compiler.CLI;
 
 internal static class DiagnosticRenderer
 {
-    public static void WriteAll(SourceText source, IReadOnlyList<Diagnostic> diagnostics) =>
-        WriteAll(new Dictionary<string, SourceText>(StringComparer.Ordinal) { [source.FilePath] = source }, source, diagnostics);
-
     public static void WriteAll(
         IReadOnlyDictionary<string, SourceText> sources,
         SourceText fallbackSource,
         IReadOnlyList<Diagnostic> diagnostics)
     {
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Out = new AnsiConsoleOutput(Console.Error),
-        });
+        var console = CliConsole.CreateErrorConsole();
         foreach (var d in diagnostics)
         {
             var src = d.FilePath is not null && sources.TryGetValue(d.FilePath, out var found)
@@ -38,7 +32,10 @@ internal static class DiagnosticRenderer
         console.MarkupLine($"[bold {color}]{severityText}[[{Markup.Escape(diagnostic.Code)}]][/]: [bold]{Markup.Escape(diagnostic.Message)}[/]");
 
         var text = source.Content;
-        var hasLocation = diagnostic.Span.Start >= 0 && diagnostic.Span.Start <= text.Length && text.Length > 0 && diagnostic.Span.Length > 0;
+        var hasLocation = diagnostic.Span.Start >= 0
+            && diagnostic.Span.Start <= text.Length
+            && text.Length > 0
+            && (diagnostic.Span.Length > 0 || (diagnostic.Span.Length == 0 && diagnostic.Span.Start > 0));
         if (!hasLocation && (diagnostic.Labels is null || diagnostic.Labels.Count == 0))
         {
             if (diagnostic.Hint is { } standaloneHint)

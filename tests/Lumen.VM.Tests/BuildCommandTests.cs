@@ -64,19 +64,9 @@ public sealed class BuildCommandTests : IDisposable
         var testPath = Path.Combine(_directory, "sample.test.lumen");
         File.WriteAllText(testPath, "test \"ok\" { check(true) }\n");
         using var writer = new StringWriter();
-        var previous = AnsiConsole.Console;
         var console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(writer) });
         console.Profile.Width = 4096;
-        AnsiConsole.Console = console;
-        int result;
-        try
-        {
-            result = BuildCommand.Execute(testPath, OutputDirectory, "unused", UnexpectedCompiler);
-        }
-        finally
-        {
-            AnsiConsole.Console = previous;
-        }
+        var result = BuildCommand.Execute(testPath, OutputDirectory, "unused", UnexpectedCompiler, console);
         Assert.Equal(1, result);
         Assert.False(Directory.Exists(OutputDirectory));
         var output = writer.ToString();

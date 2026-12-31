@@ -37,13 +37,46 @@ public class CliTests
     [Theory]
     [InlineData("run", "missing.lumen")]
     [InlineData("run", "examples/01_basics.lumen", "--dump", "invalid")]
-    [InlineData("run")]
-    [InlineData("build")]
-    public async Task InvalidInputFails(params string[] args)
+    [InlineData("build", "missing.lumen")]
+    [InlineData("test", "missing-path-does-not-exist")]
+    public async Task InvalidInputFailsOnStderr(params string[] args)
     {
         var result = await Run(args);
         Assert.NotEqual(0, result.ExitCode);
-        Assert.False(string.IsNullOrWhiteSpace(result.Output));
+        Assert.True(string.IsNullOrWhiteSpace(result.Stdout), $"Expected empty stdout, got: {result.Stdout}");
+        Assert.False(string.IsNullOrWhiteSpace(result.Stderr));
+    }
+
+    [Theory]
+    [InlineData("run")]
+    [InlineData("build")]
+    public async Task MissingRequiredArgumentsFailWithStderr(params string[] args)
+    {
+        var result = await Run(args);
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(result.Stderr));
+    }
+
+    [Fact]
+    public async Task EofSyntaxErrorRendersLocationAndSnippetOnStderr()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"lumen-eof-{Guid.NewGuid():N}.lumen");
+        File.WriteAllText(tempFile, "let a =");
+        try
+        {
+            var result = await Run("run", tempFile);
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.True(string.IsNullOrWhiteSpace(result.Stdout), $"Expected empty stdout, got: {result.Stdout}");
+            Assert.Contains("-->", result.Stderr);
+            Assert.Contains("1:8", result.Stderr);
+            Assert.Contains("let a =", result.Stderr);
+            Assert.Contains("^", result.Stderr);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+                File.Delete(tempFile);
+        }
     }
 
     [Fact]
@@ -57,7 +90,12 @@ public class CliTests
         Assert.Contains("lumen", result.Output);
     }
 
-    private static async Task<(int ExitCode, string Output)> Run(params string[] args)
+    private sealed record CliResult(int ExitCode, string Stdout, string Stderr)
+    {
+        public string Output => Stdout + Stderr;
+    }
+
+    private static async Task<CliResult> Run(params string[] args)
     {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var dll = Path.Combine(Root, "src", "Lumen.Compiler.CLI", "bin", configuration, "net11.0", "Lumen.Compiler.CLI.dll");
@@ -75,7 +113,7 @@ public class CliTests
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        return (process.ExitCode, await stdout + await stderr);
+        return new CliResult(process.ExitCode, await stdout, await stderr);
     }
 
     private static string FindRoot()

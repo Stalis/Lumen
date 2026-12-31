@@ -37,23 +37,38 @@ return await root.Parse(args).InvokeAsync();
 
 namespace Lumen.Compiler.CLI
 {
+internal static class CliConsole
+{
+    public static IAnsiConsole CreateErrorConsole() =>
+        AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Out = new AnsiConsoleOutput(Console.Error),
+        });
+}
+
 public static class BuildCommand
 {
     public static int Execute(string filePath) =>
         Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX"), RunCompiler);
 
-    internal static int Execute(string filePath, string outputDirectory, string? compilerName, Func<ProcessStartInfo, int> runCompiler)
+    internal static int Execute(
+        string filePath,
+        string outputDirectory,
+        string? compilerName,
+        Func<ProcessStartInfo, int> runCompiler,
+        IAnsiConsole? errorConsole = null)
     {
+        var err = errorConsole ?? CliConsole.CreateErrorConsole();
         if (!File.Exists(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
+            err.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
             return 1;
         }
 
         if (ModuleLoader.IsTestFile(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
-            AnsiConsole.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
+            err.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
+            err.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
             return 1;
         }
 
@@ -97,7 +112,7 @@ public static class BuildCommand
         }
         catch (Win32Exception ex)
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] cannot start C++ compiler: {Markup.Escape(ex.Message)}");
+            err.MarkupLine($"[red]error:[/] cannot start C++ compiler: {Markup.Escape(ex.Message)}");
             return 1;
         }
         finally
@@ -113,7 +128,7 @@ public static class BuildCommand
         using var compiler = Process.Start(start);
         if (compiler is null)
         {
-            AnsiConsole.MarkupLine("[red]error:[/] could not start C++ compiler.");
+            CliConsole.CreateErrorConsole().MarkupLine("[red]error:[/] could not start C++ compiler.");
             return 1;
         }
         compiler.WaitForExit();
@@ -126,22 +141,23 @@ public static class RunCommand
 {
     public static int Execute(string filePath, string? dump)
     {
+        var err = CliConsole.CreateErrorConsole();
         if (dump is not (null or "ast" or "ownership" or "ir"))
         {
-            AnsiConsole.MarkupLine("[red]error:[/] --dump must be 'ast', 'ownership', or 'ir'.");
+            err.MarkupLine("[red]error:[/] --dump must be 'ast', 'ownership', or 'ir'.");
             return 1;
         }
 
         if (!File.Exists(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
+            err.MarkupLine($"[red]error:[/] file not found: {Markup.Escape(filePath)}");
             return 1;
         }
 
         if (dump is null && ModuleLoader.IsTestFile(filePath))
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
-            AnsiConsole.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
+            err.MarkupLine($"[red]error:[/] '{Markup.Escape(filePath)}' is a test file.");
+            err.MarkupLine($"  [cyan]=[/] [bold]help:[/] run tests with: lumen test {Markup.Escape(filePath)}");
             return 1;
         }
 
@@ -198,16 +214,17 @@ public static class TestCommand
 
     public static int Execute(string? path)
     {
+        var err = CliConsole.CreateErrorConsole();
         var target = path ?? ".";
         var testFiles = DiscoverTestFiles(target, out var error);
         if (error is not null)
         {
-            AnsiConsole.MarkupLine($"[red]error:[/] {Markup.Escape(error)}");
+            err.MarkupLine($"[red]error:[/] {Markup.Escape(error)}");
             return 1;
         }
         if (testFiles.Count == 0)
         {
-            AnsiConsole.MarkupLine($"[yellow]No '*.test.lumen' files found in '{Markup.Escape(target)}'.[/]");
+            err.MarkupLine($"[yellow]No '*.test.lumen' files found in '{Markup.Escape(target)}'.[/]");
             return 1;
         }
 
@@ -259,8 +276,8 @@ public static class TestCommand
                 {
                     failed++;
                     AnsiConsole.MarkupLine($"  [red]FAIL[/]  {label}");
-                    if (r.Result.UnhandledError is { } err)
-                        AnsiConsole.MarkupLine($"        [red]unhandled error:[/] {Markup.Escape(err)}");
+                    if (r.Result.UnhandledError is { } unhandledError)
+                        AnsiConsole.MarkupLine($"        [red]unhandled error:[/] {Markup.Escape(unhandledError)}");
                     if (r.Result.Diagnostics.Count > 0)
                         DiagnosticRenderer.WriteAll(loaded.Sources, source, r.Result.Diagnostics);
                     if (!string.IsNullOrEmpty(r.Output))
