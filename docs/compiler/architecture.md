@@ -19,7 +19,7 @@ written in C#; generated native programs do not require .NET.
    Compile-time evaluation goes through `IComptimeExecutor`, implemented by
    `IrComptimeExecutor` in `Lumen.VM`.
 3. `IrLowerer.Lower(typed, includeComptime)` converts `TypedProgram` to
-   `IrProgram` (53 `Opcode` variants). By default `includeComptime` is `false`
+   `IrProgram` (54 `Opcode` variants). By default `includeComptime` is `false`
    (omitting `comptime fn`s); `IrComptimeExecutor` passes `true`.
    `IrInterpreter` exposes `Run` (program execution with `LUM2006` leak
    check), `RunTests` (isolated runtime per test with `LUM2006` leak check),

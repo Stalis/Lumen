@@ -301,6 +301,9 @@ public static class IrInterpreter
                     case Opcode.Drop:
                         DropValue(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span, depth);
                         break;
+                    case Opcode.StoreArena:
+                        ExecuteStoreArena(runtime, function, i, registers, depth);
+                        break;
                     default:
                         ExecuteSimple(runtime, function, i, registers);
                         break;
@@ -346,7 +349,10 @@ public static class IrInterpreter
         interfaceArgs[0] = boxed.Value;
         for (var j = 1; j < interfaceArgs.Length; j++)
             interfaceArgs[j] = registers[i.Args![j - 1].Index];
-        return Execute(runtime, runtime.Program.Functions[method.FunctionIndex + 1], interfaceArgs, nextDepth);
+        var irIndex = runtime.Program.FunctionIndexMap is { } map && map.TryGetValue(method.FunctionIndex, out var mapped)
+            ? mapped
+            : method.FunctionIndex + 1;
+        return Execute(runtime, runtime.Program.Functions[irIndex], interfaceArgs, nextDepth);
     }
 
     private static void ExecuteSimple(Runtime runtime, IrFunction function, Instruction i, long[] registers)
@@ -759,7 +765,7 @@ public static class IrInterpreter
                     null,
                     type);
         }
-        throw new InvalidOperationException($"Cannot decode comptime value of type '{type}'.");
+        throw Fail(runtime, SemanticAnalyzer.ComptimeError, $"Cannot use value of type '{type}' at compile time.", default);
     }
 
     private static long InternString(Runtime runtime, string value)
@@ -865,9 +871,17 @@ public static class IrInterpreter
                 if (cb.InnerType.NeedsDrop)
                     DropValue(runtime, cb.Value, cb.InnerType, span, depth);
                 else if (cb.IsBoxedScalar)
-                    runtime.Alive[runtime.Refs[(int)cb.Value].ArenaIndex] = false;
+                {
+                    var arenaIdx = runtime.Refs[(int)cb.Value].ArenaIndex;
+                    runtime.Alive[arenaIdx] = false;
+                    runtime.Arena[arenaIdx] = [];
+                }
                 else if (cb.InnerType.IsStruct || cb.InnerType.IsArray)
-                    runtime.Alive[(int)cb.Value] = false;
+                {
+                    var arenaIdx = (int)cb.Value;
+                    runtime.Alive[arenaIdx] = false;
+                    runtime.Arena[arenaIdx] = [];
+                }
             }
             if (cb.StrongCount == 0 && cb.WeakCount == 0)
             {
@@ -910,6 +924,7 @@ public static class IrInterpreter
             if (!runtime.Alive[handle])
                 throw Fail(runtime, MemoryError, "Double free detected.", span);
             runtime.Alive[handle] = false;
+            runtime.Arena[handle] = [];
             runtime.OwnedAllocations.Remove(handle);
         }
         else if (type.IsErrorUnion)
@@ -932,8 +947,52 @@ public static class IrInterpreter
             if (!runtime.Alive[handle])
                 throw Fail(runtime, MemoryError, "Double free detected.", span);
             runtime.Alive[handle] = false;
+            runtime.Arena[handle] = [];
             runtime.OwnedAllocations.Remove(handle);
         }
+    }
+
+    private static void ExecuteStoreArena(Runtime runtime, IrFunction function, Instruction i, long[] registers, int depth)
+    {
+        var targetHandle = (int)registers[i.A.Index];
+        var srcHandle = (int)registers[i.B.Index];
+        var oldData = GetLive(runtime, targetHandle, i.Span);
+        var newData = GetLive(runtime, srcHandle, i.Span);
+        if (targetHandle == srcHandle)
+            return;
+
+        var valueType = function.RegisterTypes[i.B.Index];
+        if (valueType.Struct is { } info)
+        {
+            if (runtime.Program.Destructors?.TryGetValue(valueType, out var dtorIndex) == true)
+            {
+                if (depth + 1 >= MaxCallDepth)
+                    throw Fail(runtime,
+                        runtime.ComptimeHost is null ? CallDepthExceeded : SemanticAnalyzer.ComptimeDepthExceeded,
+                        runtime.ComptimeHost is null ? "Maximum call depth exceeded." : "Maximum comptime call depth exceeded.",
+                        i.Span);
+                Execute(runtime, runtime.Program.Functions[dtorIndex], [targetHandle], depth + 1);
+            }
+            for (var idx = info.Fields.Count - 1; idx >= 0; idx--)
+            {
+                var fieldType = info.Fields[idx].Type;
+                if (fieldType.NeedsDrop)
+                    DropValue(runtime, oldData[idx], fieldType, i.Span, depth);
+            }
+        }
+        else if (valueType.IsArray && valueType.ElementType is { } element && element.NeedsDrop)
+        {
+            for (var idx = oldData.Length - 1; idx >= 0; idx--)
+                DropValue(runtime, oldData[idx], element, i.Span, depth);
+        }
+
+        if (!runtime.Alive[targetHandle] || !runtime.Alive[srcHandle])
+            throw Fail(runtime, MemoryError, "Use after free or double free.", i.Span);
+
+        runtime.Arena[targetHandle] = newData;
+        runtime.Alive[srcHandle] = false;
+        runtime.Arena[srcHandle] = [];
+        runtime.OwnedAllocations.Remove(srcHandle);
     }
 
     private static long AllocErrorUnion(Runtime runtime, ComptimeValue.ErrorUnionValue eu)

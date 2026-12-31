@@ -135,6 +135,9 @@ public enum Opcode
     /// <summary>1-slot arena cell A = B.</summary>
     StoreRef,
 
+    /// <summary>Overwrites struct/array arena entry A with temporary arena entry B, dropping A's old contents and freeing B.</summary>
+    StoreArena,
+
     /// <summary>Dst = ref handle pointing to field Constant of struct A.</summary>
     NewFieldRef,
 

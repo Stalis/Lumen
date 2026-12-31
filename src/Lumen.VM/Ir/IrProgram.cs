@@ -49,13 +49,11 @@ public sealed record IrProgram(
     IReadOnlyList<LumenType>? TypeConstants = null,
     IReadOnlyDictionary<LumenType, int>? Destructors = null,
     bool EntryReturnsErrorUnion = false,
-    IReadOnlyList<IrTest>? Tests = null)
+    IReadOnlyList<IrTest>? Tests = null,
+    IReadOnlyDictionary<int, int>? FunctionIndexMap = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IReadOnlyList<LumenType> Types => TypeConstants ?? [];
     public IReadOnlyList<IrTest> TestEntries => Tests ?? [];
     public IrFunction Main => Functions[0];
-    public IReadOnlyList<Instruction> Instructions => Main.Instructions;
-    public IReadOnlyList<string?> RegisterNames => Main.RegisterNames;
-    public int RegisterCount => Main.RegisterCount;
 }
