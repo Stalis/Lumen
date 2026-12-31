@@ -29,6 +29,7 @@ public enum TokenKind
     Mut,
     Shared,
     Weak,
+    Extern,
 
     // Identifiers
     Identifier,

@@ -17,6 +17,15 @@ public static class AstPrinter
             s.NamespaceAlias is { } ns
                 ? $"({(s.IsPublic ? "pub " : "")}import {ns} from \"{s.Path}\")"
                 : $"({(s.IsPublic ? "pub " : "")}import {{{string.Join(" ", (s.NamedItems ?? []).Select(i => i.Alias is null ? i.Name : $"{i.Name} as {i.Alias}"))}}} from \"{s.Path}\")",
+        ExternDirectiveSyntax d => $"(dir {d.Key} \"{d.Value}\")",
+        ExternTypeDeclaration t => $"({(t.IsPublic ? "pub " : "")}{(t.IsOwned ? "owned " : "")}type {t.Name}{(t.NativeName is null ? "" : $" \"{t.NativeName}\"")})",
+        ExternFunctionDeclaration f =>
+            $"({(f.IsPublic ? "pub " : "")}fn {f.Name} ({string.Join(" ", f.Parameters.Select(p => $"{(p.IsComptime ? "comptime " : p.IsMove ? "move " : "")}{p.Name}:{FormatType(p.Type)}"))}) {(f.ReturnType is null ? "void" : FormatType(f.ReturnType))}{(f.NativeBinding is null ? "" : $" as \"{f.NativeBinding}\"")})",
+        ExternBlockDeclaration e =>
+            $"(extern \"{e.Abi}\""
+            + string.Concat(e.Directives.Select(d => " " + Print(d)))
+            + string.Concat(e.Types.Select(t => " " + Print(t)))
+            + string.Concat(e.Functions.Select(f => " " + Print(f))) + ")",
         ReturnStatement s => s.Value is null ? "(return)" : $"(return {Print(s.Value)})",
         IfStatement s =>
             $"(if {Print(s.Condition)} (block{string.Concat(s.ThenBody.Select(b => " " + Print(b)))})"

@@ -36,6 +36,7 @@ public static class LumenTokenizer
             ["mut"] = TokenKind.Mut,
             ["shared"] = TokenKind.Shared,
             ["weak"] = TokenKind.Weak,
+            ["extern"] = TokenKind.Extern,
         };
     
     private static readonly Tokenizer<TokenKind> Tokenizer =

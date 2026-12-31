@@ -641,16 +641,154 @@ public static class LumenParser
     private static string UnquoteSimple(string raw) =>
         raw.Length >= 2 ? raw[1..^1] : raw;
 
+    private static string UnquoteEscaped(string raw)
+    {
+        if (raw.Length < 2)
+            return raw;
+        var inner = raw[1..^1];
+        if (!inner.Contains('\\'))
+            return inner;
+        var sb = new System.Text.StringBuilder(inner.Length);
+        for (var i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] == '\\' && i + 1 < inner.Length)
+            {
+                i++;
+                sb.Append(inner[i] switch
+                {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '0' => '\0',
+                    '\\' => '\\',
+                    '"' => '"',
+                    var c => c,
+                });
+            }
+            else
+            {
+                sb.Append(inner[i]);
+            }
+        }
+        return sb.ToString();
+    }
+
+    // ---- Extern declarations: 'extern "<abi>" { ... }' and '[pub] extern "<abi>" fn/type ...' ---
+
+    private abstract record ExternItem;
+    private sealed record ExternDirectiveItem(ExternDirectiveSyntax Directive) : ExternItem;
+    private sealed record ExternTypeItem(ExternTypeDeclaration Type) : ExternItem;
+    private sealed record ExternFunctionItem(ExternFunctionDeclaration Function) : ExternItem;
+
+    private static readonly TokenListParser<TokenKind, ExternTypeDeclaration> ExternTypeDeclParser =
+        from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
+        from owned in Token.EqualToValue(TokenKind.Identifier, "owned").Try().OptionalOrDefault()
+        from kw in Token.EqualTo(TokenKind.Type)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from native in (from eq in Token.EqualTo(TokenKind.Equals)
+                        from str in Token.EqualTo(TokenKind.StringLiteral)
+                        select str).OptionalOrDefault()
+        select new ExternTypeDeclaration(
+            name.ToStringValue(),
+            native.HasValue ? UnquoteEscaped(native.ToStringValue()) : null,
+            owned.HasValue,
+            pub.HasValue,
+            Cover(
+                pub.HasValue ? SpanOf(pub) : owned.HasValue ? SpanOf(owned) : SpanOf(kw),
+                native.HasValue ? SpanOf(native) : SpanOf(name)));
+
+    private static readonly TokenListParser<TokenKind, ExternFunctionDeclaration> ExternFunctionDeclParser =
+        from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
+        from fn in Token.EqualTo(TokenKind.Fn)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).Try().OptionalOrDefault()
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from parameters in ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        from returnType in ReturnType
+        from binding in (from asKw in Token.EqualToValue(TokenKind.Identifier, "as")
+                         from str in Token.EqualTo(TokenKind.StringLiteral)
+                         select str).OptionalOrDefault()
+        select new ExternFunctionDeclaration(
+            name.ToStringValue(),
+            genericParams is null
+                ? parameters
+                : genericParams.Select(p => p with { IsComptime = true }).Concat(parameters).ToArray(),
+            returnType,
+            binding.HasValue ? UnquoteEscaped(binding.ToStringValue()) : null,
+            pub.HasValue,
+            Cover(
+                pub.HasValue ? SpanOf(pub) : SpanOf(fn),
+                binding.HasValue ? SpanOf(binding) : returnType?.Span ?? SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, ExternDirectiveSyntax> ExternDirectiveParser =
+        from key in Token.EqualTo(TokenKind.Identifier)
+        from value in Token.EqualTo(TokenKind.StringLiteral)
+        select new ExternDirectiveSyntax(key.ToStringValue(), UnquoteEscaped(value.ToStringValue()), Cover(SpanOf(key), SpanOf(value)));
+
+    private static readonly TokenListParser<TokenKind, ExternItem> ExternItemParser =
+        ExternTypeDeclParser.Select(t => (ExternItem)new ExternTypeItem(t)).Try()
+            .Or(ExternFunctionDeclParser.Select(f => (ExternItem)new ExternFunctionItem(f)).Try())
+            .Or(ExternDirectiveParser.Select(d => (ExternItem)new ExternDirectiveItem(d)));
+
+    private static readonly TokenListParser<TokenKind, ExternItem[]> ExternItemList =
+        ExternItemParser.Then(first =>
+                Token.EqualTo(TokenKind.NewLine).AtLeastOnce()
+                     .IgnoreThen(ExternItemParser)
+                     .Try()
+                     .Many()
+                     .Select(rest => rest.Prepend(first).ToArray()))
+            .OptionalOrDefault(Array.Empty<ExternItem>());
+
+    private static readonly TokenListParser<TokenKind, Statement> ExternBlockParser =
+        from kw in Token.EqualTo(TokenKind.Extern)
+        from abi in Token.EqualTo(TokenKind.StringLiteral)
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from _ in Token.EqualTo(TokenKind.NewLine).Many()
+        from items in ExternItemList
+        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select (Statement)new ExternBlockDeclaration(
+            UnquoteEscaped(abi.ToStringValue()),
+            items.OfType<ExternDirectiveItem>().Select(i => i.Directive).ToArray(),
+            items.OfType<ExternTypeItem>().Select(i => i.Type).ToArray(),
+            items.OfType<ExternFunctionItem>().Select(i => i.Function).ToArray(),
+            Cover(SpanOf(kw), SpanOf(close)));
+
+    private static readonly TokenListParser<TokenKind, Statement> ExternSingleParser =
+        from kw in Token.EqualTo(TokenKind.Extern)
+        from abi in Token.EqualTo(TokenKind.StringLiteral)
+        from item in ExternTypeDeclParser.Select(t => (ExternItem)new ExternTypeItem(t)).Try()
+            .Or(ExternFunctionDeclParser.Select(f => (ExternItem)new ExternFunctionItem(f)))
+        select (Statement)(item switch
+        {
+            ExternTypeItem ti => new ExternBlockDeclaration(
+                UnquoteEscaped(abi.ToStringValue()), [], [ti.Type], [], Cover(SpanOf(kw), ti.Type.Span)),
+            ExternFunctionItem fi => new ExternBlockDeclaration(
+                UnquoteEscaped(abi.ToStringValue()), [], [], [fi.Function], Cover(SpanOf(kw), fi.Function.Span)),
+            _ => throw new InvalidOperationException($"Unexpected extern item: {item.GetType().Name}"),
+        });
+
+    private static readonly TokenListParser<TokenKind, Statement> ExternStatement =
+        ExternBlockParser.Try().Or(ExternSingleParser);
+
     private static readonly TokenListParser<TokenKind, Statement> PubStatement =
         from pub in Token.EqualTo(TokenKind.Pub)
         from inner in NamedModuleImport.Try()
             .Or(NamespaceModuleImport.Try())
+            .Or(ExternSingleParser.Try())
             .Or(Const)
             .Or(ComptimeFunction)
             .Or(Function)
         select (Statement)(inner switch
         {
             ModuleImportDeclaration mi => mi with { IsPublic = true, Span = Cover(SpanOf(pub), mi.Span) },
+            ExternBlockDeclaration eb => eb with
+            {
+                Types = eb.Types.Select(t => t with { IsPublic = true }).ToArray(),
+                Functions = eb.Functions.Select(f => f with { IsPublic = true }).ToArray(),
+                Span = Cover(SpanOf(pub), eb.Span),
+            },
             ConstStatement c => c with { IsPublic = true, Span = Cover(SpanOf(pub), c.Span) },
             FunctionDeclaration f => f with { IsPublic = true, Span = Cover(SpanOf(pub), f.Span) },
             _ => throw new InvalidOperationException($"Unexpected pub statement: {inner.GetType().Name}"),
@@ -679,7 +817,7 @@ public static class LumenParser
         select (Statement)new WhiteboxBlockDeclaration(tests, Cover(SpanOf(kw), SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(WhiteboxParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(ExprOrAssignOrCatchStatement);
+        PubStatement.Or(Import).Or(ExternStatement).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(WhiteboxParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(ExprOrAssignOrCatchStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -740,6 +878,7 @@ public static class LumenParser
                 {
                     TestDeclaration => "'test' declarations must be top-level.",
                     WhiteboxBlockDeclaration => "'whitebox' blocks must be top-level.",
+                    ExternBlockDeclaration => "'extern' declarations must be top-level.",
                     _ => "Imports must be top-level and initializer lists require a construct method.",
                 },
                 DiagnosticSeverity.Error, invalid.Span)]);
@@ -1346,7 +1485,7 @@ public static class LumenParser
     private static SyntaxNode? FindInvalidInStatement(Statement statement, bool topLevel) =>
         statement switch
         {
-            ImportDeclaration or ModuleImportDeclaration => topLevel ? null : statement,
+            ImportDeclaration or ModuleImportDeclaration or ExternBlockDeclaration => topLevel ? null : statement,
             TestDeclaration test => !topLevel ? statement : FindInvalidDeclaration(test.Body, false),
             WhiteboxBlockDeclaration whitebox => !topLevel
                 ? statement

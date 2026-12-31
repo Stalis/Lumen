@@ -45,6 +45,31 @@ public sealed record ModuleImportDeclaration(
     bool IsPublic,
     TextSpan Span) : Statement(Span);
 
+public sealed record ExternDirectiveSyntax(string Key, string Value, TextSpan Span) : SyntaxNode(Span);
+
+public sealed record ExternTypeDeclaration(
+    string Name,
+    string? NativeName,
+    bool IsOwned,
+    bool IsPublic,
+    TextSpan Span) : SyntaxNode(Span);
+
+public sealed record ExternFunctionDeclaration(
+    string Name,
+    IReadOnlyList<Parameter> Parameters,
+    TypeSyntax? ReturnType,
+    string? NativeBinding,
+    bool IsPublic,
+    TextSpan Span) : SyntaxNode(Span);
+
+/// <summary>External ABI interop block: <c>extern "C" { ... }</c>, <c>extern "C++" { ... }</c>, or custom providers.</summary>
+public sealed record ExternBlockDeclaration(
+    string Abi,
+    IReadOnlyList<ExternDirectiveSyntax> Directives,
+    IReadOnlyList<ExternTypeDeclaration> Types,
+    IReadOnlyList<ExternFunctionDeclaration> Functions,
+    TextSpan Span) : Statement(Span);
+
 // Expressions
 public abstract record Expression(TextSpan Span) : SyntaxNode(Span);
 
