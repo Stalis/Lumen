@@ -1076,7 +1076,7 @@ public static class IrInterpreter
         if (type.IsBool) return raw != 0;
         if (type.IsString) return runtime.Strings[(int)raw];
         if (type.IsFloat) return BitConverter.Int64BitsToDouble(raw);
-        if (type.IsInteger) return Values.ToInteger(raw, type);
+        if (type.IsInteger) return type.Signed ? (long)Values.ToInteger(raw, type) : (ulong)Values.ToInteger(raw, type);
         return raw;
     }
 

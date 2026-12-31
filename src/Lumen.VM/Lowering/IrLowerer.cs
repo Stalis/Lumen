@@ -281,6 +281,7 @@ public static class IrLowerer
         private readonly bool _isComptime;
         private readonly string? _headerComment;
         private readonly string? _filePath;
+        private readonly bool _hasBorrowedSelf;
         private readonly List<string> _strings;
         private readonly Dictionary<string, int> _stringIndices;
         private readonly List<LumenType> _typesList;
@@ -321,6 +322,7 @@ public static class IrLowerer
             _isComptime = isComptime;
             _headerComment = headerComment;
             _filePath = filePath;
+            _hasBorrowedSelf = hasSelf && !movesSelf;
             _strings = strings;
             _stringIndices = stringIndices;
             _typesList = typesList;
@@ -360,7 +362,7 @@ public static class IrLowerer
             }
         }
 
-        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime, _headerComment, _filePath);
+        public IrFunction Build() => new(_name, _parameterCount, _instructions, _names, _types, _isComptime, _headerComment, _filePath, _hasBorrowedSelf);
 
         public void DropCurrentScope(TextSpan span) => EmitDropList(_scopes[^1], span, "scope exit");
 

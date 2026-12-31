@@ -13,9 +13,19 @@ using Lumen.VM.Lowering;
 using Lumen.VM.Native;
 
 var buildFile = new Argument<string>("file") { Description = "The Lumen source file to build" };
+var includeDirs = new Option<string[]>("-I", "--include") { Description = "Add a C/C++ include search directory", AllowMultipleArgumentsPerToken = false };
+var libDirs = new Option<string[]>("-L", "--lib-dir") { Description = "Add a library search directory", AllowMultipleArgumentsPerToken = false };
+var linkLibs = new Option<string[]>("-l", "--link") { Description = "Link against a native library", AllowMultipleArgumentsPerToken = false };
 var build = new Command("build", "Builds a Lumen source file using the experimental C++ backend.");
 build.Arguments.Add(buildFile);
-build.SetAction(result => BuildCommand.Execute(result.GetRequiredValue(buildFile)));
+build.Options.Add(includeDirs);
+build.Options.Add(libDirs);
+build.Options.Add(linkLibs);
+build.SetAction(result => BuildCommand.Execute(
+    result.GetRequiredValue(buildFile),
+    result.GetValue(includeDirs),
+    result.GetValue(libDirs),
+    result.GetValue(linkLibs)));
 
 var runFile = new Argument<string>("file") { Description = "The Lumen source file to run" };
 var dump = new Option<string?>("--dump") { Description = "Print 'ast', 'ownership', or 'ir' instead of running the program" };
@@ -48,15 +58,23 @@ internal static class CliConsole
 
 public static class BuildCommand
 {
-    public static int Execute(string filePath) =>
-        Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX"), RunCompiler);
+    public static int Execute(
+        string filePath,
+        IReadOnlyList<string>? includeDirs = null,
+        IReadOnlyList<string>? libDirs = null,
+        IReadOnlyList<string>? linkLibs = null) =>
+        Execute(filePath, Path.GetFullPath("build"), Environment.GetEnvironmentVariable("CXX"), RunCompiler,
+            includeDirs: includeDirs, libDirs: libDirs, linkLibs: linkLibs);
 
     internal static int Execute(
         string filePath,
         string outputDirectory,
         string? compilerName,
         Func<ProcessStartInfo, int> runCompiler,
-        IAnsiConsole? errorConsole = null)
+        IAnsiConsole? errorConsole = null,
+        IReadOnlyList<string>? includeDirs = null,
+        IReadOnlyList<string>? libDirs = null,
+        IReadOnlyList<string>? linkLibs = null)
     {
         var err = errorConsole ?? CliConsole.CreateErrorConsole();
         if (!File.Exists(filePath))
@@ -98,10 +116,32 @@ public static class BuildCommand
         var executable = Path.Combine(outputDirectory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var temporaryExecutable = Path.Combine(outputDirectory, $".{name}-{Guid.NewGuid():N}.tmp" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         File.WriteAllText(cppPath, cpp);
+        var buildOptions = emitted.BuildOptions ?? new NativeBuildOptions();
+        if (includeDirs is not null)
+            foreach (var dir in includeDirs) buildOptions.AddIncludeDir(dir);
+        if (libDirs is not null)
+            foreach (var dir in libDirs) buildOptions.AddLibDir(dir);
+        if (linkLibs is not null)
+            foreach (var lib in linkLibs) buildOptions.AddLibrary(lib);
+
         var resolvedCompiler = string.IsNullOrWhiteSpace(compilerName) ? "c++" : compilerName;
         var start = new ProcessStartInfo(resolvedCompiler) { UseShellExecute = false };
-        start.ArgumentList.Add("-std=c++23");
+        start.ArgumentList.Add($"-std={buildOptions.CppStandard}");
+        foreach (var dir in buildOptions.IncludeDirs)
+        {
+            start.ArgumentList.Add("-I");
+            start.ArgumentList.Add(dir);
+        }
+        foreach (var flag in buildOptions.ExtraFlags)
+            start.ArgumentList.Add(flag);
         start.ArgumentList.Add(cppPath);
+        foreach (var dir in buildOptions.LibDirs)
+        {
+            start.ArgumentList.Add("-L");
+            start.ArgumentList.Add(dir);
+        }
+        foreach (var lib in buildOptions.Libraries)
+            start.ArgumentList.Add($"-l{lib}");
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(temporaryExecutable);
         try

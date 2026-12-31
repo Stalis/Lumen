@@ -19,7 +19,7 @@ for case in overflow zero; do
     grep -q "$code" native.out
     grep -q "$code" interpreted.out
 done
-printf 'print(true)\n' > unsupported.lumen
+printf 'let a = [1, 2]\nprint(a[0])\n' > unsupported.lumen
 if dotnet "$cli" build unsupported.lumen > unsupported.out 2>&1; then
     echo 'Expected unsupported program to fail' >&2; exit 1
 fi
