@@ -36,7 +36,7 @@ public enum TypeKind
 public sealed record StructField(string Name, LumenType Type);
 
 /// <summary>FunctionIndex is the position in <see cref="TypedProgram.Functions"/>.</summary>
-public sealed record StructMethod(string Name, bool IsStatic, int FunctionIndex, bool IsPublic = false, bool IsConst = false);
+public sealed record StructMethod(string Name, bool IsStatic, int FunctionIndex, bool IsPublic = false, bool IsConst = false, bool MovesSelf = false);
 
 /// <summary>Declared shape of a struct. A class so that struct types are nominal (identity by declaration).</summary>
 public sealed class StructInfo
@@ -144,6 +144,9 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
     public bool IsBorrow => Kind == TypeKind.Borrow;
+    public bool IsBorrowErrorUnion => Kind == TypeKind.ErrorUnion && PayloadType is { IsBorrow: true };
+    public bool IsBorrowLike => IsBorrow || IsBorrowErrorUnion;
+    public bool IsMutableBorrowLike => IsBorrow ? IsMutable : PayloadType is { IsBorrow: true, IsMutable: true };
     public bool IsShared => Kind == TypeKind.Shared;
     public bool IsWeak => Kind == TypeKind.Weak;
     public bool IsRc => Kind is TypeKind.Shared or TypeKind.Weak;

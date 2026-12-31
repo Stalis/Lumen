@@ -66,7 +66,7 @@ public static class IrLowerer
             var isDestructor = function.HasSelf && function.Name.EndsWith(".deinit", StringComparison.Ordinal);
             var borrowedScalars = CollectBorrowedScalars(function.Body);
             ownershipByFn.TryGetValue(function.Name, out var headerComment);
-            var builder = new Builder(function.Name, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime, headerComment, function.FilePath);
+            var builder = new Builder(function.Name, function.Parameters, function.HasSelf, isDestructor, borrowedScalars, strings, stringIndices, types, typeIndices, indexMap, function.IsComptime, headerComment, function.FilePath, function.MovesSelf);
             foreach (var statement in function.Body)
                 builder.Statement(statement);
             builder.DropAllScopes(function.Span);
@@ -304,7 +304,8 @@ public static class IrLowerer
             int[] indexMap,
             bool isComptime,
             string? headerComment,
-            string? filePath = null)
+            string? filePath = null,
+            bool movesSelf = false)
         {
             _name = name;
             _parameterCount = parameters.Count;
@@ -339,7 +340,7 @@ public static class IrLowerer
                     _refCells[parameter.Name] = cell.Value;
                 }
                 Register? flag = null;
-                if (!isDestructor && !(hasSelf && idx == 0) && parameter.Type.NeedsDrop)
+                if (!isDestructor && !(hasSelf && !movesSelf && idx == 0) && parameter.Type.NeedsDrop)
                 {
                     var paramFlag = NewRegister(null, LumenType.Bool);
                     Emit(Opcode.LoadConst, paramFlag, default, default, 1, default, $"owned param '{parameter.Name}' live flag");
@@ -991,13 +992,14 @@ public static class IrLowerer
                     for (var idx = 0; idx < call.Arguments.Count; idx++)
                     {
                         var a = call.Arguments[idx];
+                        var isBorrowedSelf = call.HasSelf && !call.MovesSelf && idx == 0;
                         if (a is TypedBorrow br)
                             argNotes.Add($"arg {idx}: {(br.IsInferred ? "auto-borrow" : "borrow")} as {br.Type.Name}");
-                        else if (a.Type.NeedsDrop && !(call.HasSelf && idx == 0))
+                        else if (a.Type.NeedsDrop && !isBorrowedSelf)
                             argNotes.Add($"arg {idx}: move {a.Type.Name}");
-                        var argReg = call.HasSelf && idx == 0 ? UnwrapIfShared(a) : Value(a);
+                        var argReg = isBorrowedSelf ? UnwrapIfShared(a) : Value(a);
                         arguments[idx] = argReg;
-                        if (!(call.HasSelf && idx == 0) && a.Type.NeedsDrop)
+                        if (!isBorrowedSelf && a.Type.NeedsDrop)
                         {
                             TrackTemp(argReg, a.Type);
                             trackedArgs.Add(argReg);

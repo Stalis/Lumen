@@ -136,11 +136,6 @@ internal sealed class ComptimeContext(
                     Report(SemanticAnalyzer.TypeMismatch, "Nested error unions are not supported.", errorUnion.Payload.Span);
                     return LumenType.Error;
                 }
-                if (payload.IsBorrow)
-                {
-                    Report(SemanticAnalyzer.StructNotSupported, $"Error unions cannot hold '{payload}'.", errorUnion.Payload.Span);
-                    return LumenType.Error;
-                }
                 return payload.Kind == TypeKind.Error ? LumenType.Error : LumenType.ErrorUnion(payload, errorSet);
 
             case BorrowTypeSyntax borrow:

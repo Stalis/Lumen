@@ -151,7 +151,7 @@ public sealed record ContinueStatement(TextSpan Span) : Statement(Span);
 
 public sealed record FieldDeclaration(string Name, TypeSyntax Type, TextSpan Span) : SyntaxNode(Span);
 
-public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false) : SyntaxNode(Span);
+public sealed record MethodDeclaration(bool IsStatic, FunctionDeclaration Function, TextSpan Span, bool IsPublic = false, bool IsConst = false, bool MovesSelf = false) : SyntaxNode(Span);
 
 public sealed record InterfaceMethodSignature(
     string Name, IReadOnlyList<Parameter> Parameters, TypeSyntax? ReturnType,

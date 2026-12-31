@@ -399,15 +399,46 @@ public static class LumenParser
         select (Member)new FieldMember(new FieldDeclaration(
             name.ToStringValue(), type, Cover(SpanOf(name), type.Span)));
 
+    private sealed record ParsedMethodFunction(FunctionDeclaration Function, bool MovesSelf);
+
+    private static readonly TokenListParser<TokenKind, bool> MoveSelfPrefix =
+        (from moveKw in Token.EqualToValue(TokenKind.Identifier, "move")
+         from selfKw in Token.EqualToValue(TokenKind.Identifier, "self")
+         select true).Try();
+
+    private static readonly TokenListParser<TokenKind, ParsedMethodFunction> MethodFunctionParser =
+        from fn in Token.EqualTo(TokenKind.Fn)
+        from name in Token.EqualTo(TokenKind.Identifier)
+        from genericParams in GenericParams.Select(p => (Parameter[]?)p).Try().OptionalOrDefault()
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from parsedParams in MoveSelfPrefix.Then(movesSelf =>
+            (from comma in Token.EqualTo(TokenKind.Comma)
+             from rest in ParameterParser.AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
+             select (Params: rest, MovesSelf: movesSelf))
+            .Or(Parse.Return<TokenKind, (Parameter[] Params, bool MovesSelf)>((Array.Empty<Parameter>(), movesSelf))))
+            .Or(ParameterParser.ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
+                .Select(p => (Params: p, MovesSelf: false)))
+        from close in Token.EqualTo(TokenKind.RightParen)
+        from header in FunctionHeaderParser
+        from body in FunctionBodyParser
+        select new ParsedMethodFunction(
+            new FunctionDeclaration(
+                name.ToStringValue(),
+                genericParams is null
+                    ? parsedParams.Params
+                    : genericParams.Select(p => p with { IsComptime = true }).Concat(parsedParams.Params).ToArray(),
+                header.ReturnType, body.Statements, Cover(SpanOf(fn), body.End), body.Expression, header.Initializers),
+            parsedParams.MovesSelf);
+
     private static readonly TokenListParser<TokenKind, Member> MethodParser =
         from pub in Token.EqualTo(TokenKind.Pub).OptionalOrDefault()
         from constant in Token.EqualTo(TokenKind.Const).OptionalOrDefault()
         from stat in Token.EqualTo(TokenKind.Static).OptionalOrDefault()
-        from function in FunctionDeclarationParser
+        from parsed in MethodFunctionParser
         select (Member)new MethodMember(new MethodDeclaration(
-            stat.HasValue, function,
-            Cover(pub.HasValue ? SpanOf(pub) : constant.HasValue ? SpanOf(constant) : stat.HasValue ? SpanOf(stat) : function.Span, function.Span),
-            pub.HasValue, constant.HasValue));
+            stat.HasValue, parsed.Function,
+            Cover(pub.HasValue ? SpanOf(pub) : constant.HasValue ? SpanOf(constant) : stat.HasValue ? SpanOf(stat) : parsed.Function.Span, parsed.Function.Span),
+            pub.HasValue, constant.HasValue, parsed.MovesSelf));
 
     private static readonly TokenListParser<TokenKind, Member> MemberParser =
         FieldParser.Or(MethodParser);
@@ -748,7 +779,7 @@ public static class LumenParser
         kind is TokenKind.Ampersand or TokenKind.Shared or TokenKind.Weak
             or TokenKind.Bang or TokenKind.Type or TokenKind.Identifier;
 
-    private static bool HasGenericArgList(TokenList<TokenKind> input, bool allowBrace, bool allowParen)
+    private static bool HasGenericArgList(TokenList<TokenKind> input, bool allowBrace, bool allowParen, bool allowDot = false)
     {
         var first = input.ConsumeToken();
         if (!first.HasValue || first.Value.Kind != TokenKind.Less)
@@ -781,7 +812,8 @@ public static class LumenParser
                             return false;
                         return TryPeek(cursor, out var after)
                             && ((allowParen && after.Kind == TokenKind.LeftParen)
-                                || (allowBrace && after.Kind == TokenKind.LeftBrace));
+                                || (allowBrace && after.Kind == TokenKind.LeftBrace)
+                                || (allowDot && after.Kind == TokenKind.Dot));
                     }
                     continue;
                 }
@@ -900,7 +932,7 @@ public static class LumenParser
             return TokenListParserResult.Value(callExpr, input, paren.Remainder);
         }
 
-        if (HasGenericArgList(cursor, allowBrace: true, allowParen: true))
+        if (HasGenericArgList(cursor, allowBrace: true, allowParen: true, allowDot: true))
         {
             var typeArgs = GenericArgs(cursor);
             if (typeArgs.HasValue)
@@ -925,6 +957,14 @@ public static class LumenParser
                         ? new CallExpression(firstName, allArgs, Cover(firstSpan, paren.Value.End))
                         : new MethodCallExpression(new NameExpression(firstName, firstSpan), secondName, allArgs, Cover(firstSpan, paren.Value.End));
                     return TokenListParserResult.Value(callExpr, input, paren.Remainder);
+                }
+
+                if (TryPeekKind(typeArgs.Remainder, TokenKind.Dot))
+                {
+                    var fullSpan = Cover(firstSpan, typeArgs.Value.End);
+                    return TokenListParserResult.Value<TokenKind, Expression>(
+                        new TypeExpression(new CallTypeSyntax(qualifiedName, typeArgs.Value.Arguments, fullSpan), fullSpan),
+                        input, typeArgs.Remainder);
                 }
             }
         }

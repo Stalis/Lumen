@@ -24,7 +24,8 @@ public sealed record TypedFunction(
     TextSpan Span,
     bool IsComptime = false,
     bool HasSelf = false,
-    string? FilePath = null);
+    string? FilePath = null,
+    bool MovesSelf = false);
 
 public abstract record TypedStatement(TextSpan Span);
 
@@ -96,7 +97,8 @@ public sealed record TypedCall(
     IReadOnlyList<TypedExpression> Arguments,
     LumenType Type,
     TextSpan Span,
-    bool HasSelf = false) : TypedExpression(Type, Span);
+    bool HasSelf = false,
+    bool MovesSelf = false) : TypedExpression(Type, Span);
 
 public sealed record TypedInterfaceConvert(TypedExpression Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 

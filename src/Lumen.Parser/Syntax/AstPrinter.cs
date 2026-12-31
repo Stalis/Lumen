@@ -50,7 +50,7 @@ public static class AstPrinter
             "(struct"
             + (e.Implements is { Count: > 0 } ? $" (implements {string.Join(" ", e.Implements.Select(i => i.Name))})" : "")
             + string.Concat(e.Fields.Select(f => $" (field {f.Name}:{FormatType(f.Type)})"))
-            + string.Concat(e.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{Print(m.Function)})")) + ")",
+            + string.Concat(e.Methods.Select(m => $" ({(m.IsPublic ? "pub " : "")}{(m.IsConst ? "const " : "")}{(m.IsStatic ? "static " : "")}{(m.MovesSelf ? "move-self " : "")}{Print(m.Function)})")) + ")",
         InterfaceTypeExpression e =>
             "(interface" + string.Concat(e.Methods.Select(m => " " + Print(m))) + ")",
         ErrorSetTypeExpression e =>

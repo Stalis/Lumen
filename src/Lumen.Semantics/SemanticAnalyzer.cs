@@ -95,14 +95,16 @@ public static class SemanticAnalyzer
         LumenType? ConstructorType = null,
         IReadOnlyDictionary<string, ComptimeValue>? ComptimeEnv = null,
         bool IsComptime = false,
-        HashSet<int>? InferredBorrowParams = null);
+        HashSet<int>? InferredBorrowParams = null,
+        bool MovesSelf = false);
 
     private sealed record GenericFunctionTemplate(
         string Name,
         FunctionDeclaration Declaration,
         LumenType? SelfType,
         bool IsConst,
-        IReadOnlyDictionary<string, ComptimeValue>? BaseEnv);
+        IReadOnlyDictionary<string, ComptimeValue>? BaseEnv,
+        bool MovesSelf = false);
 
     public static AnalysisResult Analyze(
         ProgramSyntax program,
@@ -234,6 +236,8 @@ public static class SemanticAnalyzer
                         Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span, filePath: currentFilePath);
                     if (method.IsConst && (method.IsStatic || function.Name == "construct"))
                         Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span, filePath: currentFilePath);
+                    if (method.MovesSelf && (method.IsStatic || method.IsConst || isConstructor || function.Name == "deinit"))
+                        Report(diagnostics, InvalidDestructor, "'move self' is only allowed on non-static, non-const instance methods.", method.Span, filePath: currentFilePath);
                     if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
                         Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span, filePath: currentFilePath);
                     if (info.Methods.ContainsKey(function.Name))
@@ -251,8 +255,8 @@ public static class SemanticAnalyzer
                             continue;
                         }
                         genericMethods[qualified] = new GenericFunctionTemplate(
-                            qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env);
-                        info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst);
+                            qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env, method.MovesSelf);
+                        info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst, method.MovesSelf);
                         continue;
                     }
 
@@ -266,9 +270,9 @@ public static class SemanticAnalyzer
                     var signature = new Signature(
                         ordered.Count, qualified, function, parameterTypes, returnType,
                         method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
-                        isConstructor ? info.Type : null, env);
+                        isConstructor ? info.Type : null, env, MovesSelf: method.MovesSelf);
                     var methodIndex = AddSignature(signature);
-                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst);
+                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst, method.MovesSelf);
                 }
             }
             finally
@@ -516,7 +520,7 @@ public static class SemanticAnalyzer
                 var syntheticDecl = template.Declaration with { Name = canonicalName, Parameters = runtimeParams };
                 var newSig = new Signature(
                     ordered.Count, canonicalName, syntheticDecl, resolvedParams, resolvedReturn,
-                    template.SelfType, template.IsConst, null, instanceEnv);
+                    template.SelfType, template.IsConst, null, instanceEnv, MovesSelf: template.MovesSelf);
                 var idx = AddSignature(newSig);
                 newSig = ordered[idx];
                 genericInstances[cacheKey] = newSig;
@@ -595,7 +599,7 @@ public static class SemanticAnalyzer
                 if (signature.SelfType is { } selfType)
                 {
                     parameters.Add(new TypedParameter("self", selfType));
-                    analyzer.DeclareSelf(selfType);
+                    analyzer.DeclareSelf(selfType, signature.MovesSelf);
                 }
 
                 for (var i = 0; i < declaration.Parameters.Count; i++)
@@ -653,7 +657,7 @@ public static class SemanticAnalyzer
                 if (signature.ConstructorType is { } resultType)
                     body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
 
-                var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null, FilePath: fnFilePath);
+                var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null, FilePath: fnFilePath, MovesSelf: signature.MovesSelf);
                 compiled[fnIndex] = result;
                 return result;
             }
@@ -684,7 +688,7 @@ public static class SemanticAnalyzer
                     if (sig.SelfType is { } st) dummyParams.Add(new TypedParameter("self", st));
                     for (var p = 0; p < sig.Declaration.Parameters.Count; p++)
                         dummyParams.Add(new TypedParameter(sig.Declaration.Parameters[p].Name, sig.ParameterTypes[p]));
-                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null, FilePath: FilePathFor(sig.Name)));
+                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null, FilePath: FilePathFor(sig.Name), MovesSelf: sig.MovesSelf));
                 }
             }
             return new TypedProgram(list, []);
@@ -1324,6 +1328,7 @@ public static class SemanticAnalyzer
         private static readonly HashSet<string> EmptyLiveSet = new(StringComparer.Ordinal);
 
         private bool _hasSelf;
+        private bool _movesSelf;
         private bool _hasBorrowInScope;
         private int _loopDepth;
         private HashSet<string> _liveAfterCurrentStmt = EmptyLiveSet;
@@ -1449,54 +1454,75 @@ public static class SemanticAnalyzer
             }
             if (expr is TypedName n && _borrowOrigins.TryGetValue(n.Name, out var origin))
                 return [origin];
-            if (expr is TypedCall call && call.Type.IsBorrow)
+            if (expr is TypedWrapOk { Value: { } wrapped } && expr.Type.IsBorrowErrorUnion)
             {
+                var isMut = expr.Type.IsMutableBorrowLike;
+                return OriginsOf(wrapped)
+                    .Select(o => o with { IsMutable = isMut })
+                    .ToList();
+            }
+            if (expr is TypedTry tryExpr && tryExpr.Type.IsBorrow)
+                return OriginsOf(tryExpr.Operand);
+            if (expr is TypedCatch catchExpr && catchExpr.Type.IsBorrowLike)
+            {
+                var isMut = catchExpr.Type.IsMutableBorrowLike;
+                var origins = new List<BorrowOrigin>();
+                foreach (var o in OriginsOf(catchExpr.Target))
+                    origins.Add(o with { IsMutable = isMut });
+                foreach (var o in OriginsOf(catchExpr.Fallback))
+                    origins.Add(o with { IsMutable = isMut });
+                return origins;
+            }
+            if (expr is TypedCall call && call.Type.IsBorrowLike)
+            {
+                var isMut = call.Type.IsMutableBorrowLike;
                 var origins = new List<BorrowOrigin>();
                 var startIdx = 0;
                 if (call.HasSelf && call.Arguments.Count > 0)
                 {
                     startIdx = 1;
                     var receiver = call.Arguments[0];
-                    var recOrigins = receiver.Type.IsBorrow ? OriginsOf(receiver) : [];
+                    var recOrigins = receiver.Type.IsBorrowLike ? OriginsOf(receiver) : [];
                     if (recOrigins.Count > 0)
                     {
                         foreach (var ro in recOrigins)
-                            origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, call.Type.IsMutable));
+                            origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
                     }
-                    else if (ReceiverOriginOf(receiver, call.Type.IsMutable) is { } ro)
+                    else if (ReceiverOriginOf(receiver, isMut) is { } ro)
                     {
-                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, call.Type.IsMutable));
+                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
                     }
                 }
                 for (var i = startIdx; i < call.Arguments.Count; i++)
                 {
                     var arg = call.Arguments[i];
-                    if (!arg.Type.IsBorrow)
+                    if (!arg.Type.IsBorrowLike)
                         continue;
                     foreach (var ao in OriginsOf(arg))
-                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, call.Type.IsMutable));
+                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, isMut));
                 }
                 return origins;
             }
-            if (expr is TypedInterfaceCall ic && ic.Type.IsBorrow)
+            if (expr is TypedInterfaceCall ic && ic.Type.IsBorrowLike)
             {
+                var isMut = ic.Type.IsMutableBorrowLike;
                 var origins = new List<BorrowOrigin>();
-                var recOrigins = ic.Receiver.Type.IsBorrow ? OriginsOf(ic.Receiver) : [];
+                var recOrigins = ic.Receiver.Type.IsBorrowLike ? OriginsOf(ic.Receiver) : [];
                 if (recOrigins.Count > 0)
                 {
                     foreach (var ro in recOrigins)
-                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, ic.Type.IsMutable));
+                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
                 }
-                else if (ReceiverOriginOf(ic.Receiver, ic.Type.IsMutable) is { } ro)
+                else if (ReceiverOriginOf(ic.Receiver, isMut) is { } ro)
                 {
-                    origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, ic.Type.IsMutable));
+                    origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
                 }
                 foreach (var arg in ic.Arguments)
                 {
-                    if (!arg.Type.IsBorrow)
+                    if (!arg.Type.IsBorrowLike)
                         continue;
                     foreach (var ao in OriginsOf(arg))
-                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, ic.Type.IsMutable));
+                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, isMut));
                 }
                 return origins;
             }
@@ -1590,9 +1616,17 @@ public static class SemanticAnalyzer
             return merged;
         }
 
+        private static TypedName? MutableBorrowSourceName(TypedExpression expr) => expr switch
+        {
+            TypedName src when src.Type.IsMutableBorrowLike => src,
+            TypedWrapOk { Value: TypedName src } when src.Type.IsMutableBorrowLike => src,
+            TypedTry { Operand: TypedName src } when src.Type.IsMutableBorrowLike => src,
+            _ => null,
+        };
+
         private void ConsumeBorrow(string newVar, TypedExpression init, bool? targetIsMutable = null)
         {
-            if (init is TypedName src && init.Type is { IsBorrow: true, IsMutable: true } && src.Name != newVar)
+            if (MutableBorrowSourceName(init) is { } src && src.Name != newVar)
             {
                 if (_moved.Contains(src.Name))
                     return;
@@ -1602,7 +1636,7 @@ public static class SemanticAnalyzer
                     return;
                 }
                 var isMutable = targetIsMutable ?? true;
-                // Moving a &mut borrow transfers exclusivity (or narrows to &T) from src to newVar.
+                // Moving a &mut borrow (or !&mut T) transfers exclusivity (or narrows to &T) from src to newVar.
                 for (var idx = 0; idx < _activeBorrows.Count; idx++)
                 {
                     if (_activeBorrows[idx].BorrowVar == src.Name)
@@ -1638,7 +1672,7 @@ public static class SemanticAnalyzer
                     Error(BorrowError, $"Cannot move '{name.Name}' while it is borrowed.", name.Span, BorrowLabels(active));
                     return;
                 }
-                if (name.Name == "self" && _hasSelf)
+                if (name.Name == "self" && _hasSelf && !_movesSelf)
                 {
                     Error(CannotMove, "Cannot move out of 'self'.", name.Span);
                     return;
@@ -1661,10 +1695,10 @@ public static class SemanticAnalyzer
         {
             if (!_scope.TryAdd(name, type))
                 return false;
-            if (type.IsBorrow)
+            if (type.IsBorrowLike)
             {
                 _varDepth[name] = -1;
-                _borrowOrigins[name] = new BorrowOrigin(name, null, -1, type.IsMutable);
+                _borrowOrigins[name] = new BorrowOrigin(name, null, -1, type.IsMutableBorrowLike);
                 _hasBorrowInScope = true;
             }
             else
@@ -1674,11 +1708,12 @@ public static class SemanticAnalyzer
             return true;
         }
 
-        public void DeclareSelf(LumenType type)
+        public void DeclareSelf(LumenType type, bool movesSelf = false)
         {
             _scope["self"] = type;
-            _varDepth["self"] = -1;
+            _varDepth["self"] = movesSelf ? 0 : -1;
             _hasSelf = true;
+            _movesSelf = movesSelf;
         }
 
         private void Error(
@@ -1704,7 +1739,7 @@ public static class SemanticAnalyzer
         {
             var value = Coerce(Infer(expression, allowVoid: false), returnType);
             ConsumeValue(value);
-            if (value.Type.IsBorrow && OriginOf(value) is { TargetScopeDepth: >= 0 })
+            if (value.Type.IsBorrowLike && OriginOf(value) is { TargetScopeDepth: >= 0 })
                 Error(BorrowError, "Cannot return a borrow to a local variable.", expression.Span,
                     hint: "return an owned value or wrap it in 'shared(...)' instead");
             return new TypedReturn(value, expression.Span);
@@ -1784,18 +1819,18 @@ public static class SemanticAnalyzer
                 _moved.Remove(let.Name);
                 _movedSpans.Remove(let.Name);
                 ConsumeValue(init);
-                if (type.IsBorrow)
+                if (type.IsBorrowLike)
                 {
                     _hasBorrowInScope = true;
-                    if (init is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(let.Name, init, type.IsMutable);
+                    if (MutableBorrowSourceName(init) is not null)
+                        ConsumeBorrow(let.Name, init, type.IsMutableBorrowLike);
                     else if (OriginsOf(init) is { Count: > 0 } origins)
                     {
                         var deepest = DeepestOrigin(origins);
                         if (deepest.TargetScopeDepth > CurrentDepth)
                             Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{deepest.TargetRoot}'.", let.Span);
                         else
-                            RecordBorrows(let.Name, init, origins, type.IsMutable);
+                            RecordBorrows(let.Name, init, origins, type.IsMutableBorrowLike);
                     }
                 }
                 if (_blockLocals.TryPeek(out var added))
@@ -1829,7 +1864,7 @@ public static class SemanticAnalyzer
             finally { _inPlaceExpr = savedInPlace; }
 
             List<ActiveBorrow>? temporarilyReleased = null;
-            if (isPlainNameTarget && target is TypedName borrowLhs && target.Type.IsBorrow
+            if (isPlainNameTarget && target is TypedName borrowLhs && target.Type.IsBorrowLike
                 && !NllLiveness.CollectExpressionVars(assign.Value).Contains(borrowLhs.Name))
             {
                 temporarilyReleased = _activeBorrows.Where(b => b.BorrowVar == borrowLhs.Name).ToList();
@@ -1873,7 +1908,7 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            if (target is TypedName targetLocal && !target.Type.IsBorrow && FindActiveBorrow(targetLocal.Name) is { } activeReassign)
+            if (target is TypedName targetLocal && !target.Type.IsBorrowLike && FindActiveBorrow(targetLocal.Name) is { } activeReassign)
             {
                 RestoreTemporaryRelease();
                 Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span, BorrowLabels(activeReassign));
@@ -1917,7 +1952,7 @@ public static class SemanticAnalyzer
             if (assign.Operator is null)
             {
                 ConsumeValue(coerced);
-                if (target.Type.IsBorrow && target is TypedName borrowTarget
+                if (target.Type.IsBorrowLike && target is TypedName borrowTarget
                     && !(coerced is TypedName selfBorrow && selfBorrow.Name == borrowTarget.Name)
                     && OriginsOf(coerced) is { Count: > 0 } origins)
                 {
@@ -1930,10 +1965,10 @@ public static class SemanticAnalyzer
                         return null;
                     }
                     RemoveBorrowsFor(borrowTarget.Name);
-                    if (coerced is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(borrowTarget.Name, coerced, target.Type.IsMutable);
+                    if (MutableBorrowSourceName(coerced) is not null)
+                        ConsumeBorrow(borrowTarget.Name, coerced, target.Type.IsMutableBorrowLike);
                     else
-                        RecordBorrows(borrowTarget.Name, coerced, origins, target.Type.IsMutable);
+                        RecordBorrows(borrowTarget.Name, coerced, origins, target.Type.IsMutableBorrowLike);
                 }
                 if (target is TypedName lhsName)
                 {
@@ -1976,7 +2011,7 @@ public static class SemanticAnalyzer
             if (coercedReturn is not null)
             {
                 ConsumeValue(coercedReturn);
-                if (coercedReturn.Type.IsBorrow && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
+                if (coercedReturn.Type.IsBorrowLike && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
                 {
                     Error(BorrowError, "Cannot return a borrow to a local variable.", ret.Span,
                         hint: "return an owned value or wrap it in 'shared(...)' instead");
@@ -2876,7 +2911,7 @@ public static class SemanticAnalyzer
 
             return arguments.Any(a => a is TypedError)
                 ? new TypedError(span)
-                : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null);
+                : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null, signature.MovesSelf);
         }
 
         private TypedExpression AnalyzeTestBuiltin(CallExpression call, bool allowVoid)
@@ -3156,41 +3191,58 @@ public static class SemanticAnalyzer
             return fieldExpr;
         }
 
+        private TypedExpression StaticMethodCall(StructInfo staticInfo, MethodCallExpression call, bool allowVoid)
+        {
+            if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
+            {
+                Error(UnknownMethod, $"Type '{staticInfo.Name}' has no method '{call.Method}'.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (!staticMethod.IsStatic)
+            {
+                Error(StaticMisuse, $"'{staticInfo.Name}.{call.Method}' is an instance method and needs a value.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            var staticQualified = $"{staticInfo.Name}.{call.Method}";
+            if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(staticQualified, out var genStatic))
+            {
+                var instantiated = instantiateGeneric(genStatic, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                if (instantiated is null)
+                    return new TypedError(call.Span);
+                return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
+            }
+
+            if (current is not null)
+                enqueueCompile?.Invoke(signatures[staticQualified].Index);
+            return FinishCall(
+                signatures[staticQualified], staticQualified,
+                call.Arguments, receiver: null, call.Span, allowVoid);
+        }
+
         private TypedExpression MethodCall(MethodCallExpression call, bool allowVoid)
         {
-            // 'Type.method(...)' where Type is not shadowed by a variable is a static call.
+            // 'Type.method(...)' or 'Generic<Args>.method(...)' where Type is not shadowed by a variable is a static/constructor call.
             // In comptime, fall through to type metadata if the struct does not define the method itself.
             if (call.Target is NameExpression typeName
                 && !_scope.ContainsKey(typeName.Name)
                 && structs.TryGetValue(typeName.Name, out var staticInfo)
                 && !(isComptime && !staticInfo.Methods.ContainsKey(call.Method) && TypeMetadata.TryGetMethod(call.Method, out _, out _)))
             {
-                if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
-                {
-                    Error(UnknownMethod, $"Type '{staticInfo.Name}' has no method '{call.Method}'.", call.Span);
+                return StaticMethodCall(staticInfo, call, allowVoid);
+            }
+
+            if (call.Target is TypeExpression targetTypeExpr)
+            {
+                var resolvedTarget = comptime.ResolveType(targetTypeExpr.Type, comptimeEnv);
+                if (resolvedTarget.Kind == TypeKind.Error)
                     return new TypedError(call.Span);
-                }
-
-                if (!staticMethod.IsStatic)
+                if (resolvedTarget.Struct is { } genericStaticInfo
+                    && !(isComptime && !genericStaticInfo.Methods.ContainsKey(call.Method) && TypeMetadata.TryGetMethod(call.Method, out _, out _)))
                 {
-                    Error(StaticMisuse, $"'{staticInfo.Name}.{call.Method}' is an instance method and needs a value.", call.Span);
-                    return new TypedError(call.Span);
+                    return StaticMethodCall(genericStaticInfo, call, allowVoid);
                 }
-
-                var staticQualified = $"{staticInfo.Name}.{call.Method}";
-                if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(staticQualified, out var genStatic))
-                {
-                    var instantiated = instantiateGeneric(genStatic, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
-                    if (instantiated is null)
-                        return new TypedError(call.Span);
-                    return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
-                }
-
-                if (current is not null)
-                    enqueueCompile?.Invoke(signatures[staticQualified].Index);
-                return FinishCall(
-                    signatures[staticQualified], staticQualified,
-                    call.Arguments, receiver: null, call.Span, allowVoid);
             }
 
             var target = Infer(call.Target, allowVoid: false);
@@ -3300,37 +3352,49 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (!method.IsConst && IsThroughReadOnlyBorrow(target))
+            if (method.MovesSelf)
             {
-                Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span,
-                    hint: "use '&mut' to allow calling mutating methods");
-                return new TypedError(call.Span);
+                if (target.Type.IsBorrow || target.Type.IsShared)
+                {
+                    Error(CannotMove, $"Cannot call consuming method '{call.Method}' on a borrowed or shared value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                ConsumeValue(target, reportIfMoved: true);
             }
-
-            if (!method.IsConst && PathOf(target) is { } receiverPath && HasActiveBorrow(receiverPath.Root, receiverPath.FieldPath))
+            else
             {
-                Error(BorrowViolation, $"Cannot call a non-const method on '{receiverPath.Root}' while it is borrowed.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (!method.IsConst && IsThroughReadOnlyBorrow(target))
+                {
+                    Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span,
+                        hint: "use '&mut' to allow calling mutating methods");
+                    return new TypedError(call.Span);
+                }
 
-            if (method.IsConst && !target.Type.IsBorrow && PathOf(target) is { } constReceiverPath && HasActiveBorrow(constReceiverPath.Root, constReceiverPath.FieldPath, mutableOnly: true))
-            {
-                Error(BorrowViolation, $"Cannot call a method on '{constReceiverPath.Root}' while it is mutably borrowed.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (!method.IsConst && PathOf(target) is { } receiverPath && HasActiveBorrow(receiverPath.Root, receiverPath.FieldPath))
+                {
+                    Error(BorrowViolation, $"Cannot call a non-const method on '{receiverPath.Root}' while it is borrowed.", call.Span);
+                    return new TypedError(call.Span);
+                }
 
-            if (isConst && IsOnSelf(target) && !method.IsConst)
-            {
-                Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (method.IsConst && !target.Type.IsBorrow && PathOf(target) is { } constReceiverPath && HasActiveBorrow(constReceiverPath.Root, constReceiverPath.FieldPath, mutableOnly: true))
+                {
+                    Error(BorrowViolation, $"Cannot call a method on '{constReceiverPath.Root}' while it is mutably borrowed.", call.Span);
+                    return new TypedError(call.Span);
+                }
 
-            // Non-const receivers are passed by reference and must be addressable places.
-            // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-            if (!target.Type.IsBorrow && !target.Type.IsShared && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
-            {
-                Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
-                return new TypedError(call.Span);
+                if (isConst && IsOnSelf(target) && !method.IsConst)
+                {
+                    Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                // Non-const receivers are passed by reference and must be addressable places.
+                // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
+                if (!target.Type.IsBorrow && !target.Type.IsShared && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
+                {
+                    Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
+                    return new TypedError(call.Span);
+                }
             }
 
             var methodQualified = $"{info.Name}.{call.Method}";
@@ -3556,11 +3620,6 @@ public static class SemanticAnalyzer
 
             if (target.IsErrorUnion)
             {
-                if (target.PayloadType!.IsBorrow)
-                {
-                    Error(StructNotSupported, $"Error unions cannot hold '{target.PayloadType}'.", expression.Span);
-                    return new TypedError(expression.Span);
-                }
                 if (expression is TypedErrorTag errorTag)
                 {
                     if (target.ErrorSet is { } targetSet)
@@ -3581,7 +3640,11 @@ public static class SemanticAnalyzer
                     return errorValue with { Type = target };
                 if (expression.Type == target)
                     return expression;
-                if (expression.Type.IsErrorUnion && expression.Type.PayloadType == target.PayloadType)
+                if (expression.Type.IsErrorUnion
+                    && (expression.Type.PayloadType == target.PayloadType
+                        || (expression.Type.PayloadType is { IsBorrow: true, IsMutable: true } srcMutBorrow
+                            && target.PayloadType is { IsBorrow: true, IsMutable: false } dstRoBorrow
+                            && srcMutBorrow.InnerType == dstRoBorrow.InnerType)))
                 {
                     if (target.ErrorSet is null
                         || (expression.Type.ErrorSet is { } sourceSet && sourceSet.Tags.IsSubsetOf(target.ErrorSet.Tags)))

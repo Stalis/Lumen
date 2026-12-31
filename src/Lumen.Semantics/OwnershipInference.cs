@@ -299,7 +299,9 @@ internal static class OwnershipInference
                                     var targetType = TargetStructType(mc.Target, rType);
                                     if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
                                     {
-                                        if (!method.IsConst)
+                                        if (method.MovesSelf)
+                                            Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via 'move self' method '{mc.Method}'");
+                                        else if (!method.IsConst)
                                             Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via non-const method '{mc.Method}'");
                                         methodCallee = method.FunctionIndex;
                                     }

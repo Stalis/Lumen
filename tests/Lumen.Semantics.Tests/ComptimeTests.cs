@@ -198,8 +198,8 @@ public class ComptimeTests
     [InlineData("fn f(x: [2]&i32) {}", SemanticAnalyzer.StructNotSupported)]
     [InlineData("fn f(x: shared void) {}", SemanticAnalyzer.UnknownType)]
     [InlineData("fn f(x: weak void) {}", SemanticAnalyzer.UnknownType)]
-    [InlineData("fn f(x: !&i32) {}", SemanticAnalyzer.StructNotSupported)]
-    [InlineData("fn f(x: !&mut i32) {}", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("const S = struct { x: !&i32 }", SemanticAnalyzer.StructNotSupported)]
+    [InlineData("const A = [2]!&mut i32", SemanticAnalyzer.StructNotSupported)]
     [InlineData("const Foo = struct {}\nfn Foo() {}", SemanticAnalyzer.DuplicateName)]
     public void RejectsInvalidComptimeResolvedTypesAndTypeFunctionCollisions(string source, string code) =>
         Assert.Contains(code, Analyze.Codes(source));
