@@ -58,16 +58,16 @@ public static class OwnershipPrinter
 internal static class OwnershipInference
 {
     internal sealed record ParamCandidate(
-        int SignatureIndex,
         string FunctionName,
         FunctionDeclaration Declaration,
         IReadOnlyList<LumenType> DeclaredParameterTypes,
-        LumenType? SelfType,
         Dictionary<string, int> NameToSignatureIndex,
         IReadOnlyDictionary<string, StructInfo> Structs);
 
     public static (OwnershipMode[][] Modes, bool[][] IsInferred, List<OwnershipDecision> Decisions) Infer(
-        IReadOnlyList<ParamCandidate> candidates)
+        IReadOnlyList<ParamCandidate> candidates,
+        IReadOnlyDictionary<int, OwnershipMode[]>? knownModes = null,
+        int candidateIndexOffset = 0)
     {
         var count = candidates.Count;
         var modes = new OwnershipMode[count][];
@@ -198,10 +198,19 @@ internal static class OwnershipInference
 
                 void ScanCallArgs(int? calleeIdx, IReadOnlyList<Expression> args)
                 {
+                    OwnershipMode[]? calleeModes = null;
+                    if (calleeIdx is { } ci && ci >= 0)
+                    {
+                        var localIdx = ci - candidateIndexOffset;
+                        if (localIdx >= 0 && localIdx < modes.Length)
+                            calleeModes = modes[localIdx];
+                        else if (knownModes is not null && knownModes.TryGetValue(ci, out var extModes))
+                            calleeModes = extModes;
+                    }
                     for (var a = 0; a < args.Count; a++)
                     {
-                        var argMode = calleeIdx is { } ci && a < modes[ci].Length
-                            ? modes[ci][a]
+                        var argMode = calleeModes is not null && a < calleeModes.Length
+                            ? calleeModes[a]
                             : OwnershipMode.Owned;
                         if (args[a] is NameExpression argName && paramIndexByName.ContainsKey(argName.Name))
                         {
@@ -388,17 +397,22 @@ internal static class OwnershipInference
 /// </summary>
 internal static class NllLiveness
 {
-    public static HashSet<string> LiveAfter(
+    public static HashSet<string>[] ComputeLiveAfterAll(
         IReadOnlyList<Statement> statements,
-        int startIndex,
-        HashSet<string>? liveAfterBlock)
+        IReadOnlySet<string>? liveAfterBlock)
     {
+        var result = new HashSet<string>[statements.Count];
+        if (statements.Count == 0)
+            return result;
         var live = liveAfterBlock is null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(liveAfterBlock, StringComparer.Ordinal);
-        for (var i = statements.Count - 1; i >= startIndex; i--)
+        for (var i = statements.Count - 1; i >= 0; i--)
+        {
+            result[i] = new HashSet<string>(live, StringComparer.Ordinal);
             UpdateForStatement(statements[i], live);
-        return live;
+        }
+        return result;
     }
 
     public static HashSet<string> CollectStatementVars(Statement? statement)

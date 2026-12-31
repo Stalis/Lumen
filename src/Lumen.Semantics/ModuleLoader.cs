@@ -34,7 +34,6 @@ public static class ModuleLoader
         public Dictionary<string, string> ImportedSymbols { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, LoadedModule> ImportedNamespaces { get; } = new(StringComparer.Ordinal);
         public bool HasStdMath { get; set; }
-        public bool Linked { get; set; }
         public LoadedModule? Companion { get; set; }
         public LoadedModule? WhiteboxCompanion { get; set; }
     }
@@ -694,6 +693,11 @@ public static class ModuleLoader
                     }).ToArray();
                     var mRet = fn.ReturnType is null ? null : RewriteType(fn.ReturnType, module, stLocals);
                     var mInits = fn.Initializers?.Select(i => i with { Value = RewriteExpr(i.Value, module, mLocals) }).ToArray();
+                    if (!m.IsStatic)
+                    {
+                        foreach (var field in st.Fields)
+                            mLocals.Add(field.Name);
+                    }
                     var mExprBody = fn.ExpressionBody is null ? null : RewriteExpr(fn.ExpressionBody, module, mLocals);
                     var mBody = RewriteBlock(fn.Body, module, mLocals);
                     return m with

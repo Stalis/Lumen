@@ -1,3 +1,4 @@
+using System.Globalization;
 using Lumen.Parser;
 using Lumen.Parser.Syntax;
 
@@ -32,14 +33,15 @@ internal sealed class ComptimeContext(
     }
     private sealed record TypeExprEntry(Expression Expr);
 
+    private const int MaxEvalDepth = 64;
+
     private readonly Dictionary<string, ComptimeValue> _cache = new(StringComparer.Ordinal);
     private readonly HashSet<string> _inProgress = new(StringComparer.Ordinal);
     private readonly List<TypeExprEntry> _typeExpressions = [];
     private readonly Stack<string> _currentCallNames = new();
+    private int _evalDepth;
 
     public bool IsComptimeFunction(string name) => comptimeFunctions.ContainsKey(name);
-
-    public FunctionDeclaration GetComptimeFunction(string name) => comptimeFunctions[name];
 
     public int EnsureComptimeSignature(string name) => ensureComptimeFunction(name, null, null);
 
@@ -89,6 +91,16 @@ internal sealed class ComptimeContext(
                 {
                     Report(SemanticAnalyzer.StructNotSupported, "Array elements cannot have interface, error union, or borrow types.", array.Element.Span);
                     element = LumenType.Error;
+                }
+                if (array.Length is IntegerLiteral intLit)
+                {
+                    if (!Int128.TryParse(intLit.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var litVal)
+                        || litVal < 0 || litVal > int.MaxValue)
+                    {
+                        Report(SemanticAnalyzer.LiteralOutOfRange, $"Array length '{intLit.Text}' is out of range.", intLit.Span);
+                        return LumenType.Error;
+                    }
+                    return element.Kind == TypeKind.Error ? LumenType.Error : LumenType.Array(element, (int)litVal);
                 }
                 var lengthValue = EvaluateValue(array.Length, env);
                 if (lengthValue is null)
@@ -219,92 +231,116 @@ internal sealed class ComptimeContext(
             return null;
         }
 
-        var calleePath = resolveSymbolFilePath?.Invoke(callee) ?? getCurrentFilePath?.Invoke();
-        var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-        var evaluatedArgs = new List<ComptimeValue>(function.Parameters.Count);
-        for (var i = 0; i < function.Parameters.Count; i++)
+        if (_evalDepth >= MaxEvalDepth)
         {
-            var parameter = function.Parameters[i];
-            LumenType paramType;
-            var prev = swapFilePath?.Invoke(calleePath);
-            try
-            {
-                paramType = ResolveType(parameter.Type, paramEnv, allowMetaType: true);
-            }
-            finally
-            {
-                swapFilePath?.Invoke(prev);
-            }
-            if (paramType.Kind == TypeKind.Error)
-                return null;
-            var value = EvaluateValue(argumentExpressions[i], callerEnv, paramType);
-            if (value is null)
-                return null;
-            if (!paramEnv.TryAdd(parameter.Name, value))
-            {
-                Report(SemanticAnalyzer.DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, calleePath);
-                return null;
-            }
-            evaluatedArgs.Add(value);
-        }
-
-        var cacheKey = FormatCallKey(callee, evaluatedArgs);
-        var displayName = FormatCallName(callee, evaluatedArgs);
-
-        if (_cache.TryGetValue(cacheKey, out var cached))
-            return cached;
-
-        if (!_inProgress.Add(cacheKey))
-        {
-            Report(SemanticAnalyzer.ComptimeDepthExceeded, $"Cyclic comptime evaluation for '{displayName}'.", span);
+            Report(SemanticAnalyzer.ComptimeError, $"Comptime evaluation depth limit ({MaxEvalDepth}) exceeded while calling '{callee}'.", span);
             return null;
         }
 
-        _currentCallNames.Push(displayName);
+        _evalDepth++;
         try
         {
-            LumenType returnType;
-            if (function.ReturnType is null)
-                returnType = LumenType.Void;
-            else
+            var calleePath = resolveSymbolFilePath?.Invoke(callee) ?? getCurrentFilePath?.Invoke();
+            var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+            var evaluatedArgs = new List<ComptimeValue>(function.Parameters.Count);
+            for (var i = 0; i < function.Parameters.Count; i++)
             {
+                var parameter = function.Parameters[i];
+                LumenType paramType;
                 var prev = swapFilePath?.Invoke(calleePath);
                 try
                 {
-                    returnType = ResolveType(function.ReturnType, paramEnv, allowMetaType: true);
+                    paramType = ResolveType(parameter.Type, paramEnv, allowMetaType: true);
                 }
                 finally
                 {
                     swapFilePath?.Invoke(prev);
                 }
+                if (paramType.Kind == TypeKind.Error)
+                    return null;
+                if (SemanticAnalyzer.ContainsUnsupportedComptimeType(paramType))
+                {
+                    Report(SemanticAnalyzer.ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", parameter.Span, calleePath);
+                    return null;
+                }
+                var value = EvaluateValue(argumentExpressions[i], callerEnv, paramType);
+                if (value is null)
+                    return null;
+                if (!paramEnv.TryAdd(parameter.Name, value))
+                {
+                    Report(SemanticAnalyzer.DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, calleePath);
+                    return null;
+                }
+                evaluatedArgs.Add(value);
             }
-            if (returnType.Kind == TypeKind.Error)
-                return null;
 
-            var diagnosticsBefore = diagnostics.Count;
-            var entryIndex = ensureComptimeFunction(callee, returnType, paramEnv);
-            if (entryIndex < 0)
-                return null;
+            var cacheKey = FormatCallKey(callee, evaluatedArgs);
+            var displayName = FormatCallName(callee, evaluatedArgs);
 
-            var program = buildProgram();
-            if (diagnostics.Count > diagnosticsBefore)
-                return null;
-            var execution = executor.Execute(program, entryIndex, evaluatedArgs, returnType, this, span);
-            if (execution.Diagnostics.Count > 0)
+            if (_cache.TryGetValue(cacheKey, out var cached))
+                return cached;
+
+            if (!_inProgress.Add(cacheKey))
             {
-                diagnostics.AddRange(execution.Diagnostics);
+                Report(SemanticAnalyzer.ComptimeDepthExceeded, $"Cyclic comptime evaluation for '{displayName}'.", span);
                 return null;
             }
-            if (execution.Value is null)
-                return null;
 
-            _cache[cacheKey] = execution.Value;
-            return execution.Value;
+            _currentCallNames.Push(displayName);
+            try
+            {
+                LumenType returnType;
+                if (function.ReturnType is null)
+                    returnType = LumenType.Void;
+                else
+                {
+                    var prev = swapFilePath?.Invoke(calleePath);
+                    try
+                    {
+                        returnType = ResolveType(function.ReturnType, paramEnv, allowMetaType: true);
+                    }
+                    finally
+                    {
+                        swapFilePath?.Invoke(prev);
+                    }
+                }
+                if (returnType.Kind == TypeKind.Error)
+                    return null;
+                if (SemanticAnalyzer.ContainsUnsupportedComptimeType(returnType))
+                {
+                    Report(SemanticAnalyzer.ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", function.ReturnType?.Span ?? span, calleePath);
+                    return null;
+                }
+
+                var diagnosticsBefore = diagnostics.Count;
+                var entryIndex = ensureComptimeFunction(callee, returnType, paramEnv);
+                if (entryIndex < 0)
+                    return null;
+
+                var program = buildProgram();
+                if (diagnostics.Count > diagnosticsBefore)
+                    return null;
+                var execution = executor.Execute(program, entryIndex, evaluatedArgs, returnType, this, span);
+                if (execution.Diagnostics.Count > 0)
+                {
+                    diagnostics.AddRange(execution.Diagnostics);
+                    return null;
+                }
+                if (execution.Value is null)
+                    return null;
+
+                _cache[cacheKey] = execution.Value;
+                return execution.Value;
+            }
+            finally
+            {
+                _currentCallNames.Pop();
+                _inProgress.Remove(cacheKey);
+            }
         }
         finally
         {
-            _currentCallNames.Pop();
-            _inProgress.Remove(cacheKey);
+            _evalDepth--;
         }
     }
 
