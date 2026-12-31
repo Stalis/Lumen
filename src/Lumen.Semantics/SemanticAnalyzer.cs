@@ -230,12 +230,13 @@ public static class SemanticAnalyzer
         }
 
         // Collect extern blocks: validate ABIs, directives, and register opaque extern types before resolving structs/functions.
+        var pendingExternValidation = new List<(ExternFunctionInfo Info, IExternSemanticsProvider Provider, TextSpan Span, string? FilePath)>();
         foreach (var block in program.Statements.OfType<ExternBlockDeclaration>())
         {
-            var blockFilePath = block.Types.FirstOrDefault() is { } firstType
-                ? FilePathFor(firstType.Name)
-                : block.Functions.FirstOrDefault() is { } firstFn
-                    ? FilePathFor(firstFn.Name)
+            var blockFilePath = block.Types.Count > 0
+                ? FilePathFor(block.Types[0].Name)
+                : block.Functions.Count > 0
+                    ? FilePathFor(block.Functions[0].Name)
                     : currentFilePath;
             var prevFilePath = SwapFilePath(blockFilePath);
             try
@@ -1241,7 +1242,7 @@ public static class SemanticAnalyzer
                         retType,
                         blockDirs,
                         HasTemplateBinding: nativeBinding.Contains('{'));
-                    provider.ValidateFunction(info, extFn.Span, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: currentFilePath));
+                    pendingExternValidation.Add((info, provider, extFn.Span, currentFilePath));
                     orderedExternFunctions.Add(info);
                     externFunctions[extFn.Name] = info;
                 }
@@ -1294,6 +1295,20 @@ public static class SemanticAnalyzer
             RegisterStructMethods(declaration.Name, info, expr.Methods, topLevelComptimeEnv);
             if (expr.Implements is { Count: > 0 })
                 pendingImplements.Add((info, expr.Implements, topLevelComptimeEnv));
+        }
+
+        // Validate extern functions after struct methods (including deinit) are registered so NeedsDrop is accurate.
+        foreach (var (info, provider, span, filePath) in pendingExternValidation)
+        {
+            var prevFilePath = SwapFilePath(filePath);
+            try
+            {
+                provider.ValidateFunction(info, span, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: currentFilePath));
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         foreach (var constant in otherConsts)

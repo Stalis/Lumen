@@ -180,4 +180,105 @@ public class ExternTests
         var extFn = Assert.Single(analyzed.Program!.ExternFunctions!);
         Assert.Equal("sin", extFn.NativeBinding);
     }
+
+    [Theory]
+    [InlineData("""
+        extern "C" {
+            bogus "x"
+            fn f()
+        }
+        """, SemanticAnalyzer.ExternError)]
+    [InlineData("""
+        extern "C" {
+            header "   "
+            fn f()
+        }
+        """, SemanticAnalyzer.ExternError)]
+    [InlineData("""
+        extern "C" {
+            type Handle = "  "
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C" {
+            fn f() as "  "
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        const Owned = struct {
+            x: i32
+            fn deinit() {}
+        }
+        extern "C" {
+            fn f(o: Owned)
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            bogus "x"
+            fn f()
+        }
+        """, SemanticAnalyzer.ExternError)]
+    [InlineData("""
+        extern "C++" {
+            std ""
+            fn f()
+        }
+        """, SemanticAnalyzer.ExternError)]
+    [InlineData("""
+        extern "C++" {
+            type Handle = ""
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f() as ""
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f(x: i32) as "foo({0"
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f(x: i32) as "foo({})"
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f(x: i32) as "foo({2})"
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f<T: type>(x: T) as "foo<{U}>({0})"
+        }
+        f<i32>(1)
+        """, SemanticAnalyzer.ExternTypeError)]
+    [InlineData("""
+        extern "C++" {
+            fn f(x: i32) as "foo({0}})"
+        }
+        """, SemanticAnalyzer.ExternTypeError)]
+    public void ExternValidationRejectsInvalidDirectivesTypesAndBindings(string source, string expectedCode)
+    {
+        var result = Analyze.Run(source);
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, d => d.Code == expectedCode);
+    }
+
+    [Fact]
+    public void CppExternAcceptsEscapedBracesInTemplateBinding()
+    {
+        const string source = """
+            extern "C++" {
+                fn make_pair(x: i32): i32 as "({{ {0} }}, 0).first"
+            }
+            let r = make_pair(42)
+            """;
+
+        var result = Analyze.Run(source);
+        Assert.True(result.Succeeded, string.Join("; ", result.Diagnostics.Select(d => d.Message)));
+    }
 }

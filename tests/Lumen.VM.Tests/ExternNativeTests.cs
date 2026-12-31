@@ -320,4 +320,99 @@ public class ExternNativeTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void CAndCppCodegenEmitForwardDeclarationsBuildOptionsAndVoidCalls()
+    {
+        const string cSource = """
+            extern "C" {
+                include_dir "inc"
+                lib_dir "lib"
+                link "foo"
+                flag "-DFOO=1"
+                fn c_noop(x: i32)
+            }
+            c_noop(7)
+            """;
+
+        var cIr = Pipeline.Lower(cSource);
+        var cEmitted = CppEmitter.Emit(cIr);
+        Assert.NotNull(cEmitted.Source);
+        Assert.Empty(cEmitted.Diagnostics);
+        Assert.Contains("extern \"C\" {", cEmitted.Source);
+        Assert.Contains("void c_noop(std::int32_t);", cEmitted.Source);
+        Assert.Contains("inc", cEmitted.BuildOptions!.IncludeDirs);
+        Assert.Contains("lib", cEmitted.BuildOptions.LibDirs);
+        Assert.Contains("foo", cEmitted.BuildOptions.Libraries);
+        Assert.Contains("-DFOO=1", cEmitted.BuildOptions.ExtraFlags);
+
+        const string cppSource = """
+            extern "C++" {
+                std "c++23"
+                header "demo.hpp"
+                include_dir "cpp_inc"
+                lib_dir "cpp_lib"
+                link "bar"
+                flag "-DBAR=1"
+                owned type Box = "DemoBox"
+                fn make_box(): Box
+                fn consume_box(move b: Box)
+                fn id<T: type>(x: T): T as "demo::id"
+            }
+            let b = make_box()
+            consume_box(b)
+            print(id<i32>(42))
+            """;
+
+        var cppIr = Pipeline.Lower(cppSource);
+        var cppEmitted = CppEmitter.Emit(cppIr);
+        Assert.NotNull(cppEmitted.Source);
+        Assert.Empty(cppEmitted.Diagnostics);
+        Assert.Contains("#include \"demo.hpp\"", cppEmitted.Source);
+        Assert.Contains("std::move(*std::exchange(", cppEmitted.Source);
+        Assert.Contains("demo::id<std::int32_t>(", cppEmitted.Source);
+        Assert.Equal("c++23", cppEmitted.BuildOptions!.CppStandard);
+        Assert.Contains("cpp_inc", cppEmitted.BuildOptions.IncludeDirs);
+        Assert.Contains("cpp_lib", cppEmitted.BuildOptions.LibDirs);
+        Assert.Contains("bar", cppEmitted.BuildOptions.Libraries);
+        Assert.Contains("-DBAR=1", cppEmitted.BuildOptions.ExtraFlags);
+    }
+
+    [Fact]
+    public void IrPrinterCoversBufferOpcodesAndComptimeValueFormatDisplay()
+    {
+        const string source = """
+            import std:mem
+            fn run(): AllocError!void {
+                let b = try allocBuffer<i32>(2)
+                b.initAt(0, 10)
+                let cap = b.capacity()
+                let v = *b.get(0)
+                print(cap)
+                print(v)
+                let taken = b.takeAt(0)
+                print(taken)
+                b.dealloc()
+            }
+            print(run())
+            """;
+
+        var ir = Pipeline.Lower(source);
+        var dump = IrPrinter.Print(ir);
+        Assert.Contains("allocbuffer", dump);
+        Assert.Contains("bufcap", dump);
+        Assert.Contains("bufinit", dump);
+        Assert.Contains("bufget", dump);
+        Assert.Contains("buftake", dump);
+        Assert.Contains("bufdealloc", dump);
+
+        Assert.Equal("42", new ComptimeValue.IntValue(42, LumenType.I32).FormatDisplay());
+        Assert.Equal("3.5", new ComptimeValue.FloatValue(3.5, LumenType.F64).FormatDisplay());
+        Assert.Equal("true", new ComptimeValue.BoolValue(true).FormatDisplay());
+        Assert.Equal("\"hi\"", new ComptimeValue.StringValue("hi").FormatDisplay());
+        Assert.Equal("ok", new ComptimeValue.ErrorUnionValue(false, null, null, LumenType.Void).FormatDisplay());
+        Assert.Equal("Boom", new ComptimeValue.ErrorUnionValue(true, null, "Boom", LumenType.Void).FormatDisplay());
+        Assert.Equal("42", new ComptimeValue.ErrorUnionValue(false, new ComptimeValue.IntValue(42, LumenType.I32), null, LumenType.I32).FormatDisplay());
+        Assert.Equal("[1, 2]", new ComptimeValue.ArrayValue(LumenType.I32, [new ComptimeValue.IntValue(1, LumenType.I32), new ComptimeValue.IntValue(2, LumenType.I32)]).FormatDisplay());
+    }
 }
