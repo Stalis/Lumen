@@ -55,6 +55,14 @@ public static class IrInterpreter
         public bool PayloadMoved { get; set; }
     }
 
+    private sealed class BufferState(int arenaIndex, bool[] initialized, LumenType elementType)
+    {
+        public int ArenaIndex { get; } = arenaIndex;
+        public bool[] Initialized { get; } = initialized;
+        public LumenType ElementType { get; } = elementType;
+        public bool Alive { get; set; } = true;
+    }
+
     private sealed class ComptimeAbort : Exception;
 
     private sealed class Runtime(
@@ -72,7 +80,9 @@ public static class IrInterpreter
         public List<bool> Alive { get; } = [];
         public HashSet<int> OwnedAllocations { get; } = [];
         public HashSet<int> OwnedSharedBlocks { get; } = [];
+        public HashSet<int> OwnedBuffers { get; } = [];
         public List<SharedControlBlock> SharedBlocks { get; } = [];
+        public List<BufferState> Buffers { get; } = [];
         public List<RefSlot> Refs { get; } = [];
         public List<InterfaceValue> Interfaces { get; } = [];
         public List<ErrorUnionValue> ErrorUnions { get; } = [];
@@ -98,7 +108,7 @@ public static class IrInterpreter
                 }
                 eu.Alive = false;
             }
-            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count + runtime.OwnedBuffers.Count;
             if (leaked > 0)
                 runtime.RecordedFailures.Add(new Diagnostic(
                     MemoryLeak,
@@ -132,7 +142,7 @@ public static class IrInterpreter
                     unhandledError = runtime.Strings[(int)eu.Value];
                 eu.Alive = false;
 
-                var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+                var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count + runtime.OwnedBuffers.Count;
                 if (leaked > 0)
                     runtime.RecordedFailures.Add(new Diagnostic(
                         MemoryLeak,
@@ -168,7 +178,7 @@ public static class IrInterpreter
             var value = returnType.Kind == TypeKind.Void ? null : Decode(runtime, rawResult, returnType);
             if (returnType.NeedsDrop)
                 UntrackReturnedOwnership(runtime, rawResult, returnType);
-            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count;
+            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count + runtime.OwnedBuffers.Count;
             if (leaked > 0)
                 return new ComptimeExecutionResult(null, [new Diagnostic(
                     MemoryLeak,
@@ -263,32 +273,9 @@ public static class IrInterpreter
                                 i.Span);
                         var callee = runtime.Program.Functions[(int)i.Constant];
                         var callArgs = BuildCallArgs(i, registers);
-                        if (runtime.ComptimeHost is not null && callee.IsComptime && !callee.Name.StartsWith('$'))
-                        {
-                            var decodedArgs = DecodeCallArgs(runtime, callee, callArgs);
-                            runtime.ComptimeHost.EnterCall(callee.Name, decodedArgs, out var cached);
-                            if (cached is not null)
-                            {
-                                registers[i.Dst.Index] = Encode(runtime, cached);
-                                break;
-                            }
-                            try
-                            {
-                                var rawResult = Execute(runtime, callee, callArgs, depth + 1);
-                                var returnType = function.RegisterTypes[i.Dst.Index];
-                                if (returnType.Kind != TypeKind.Void)
-                                    runtime.ComptimeHost.CacheResult(callee.Name, decodedArgs, Decode(runtime, rawResult, returnType));
-                                registers[i.Dst.Index] = rawResult;
-                            }
-                            finally
-                            {
-                                runtime.ComptimeHost.ExitCall();
-                            }
-                        }
-                        else
-                        {
-                            registers[i.Dst.Index] = Execute(runtime, callee, callArgs, depth + 1);
-                        }
+                        registers[i.Dst.Index] = runtime.ComptimeHost is not null && callee.IsComptime && !callee.Name.StartsWith('$')
+                            ? ExecuteComptimeCall(runtime, function, i, callee, callArgs, depth + 1)
+                            : Execute(runtime, callee, callArgs, depth + 1);
                         break;
                     case Opcode.CallInterface:
                         if (depth + 1 >= MaxCallDepth)
@@ -298,14 +285,8 @@ public static class IrInterpreter
                                 i.Span);
                         registers[i.Dst.Index] = ExecuteInterfaceCall(runtime, i, registers, depth + 1);
                         break;
-                    case Opcode.Drop:
-                        DropValue(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span, depth);
-                        break;
-                    case Opcode.StoreArena:
-                        ExecuteStoreArena(runtime, function, i, registers, depth);
-                        break;
                     default:
-                        ExecuteSimple(runtime, function, i, registers);
+                        ExecuteSimple(runtime, function, i, registers, depth);
                         break;
                 }
             }
@@ -355,10 +336,42 @@ public static class IrInterpreter
         return Execute(runtime, runtime.Program.Functions[irIndex], interfaceArgs, nextDepth);
     }
 
-    private static void ExecuteSimple(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    private static long ExecuteComptimeCall(Runtime runtime, IrFunction caller, Instruction i, IrFunction callee, long[] callArgs, int nextDepth)
+    {
+        var decodedArgs = DecodeCallArgs(runtime, callee, callArgs);
+        runtime.ComptimeHost!.EnterCall(callee.Name, decodedArgs, out var cached);
+        if (cached is not null)
+            return Encode(runtime, cached);
+        try
+        {
+            var rawResult = Execute(runtime, callee, callArgs, nextDepth);
+            var returnType = caller.RegisterTypes[i.Dst.Index];
+            if (returnType.Kind != TypeKind.Void)
+                runtime.ComptimeHost.CacheResult(callee.Name, decodedArgs, Decode(runtime, rawResult, returnType));
+            return rawResult;
+        }
+        finally
+        {
+            runtime.ComptimeHost.ExitCall();
+        }
+    }
+
+    private static void ExecuteSimple(Runtime runtime, IrFunction function, Instruction i, long[] registers, int depth)
     {
         switch (i.Opcode)
         {
+            case Opcode.Drop:
+                DropValue(runtime, registers[i.A.Index], function.RegisterTypes[i.A.Index], i.Span, depth);
+                break;
+            case Opcode.StoreArena:
+                ExecuteStoreArena(runtime, function, i, registers, depth);
+                break;
+            case Opcode.BufferDeinitAt:
+                ExecuteBufferDeinitAt(runtime, i, registers, depth);
+                break;
+            case Opcode.BufferDealloc:
+                FreeBuffer(runtime, (int)registers[i.A.Index], dropInitializedSlot: false, i.Span, depth);
+                break;
             case Opcode.LoadConst: registers[i.Dst.Index] = i.Constant; break;
             case Opcode.Copy: registers[i.Dst.Index] = registers[i.A.Index]; break;
             case Opcode.Neg:
@@ -468,6 +481,24 @@ public static class IrInterpreter
             }
             case Opcode.UpgradeWeak:
                 registers[i.Dst.Index] = ExecuteUpgradeWeak(runtime, function, i, registers);
+                break;
+            case Opcode.AllocBuffer:
+                registers[i.Dst.Index] = ExecuteAllocBuffer(runtime, function, i, registers);
+                break;
+            case Opcode.BufferCapacity:
+                registers[i.Dst.Index] = GetLiveBuffer(runtime, (int)registers[i.A.Index], i.Span).Initialized.Length;
+                break;
+            case Opcode.BufferInitAt:
+                ExecuteBufferInitAt(runtime, i, registers);
+                break;
+            case Opcode.BufferTakeAt:
+                registers[i.Dst.Index] = ExecuteBufferTakeAt(runtime, i, registers);
+                break;
+            case Opcode.BufferGet:
+                registers[i.Dst.Index] = ExecuteBufferGet(runtime, i, registers);
+                break;
+            case Opcode.UnwrapSlot:
+                registers[i.Dst.Index] = ExecuteUnwrapSlot(runtime, i, registers);
                 break;
             case Opcode.StoreRef:
             {
@@ -856,9 +887,146 @@ public static class IrInterpreter
         return runtime.SharedBlocks[handle];
     }
 
+    private static BufferState GetLiveBuffer(Runtime runtime, int handle, TextSpan span)
+    {
+        if (handle < 0 || handle >= runtime.Buffers.Count || !runtime.Buffers[handle].Alive)
+            throw Fail(runtime, MemoryError, "Use after free or double free on memory slot/buffer.", span);
+        return runtime.Buffers[handle];
+    }
+
+    private static long ExecuteAllocBuffer(Runtime runtime, IrFunction function, Instruction i, long[] registers)
+    {
+        var dstType = function.RegisterTypes[i.Dst.Index];
+        var handleType = i.Constant == 1 ? dstType.PayloadType! : dstType;
+        var elementType = handleType.InnerType!;
+        var rawCap = registers[i.A.Index];
+        if (rawCap < 0 || rawCap > int.MaxValue)
+        {
+            if (i.Constant == 1)
+            {
+                var errIdx = InternString(runtime, "AllocError.OutOfMemory");
+                runtime.ErrorUnions.Add(new ErrorUnionValue(true, errIdx, handleType));
+                return runtime.ErrorUnions.Count - 1;
+            }
+            throw Fail(runtime, MemoryError, "Invalid buffer capacity.", i.Span);
+        }
+        var capacity = (int)rawCap;
+        var arenaIndex = (int)AllocArena(runtime, new long[capacity]);
+        runtime.Buffers.Add(new BufferState(arenaIndex, new bool[capacity], elementType));
+        var bufHandle = runtime.Buffers.Count - 1;
+        runtime.OwnedBuffers.Add(bufHandle);
+        if (i.Constant == 1)
+        {
+            runtime.ErrorUnions.Add(new ErrorUnionValue(false, bufHandle, handleType));
+            return runtime.ErrorUnions.Count - 1;
+        }
+        return bufHandle;
+    }
+
+    private static void ExecuteBufferInitAt(Runtime runtime, Instruction i, long[] registers)
+    {
+        var bufHandle = (int)registers[i.A.Index];
+        var buf = GetLiveBuffer(runtime, bufHandle, i.Span);
+        var idx = CheckBounds(runtime, buf.Initialized.Length, registers[i.B.Index], i.Span);
+        if (buf.Initialized[idx])
+            throw Fail(runtime, MemoryError, "Cannot initialize an already-initialized memory slot.", i.Span);
+        var data = GetLive(runtime, buf.ArenaIndex, i.Span);
+        data[idx] = registers[i.Args![0].Index];
+        buf.Initialized[idx] = true;
+        if (i.Constant == 1)
+            registers[i.Dst.Index] = bufHandle;
+    }
+
+    private static long ExecuteBufferTakeAt(Runtime runtime, Instruction i, long[] registers)
+    {
+        var buf = GetLiveBuffer(runtime, (int)registers[i.A.Index], i.Span);
+        var idx = CheckBounds(runtime, buf.Initialized.Length, registers[i.B.Index], i.Span);
+        if (!buf.Initialized[idx])
+            throw Fail(runtime, MemoryError, "Cannot take from an uninitialized memory slot.", i.Span);
+        var data = GetLive(runtime, buf.ArenaIndex, i.Span);
+        var value = data[idx];
+        data[idx] = 0;
+        buf.Initialized[idx] = false;
+        return value;
+    }
+
+    private static void ExecuteBufferDeinitAt(Runtime runtime, Instruction i, long[] registers, int depth)
+    {
+        var bufHandle = (int)registers[i.A.Index];
+        var buf = GetLiveBuffer(runtime, bufHandle, i.Span);
+        var idx = CheckBounds(runtime, buf.Initialized.Length, registers[i.B.Index], i.Span);
+        if (!buf.Initialized[idx])
+            throw Fail(runtime, MemoryError, "Cannot deinitialize an uninitialized memory slot.", i.Span);
+        var data = GetLive(runtime, buf.ArenaIndex, i.Span);
+        var value = data[idx];
+        data[idx] = 0;
+        buf.Initialized[idx] = false;
+        if (buf.ElementType.NeedsDrop)
+            DropValue(runtime, value, buf.ElementType, i.Span, depth);
+        if (i.Constant == 1)
+            registers[i.Dst.Index] = bufHandle;
+    }
+
+    private static long ExecuteBufferGet(Runtime runtime, Instruction i, long[] registers)
+    {
+        var buf = GetLiveBuffer(runtime, (int)registers[i.A.Index], i.Span);
+        var idx = CheckBounds(runtime, buf.Initialized.Length, registers[i.B.Index], i.Span);
+        if (!buf.Initialized[idx])
+            throw Fail(runtime, MemoryError, "Cannot access an uninitialized memory slot.", i.Span);
+        if (buf.ElementType.IsStruct || buf.ElementType.IsArray)
+            return GetLive(runtime, buf.ArenaIndex, i.Span)[idx];
+        runtime.Refs.Add(new RefSlot(buf.ArenaIndex, idx));
+        return runtime.Refs.Count - 1;
+    }
+
+    private static long ExecuteUnwrapSlot(Runtime runtime, Instruction i, long[] registers)
+    {
+        var buf = GetLiveBuffer(runtime, (int)registers[i.A.Index], i.Span);
+        if (buf.Initialized.Length == 0 || !buf.Initialized[0])
+            throw Fail(runtime, MemoryError, "Use of uninitialized memory slot.", i.Span);
+        if (buf.ElementType.IsStruct || buf.ElementType.IsArray)
+            return GetLive(runtime, buf.ArenaIndex, i.Span)[0];
+        runtime.Refs.Add(new RefSlot(buf.ArenaIndex, 0));
+        return runtime.Refs.Count - 1;
+    }
+
+    private static void FreeBuffer(Runtime runtime, int bufHandle, bool dropInitializedSlot, TextSpan span, int depth)
+    {
+        var buf = GetLiveBuffer(runtime, bufHandle, span);
+        if (dropInitializedSlot)
+        {
+            if (buf.Initialized.Length > 0 && buf.Initialized[0])
+            {
+                var data = GetLive(runtime, buf.ArenaIndex, span);
+                var val = data[0];
+                data[0] = 0;
+                buf.Initialized[0] = false;
+                if (buf.ElementType.NeedsDrop)
+                    DropValue(runtime, val, buf.ElementType, span, depth);
+            }
+        }
+        else if (buf.ElementType.NeedsDrop)
+        {
+            for (var idx = 0; idx < buf.Initialized.Length; idx++)
+            {
+                if (buf.Initialized[idx])
+                    throw Fail(runtime, MemoryLeak, "Memory buffer deallocated while owning element(s) are still initialized.", span);
+            }
+        }
+        buf.Alive = false;
+        runtime.Alive[buf.ArenaIndex] = false;
+        runtime.Arena[buf.ArenaIndex] = [];
+        runtime.OwnedBuffers.Remove(bufHandle);
+    }
+
     private static void DropValue(Runtime runtime, long raw, LumenType type, TextSpan span, int depth)
     {
         var handle = (int)raw;
+        if (type.IsMemoryHandle)
+        {
+            FreeBuffer(runtime, handle, dropInitializedSlot: type.IsSlot, span, depth);
+            return;
+        }
         if (type.IsShared)
         {
             var cb = GetLiveShared(runtime, handle, span);

@@ -92,6 +92,18 @@ public static class IrPrinter
             Opcode.Retain => $"{Dst()} = retain r{i.A.Index}",
             Opcode.UnwrapShared => $"{Dst()} = unwrapshared r{i.A.Index}",
             Opcode.UpgradeWeak => $"{Dst()} = upgradeweak r{i.A.Index}",
+            Opcode.AllocBuffer => $"{Dst()} = allocbuffer r{i.A.Index}{(i.Constant == 1 ? " (fallible)" : "")}",
+            Opcode.BufferCapacity => $"{Dst()} = bufcap r{i.A.Index}",
+            Opcode.BufferInitAt => i.Constant == 1
+                ? $"{Dst()} = bufinit r{i.A.Index}[r{i.B.Index}] = r{i.Args![0].Index}"
+                : $"bufinit r{i.A.Index}[r{i.B.Index}] = r{i.Args![0].Index}",
+            Opcode.BufferTakeAt => $"{Dst()} = buftake r{i.A.Index}[r{i.B.Index}]",
+            Opcode.BufferDeinitAt => i.Constant == 1
+                ? $"{Dst()} = bufdeinit r{i.A.Index}[r{i.B.Index}]"
+                : $"bufdeinit r{i.A.Index}[r{i.B.Index}]",
+            Opcode.BufferGet => $"{Dst()} = bufget r{i.A.Index}[r{i.B.Index}]",
+            Opcode.BufferDealloc => $"bufdealloc r{i.A.Index}",
+            Opcode.UnwrapSlot => $"{Dst()} = unwrapslot r{i.A.Index}",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
     }

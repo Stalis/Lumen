@@ -185,24 +185,38 @@ public static class SemanticAnalyzer
         }
 
         var hasMath = false;
+        var hasMem = false;
         foreach (var import in program.Statements.OfType<ImportDeclaration>())
         {
-            if (import.Module != "std" || import.Name != "math" || hasMath)
-                Report(diagnostics, InvalidImport, $"Unknown or duplicate import '{import.Module}:{import.Name}'.", import.Span);
-            else
+            if (import.Module == "std" && import.Name == "math" && !hasMath)
                 hasMath = true;
+            else if (import.Module == "std" && import.Name == "mem" && !hasMem)
+                hasMem = true;
+            else
+                Report(diagnostics, InvalidImport, $"Unknown or duplicate import '{import.Module}:{import.Name}'.", import.Span);
         }
+        ErrorSetInfo? allocErrorSet = null;
         if (hasMath)
         {
             foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name == "sqrt"))
                 Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span, filePath: FilePathFor(declaration.Name));
+        }
+        if (hasMem)
+        {
+            allocErrorSet = new ErrorSetInfo("AllocError");
+            allocErrorSet.Tags.Add("OutOfMemory");
+            if (!types.TryAdd("AllocError", allocErrorSet.Type))
+                Report(diagnostics, DuplicateName, "'AllocError' is imported and cannot be declared.", default);
+            foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name is "alloc" or "allocBuffer" or "emptyBuffer" or "AllocError" or "UninitSlot" or "Slot" or "RawBuffer"))
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is imported and cannot be declared.", declaration.Span, filePath: FilePathFor(declaration.Name));
         }
 
         // Collect comptime functions before resolving fields and signatures so type positions can call them.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => f.IsComptime))
         {
             var declFilePath = FilePathFor(declaration.Name);
-            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt"
+                || hasMem && declaration.Name is "alloc" or "allocBuffer" or "emptyBuffer" or "AllocError" or "UninitSlot" or "Slot" or "RawBuffer")
             {
                 Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span, filePath: declFilePath);
                 continue;
@@ -562,8 +576,8 @@ public static class SemanticAnalyzer
             {
                 var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
                     LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath);
-                if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet);
+                if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType, signature.MovesSelf);
                 for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
                     inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
                 var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
@@ -593,7 +607,7 @@ public static class SemanticAnalyzer
                 var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
                     signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
                     ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath);
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet);
 
                 var parameters = new List<TypedParameter>();
                 if (signature.SelfType is { } selfType)
@@ -752,7 +766,7 @@ public static class SemanticAnalyzer
             var thunkDecl = new FunctionDeclaration("$comptime", [], null, [], expression.Span, expression, IsComptime: true);
             var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, thunkDecl,
                 expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile,
-                filePath: thunkFilePath);
+                filePath: thunkFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet);
 
             TypedExpression typedExpr;
             LumenType returnType;
@@ -797,7 +811,8 @@ public static class SemanticAnalyzer
             (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal),
             getCurrentFilePath: () => currentFilePath,
             swapFilePath: SwapFilePath,
-            resolveSymbolFilePath: FilePathFor);
+            resolveSymbolFilePath: FilePathFor,
+            hasMem: hasMem);
 
         // Validate comptime function parameter declarations up front (even without call sites).
         foreach (var declaration in comptimeFunctions.Values)
@@ -1012,7 +1027,7 @@ public static class SemanticAnalyzer
             ApplyInferredBorrows(i, inferredModes[i], isInferredParam[i]);
 
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile,
-            genericFunctions: genericFunctions, genericMethods: genericMethods, instantiateGeneric: InstantiateGeneric);
+            genericFunctions: genericFunctions, genericMethods: genericMethods, instantiateGeneric: InstantiateGeneric, hasMem: hasMem, allocErrorSet: allocErrorSet);
         var topLevelStatements = program.Statements
             .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration or WhiteboxBlockDeclaration))
             .ToList();
@@ -1178,7 +1193,7 @@ public static class SemanticAnalyzer
 
     private static bool ContainsUnsupportedComptimeType(LumenType type, HashSet<StructInfo> visited)
     {
-        if (type.IsRc || type.IsBorrow || type.IsInterface)
+        if (type.IsRc || type.IsBorrow || type.IsInterface || type.IsMemoryHandle)
             return true;
         if (type.IsArray && type.ElementType is { } elem)
             return ContainsUnsupportedComptimeType(elem, visited);
@@ -1195,7 +1210,7 @@ public static class SemanticAnalyzer
 
     private static bool HasCyclicLayout(LumenType current, StructInfo root, HashSet<StructInfo> visited)
     {
-        if (current.IsRc)
+        if (current.IsRc || current.IsMemoryHandle)
             return false;
         if (current.Struct is { } s)
         {
@@ -1309,7 +1324,9 @@ public static class SemanticAnalyzer
         Dictionary<string, GenericFunctionTemplate>? genericFunctions = null,
         Dictionary<string, GenericFunctionTemplate>? genericMethods = null,
         Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null,
-        string? filePath = null)
+        string? filePath = null,
+        bool hasMem = false,
+        ErrorSetInfo? allocErrorSet = null)
     {
         private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable, TextSpan Span = default);
         private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
@@ -1415,7 +1432,7 @@ public static class SemanticAnalyzer
             TypedName n => _scope.TryGetValue(n.Name, out var t) && t.IsBorrow && !t.IsMutable,
             TypedField f => f.Target.Type.IsBorrow ? !f.Target.Type.IsMutable : IsThroughReadOnlyBorrow(f.Target),
             TypedIndex i => i.Target.Type.IsBorrow ? !i.Target.Type.IsMutable : IsThroughReadOnlyBorrow(i.Target),
-            TypedDeref d => !d.Operand.Type.IsMutable || IsThroughReadOnlyBorrow(d.Operand),
+            TypedDeref d => (d.Operand.Type.IsBorrow && !d.Operand.Type.IsMutable) || IsThroughReadOnlyBorrow(d.Operand),
             _ => false,
         };
 
@@ -1472,6 +1489,16 @@ public static class SemanticAnalyzer
                 foreach (var o in OriginsOf(catchExpr.Fallback))
                     origins.Add(o with { IsMutable = isMut });
                 return origins;
+            }
+            if (expr is TypedBufferOp { Kind: BufferOpKind.BufferGet or BufferOpKind.BufferGetMut } bufOp)
+            {
+                var isMut = bufOp.Kind == BufferOpKind.BufferGetMut;
+                var recOrigins = bufOp.Buffer.Type.IsBorrow ? OriginsOf(bufOp.Buffer) : [];
+                if (recOrigins.Count > 0)
+                    return recOrigins.Select(ro => new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut)).ToList();
+                if (ReceiverOriginOf(bufOp.Buffer, isMut) is { } ro)
+                    return [new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut)];
+                return [];
             }
             if (expr is TypedCall call && call.Type.IsBorrowLike)
             {
@@ -1894,7 +1921,7 @@ public static class SemanticAnalyzer
                 return null;
             }
 
-            if (target is TypedDeref deref && !deref.Operand.Type.IsShared && !deref.Operand.Type.IsMutable)
+            if (target is TypedDeref deref && (!deref.Operand.Type.IsShared && !deref.Operand.Type.IsSlot && !deref.Operand.Type.IsMutable || IsThroughReadOnlyBorrow(deref.Operand)))
             {
                 RestoreTemporaryRelease();
                 Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span, hint: "use '&mut' to allow mutation");
@@ -2419,7 +2446,7 @@ public static class SemanticAnalyzer
                     var capturedValues = new List<TypedExpression>();
                     foreach (var (varName, varType) in _scope)
                     {
-                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface || varType.IsBorrow || varType.IsRc)
+                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface || varType.IsBorrow || varType.IsRc || varType.IsMemoryHandle)
                             continue;
                         capturedNames.Add(varName);
                         capturedValues.Add(new TypedName(varName, varType, expression.Span));
@@ -2491,7 +2518,7 @@ public static class SemanticAnalyzer
             var operand = Infer(deref.Operand, allowVoid: false);
             if (operand is TypedError)
                 return operand;
-            if (!operand.Type.IsBorrow && !operand.Type.IsShared)
+            if (!operand.Type.IsBorrow && !operand.Type.IsShared && !operand.Type.IsSlot)
             {
                 Error(TypeMismatch, $"Cannot dereference non-borrow type '{operand.Type}'.", deref.Operand.Span);
                 return new TypedError(deref.Span);
@@ -2693,6 +2720,66 @@ public static class SemanticAnalyzer
 
         private TypedExpression Call(CallExpression call, bool allowVoid)
         {
+            if (hasMem && call.Callee is "alloc" or "allocBuffer" or "emptyBuffer")
+            {
+                if (isComptime)
+                {
+                    Error(ComptimeError, $"'{call.Callee}' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Callee == "alloc")
+                {
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'alloc' takes exactly 1 type argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    var inner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                    if (inner.Kind == TypeKind.Error)
+                        return new TypedError(call.Span);
+                    if (inner.Kind == TypeKind.Void || inner.IsBorrowLike || inner.IsInterface)
+                    {
+                        Error(StructNotSupported, $"Cannot allocate '{inner}' in 'UninitSlot'.", call.Arguments[0].Span);
+                        return new TypedError(call.Span);
+                    }
+                    return new TypedAllocSlot(LumenType.ErrorUnion(LumenType.UninitSlot(inner), allocErrorSet), call.Span);
+                }
+                if (call.Callee == "allocBuffer")
+                {
+                    if (call.Arguments.Count != 2)
+                    {
+                        Error(WrongArgumentCount, $"'allocBuffer' takes 1 type argument and 1 capacity argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    var inner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                    if (inner.Kind == TypeKind.Error)
+                        return new TypedError(call.Span);
+                    if (inner.Kind == TypeKind.Void || inner.IsBorrowLike || inner.IsInterface)
+                    {
+                        Error(StructNotSupported, $"Cannot allocate '{inner}' in 'RawBuffer'.", call.Arguments[0].Span);
+                        return new TypedError(call.Span);
+                    }
+                    var cap = Coerce(Infer(call.Arguments[1], allowVoid: false), LumenType.Usize);
+                    if (cap is TypedError)
+                        return cap;
+                    return new TypedAllocBuffer(cap, LumenType.ErrorUnion(LumenType.RawBuffer(inner), allocErrorSet), call.Span);
+                }
+                if (call.Arguments.Count != 1)
+                {
+                    Error(WrongArgumentCount, $"'emptyBuffer' takes exactly 1 type argument, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var emptyInner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                if (emptyInner.Kind == TypeKind.Error)
+                    return new TypedError(call.Span);
+                if (emptyInner.Kind == TypeKind.Void || emptyInner.IsBorrowLike || emptyInner.IsInterface)
+                {
+                    Error(StructNotSupported, $"Cannot allocate '{emptyInner}' in 'RawBuffer'.", call.Arguments[0].Span);
+                    return new TypedError(call.Span);
+                }
+                return new TypedAllocBuffer(null, LumenType.RawBuffer(emptyInner), call.Span);
+            }
+
             if (call.Callee == "sqrt" && hasMath)
             {
                 if (call.Arguments.Count != 1)
@@ -2725,10 +2812,10 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc
-                    || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsRc || argument.Type.PayloadType.IsBorrow))
+                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc || argument.Type.IsMemoryHandle
+                    || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsRc || argument.Type.PayloadType.IsBorrow || argument.Type.PayloadType.IsMemoryHandle))
                 {
-                    Error(StructNotSupported, "Cannot print a struct, interface, borrow, or reference-counted handle.", call.Span);
+                    Error(StructNotSupported, "Cannot print a struct, interface, borrow, memory slot, or reference-counted handle.", call.Span);
                     return new TypedError(call.Span);
                 }
                 if (argument.Type.IsArray
@@ -3137,6 +3224,16 @@ public static class SemanticAnalyzer
                     call.Span);
         }
 
+        private static LumenType UnwrapAutoDerefType(LumenType type)
+        {
+            var current = type;
+            if (current.IsBorrow)
+                current = current.InnerType!;
+            if (current.IsShared || current.IsSlot)
+                current = current.InnerType!;
+            return current;
+        }
+
         private TypedExpression Member(MemberExpression member)
         {
             if (member.Target is NameExpression setName
@@ -3175,7 +3272,7 @@ public static class SemanticAnalyzer
                 return new TypedTypeQuery(target, member.Member, [], propertyType, member.Span);
             }
 
-            var structType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            var structType = UnwrapAutoDerefType(target.Type);
             var index = structType.Struct?.FieldIndex(member.Member) ?? -1;
             if (index < 0)
             {
@@ -3327,7 +3424,10 @@ public static class SemanticAnalyzer
                 return new TypedUpgradeWeak(target, LumenType.ErrorUnion(LumenType.Shared(target.Type.InnerType!)), call.Span);
             }
 
-            var targetStructType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            if (TryAnalyzeMemoryMethod(target, call, allowVoid) is { } memResult)
+                return memResult;
+
+            var targetStructType = UnwrapAutoDerefType(target.Type);
             if (targetStructType.Struct is not { } info)
             {
                 Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
@@ -3390,7 +3490,7 @@ public static class SemanticAnalyzer
 
                 // Non-const receivers are passed by reference and must be addressable places.
                 // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-                if (!target.Type.IsBorrow && !target.Type.IsShared && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
+                if (!target.Type.IsBorrow && !target.Type.IsShared && !target.Type.IsSlot && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
                 {
                     Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
                     return new TypedError(call.Span);
@@ -3499,6 +3599,225 @@ public static class SemanticAnalyzer
             }
         }
 
+        private TypedExpression? TryAnalyzeMemoryMethod(TypedExpression target, MethodCallExpression call, bool allowVoid)
+        {
+            var handleType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            if (!handleType.IsMemoryHandle)
+                return null;
+
+            var inner = handleType.InnerType!;
+
+            if (handleType.IsUninitSlot)
+            {
+                switch (call.Method)
+                {
+                    case "init":
+                        if (target.Type.IsBorrow)
+                        {
+                            Error(CannotMove, "Cannot call consuming method 'init' on a borrowed 'UninitSlot'.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (call.Arguments.Count != 1)
+                        {
+                            Error(WrongArgumentCount, $"'init' takes exactly 1 argument, got {call.Arguments.Count}.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        ConsumeValue(target, reportIfMoved: true);
+                        var initVal = Coerce(Infer(call.Arguments[0], allowVoid: false), inner);
+                        if (initVal is TypedError)
+                            return initVal;
+                        ConsumeValue(initVal, reportIfMoved: true);
+                        return new TypedBufferOp(BufferOpKind.SlotInit, target, null, initVal, LumenType.Slot(inner), call.Span);
+
+                    case "dealloc":
+                        if (target.Type.IsBorrow)
+                        {
+                            Error(CannotMove, "Cannot call consuming method 'dealloc' on a borrowed 'UninitSlot'.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (call.Arguments.Count != 0)
+                        {
+                            Error(WrongArgumentCount, $"'dealloc' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (!allowVoid)
+                        {
+                            Error(NoValue, "'dealloc' does not produce a value.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        ConsumeValue(target, reportIfMoved: true);
+                        return new TypedBufferOp(BufferOpKind.SlotDealloc, target, null, null, LumenType.Void, call.Span);
+
+                    default:
+                        Error(UnknownMethod, $"Type '{handleType}' has no method '{call.Method}'.", call.Span);
+                        return new TypedError(call.Span);
+                }
+            }
+
+            if (handleType.IsSlot)
+            {
+                if (call.Method != "deinit")
+                    return null; // Auto-deref to inner struct methods.
+                if (target.Type.IsBorrow)
+                {
+                    Error(CannotMove, "Cannot call consuming method 'deinit' on a borrowed 'Slot'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count != 0)
+                {
+                    Error(WrongArgumentCount, $"'deinit' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                ConsumeValue(target, reportIfMoved: true);
+                return new TypedBufferOp(BufferOpKind.SlotDeinit, target, null, null, LumenType.UninitSlot(inner), call.Span);
+            }
+
+            // RawBuffer<T>
+            bool CheckMutating(string methodName)
+            {
+                if (IsThroughReadOnlyBorrow(target))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' through a read-only borrow.", call.Span,
+                        hint: "use '&mut' to allow mutation");
+                    return false;
+                }
+                if (PathOf(target) is { } path && HasActiveBorrow(path.Root, path.FieldPath))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' on '{path.Root}' while it is borrowed.", call.Span);
+                    return false;
+                }
+                if (isConst && IsOnSelf(target))
+                {
+                    Error(ConstViolation, "A const method cannot modify receiver fields.", call.Span);
+                    return false;
+                }
+                return true;
+            }
+
+            bool CheckConstRead(string methodName)
+            {
+                if (!target.Type.IsBorrow && PathOf(target) is { } path && HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' on '{path.Root}' while it is mutably borrowed.", call.Span);
+                    return false;
+                }
+                return true;
+            }
+
+            switch (call.Method)
+            {
+                case "capacity":
+                    if (call.Arguments.Count != 0)
+                    {
+                        Error(WrongArgumentCount, $"'capacity' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckConstRead("capacity"))
+                        return new TypedError(call.Span);
+                    return new TypedBufferOp(BufferOpKind.BufferCapacity, target, null, null, LumenType.Usize, call.Span);
+
+                case "initAt":
+                    if (call.Arguments.Count != 2)
+                    {
+                        Error(WrongArgumentCount, $"'initAt' takes 2 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'initAt' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("initAt"))
+                        return new TypedError(call.Span);
+                    var initIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    var elemVal = Coerce(Infer(call.Arguments[1], allowVoid: false), inner);
+                    if (initIdx is TypedError || elemVal is TypedError)
+                        return new TypedError(call.Span);
+                    ConsumeValue(elemVal, reportIfMoved: true);
+                    return new TypedBufferOp(BufferOpKind.BufferInitAt, target, initIdx, elemVal, LumenType.Void, call.Span);
+
+                case "takeAt":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'takeAt' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("takeAt"))
+                        return new TypedError(call.Span);
+                    var takeIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (takeIdx is TypedError)
+                        return takeIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferTakeAt, target, takeIdx, null, inner, call.Span);
+
+                case "deinitAt":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'deinitAt' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'deinitAt' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("deinitAt"))
+                        return new TypedError(call.Span);
+                    var deinitIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (deinitIdx is TypedError)
+                        return deinitIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferDeinitAt, target, deinitIdx, null, LumenType.Void, call.Span);
+
+                case "get":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'get' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckConstRead("get"))
+                        return new TypedError(call.Span);
+                    var getIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (getIdx is TypedError)
+                        return getIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferGet, target, getIdx, null, LumenType.Borrow(inner, isMutable: false), call.Span);
+
+                case "getMut":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'getMut' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("getMut"))
+                        return new TypedError(call.Span);
+                    var getMutIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (getMutIdx is TypedError)
+                        return getMutIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferGetMut, target, getMutIdx, null, LumenType.Borrow(inner, isMutable: true), call.Span);
+
+                case "dealloc":
+                    if (target.Type.IsBorrow)
+                    {
+                        Error(CannotMove, "Cannot call consuming method 'dealloc' on a borrowed 'RawBuffer'.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (call.Arguments.Count != 0)
+                    {
+                        Error(WrongArgumentCount, $"'dealloc' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'dealloc' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    ConsumeValue(target, reportIfMoved: true);
+                    return new TypedBufferOp(BufferOpKind.BufferDealloc, target, null, null, LumenType.Void, call.Span);
+
+                default:
+                    Error(UnknownMethod, $"Type '{handleType}' has no method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+            }
+        }
+
         private TypedExpression Array(ArrayLiteral literal)
         {
             var elements = literal.Elements.Select(e => Infer(e, allowVoid: false)).ToArray();
@@ -3518,7 +3837,7 @@ public static class SemanticAnalyzer
             if (target is TypedError || index is TypedError)
                 return new TypedError(expression.Span);
 
-            var arrayType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            var arrayType = UnwrapAutoDerefType(target.Type);
             if (!arrayType.IsArray)
             {
                 Error(TypeMismatch, $"Cannot index value of type '{target.Type}'.", expression.Target.Span);

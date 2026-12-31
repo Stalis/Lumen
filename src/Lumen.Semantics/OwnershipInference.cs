@@ -269,7 +269,7 @@ internal static class OwnershipInference
                             ScanExpr(ce.Fallback, consume: consume);
                             break;
                         case CallExpression call:
-                            if (call.Callee == "print" || call.Callee == "sqrt")
+                            if (call.Callee is "print" or "sqrt" or "alloc" or "allocBuffer" or "emptyBuffer")
                             {
                                 foreach (var a in call.Arguments)
                                     ScanExpr(a, consume: false);
@@ -297,7 +297,27 @@ internal static class OwnershipInference
                                 if (RootName(mc.Target) is { } receiverRoot && paramTypesByName.TryGetValue(receiverRoot, out var rType))
                                 {
                                     var targetType = TargetStructType(mc.Target, rType);
-                                    if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
+                                    if (targetType is { IsMemoryHandle: true })
+                                    {
+                                        if (mc.Method is "init" or "deinit" or "dealloc")
+                                            Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via '{mc.Method}'");
+                                        else if (mc.Method is "initAt" or "takeAt" or "deinitAt" or "getMut")
+                                            Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via '{mc.Method}'");
+                                        else if (targetType.IsSlot && targetType.InnerType?.Struct is { } slotStruct
+                                            && slotStruct.Methods.TryGetValue(mc.Method, out var slotMethod))
+                                        {
+                                            if (slotMethod.MovesSelf)
+                                                Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via 'move self' method '{mc.Method}'");
+                                            else if (!slotMethod.IsConst)
+                                                Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via non-const method '{mc.Method}'");
+                                            methodCallee = slotMethod.FunctionIndex;
+                                        }
+                                        else if (mc.Method is not ("capacity" or "get"))
+                                        {
+                                            Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via method '{mc.Method}'");
+                                        }
+                                    }
+                                    else if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
                                     {
                                         if (method.MovesSelf)
                                             Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via 'move self' method '{mc.Method}'");
@@ -312,7 +332,15 @@ internal static class OwnershipInference
                                 }
                                 ScanExpr(mc.Target, consume: false);
                             }
-                            ScanCallArgs(methodCallee, mc.Arguments);
+                            if (mc.Method is "init" or "initAt")
+                            {
+                                foreach (var arg in mc.Arguments)
+                                    ScanExpr(arg, consume: true);
+                            }
+                            else
+                            {
+                                ScanCallArgs(methodCallee, mc.Arguments);
+                            }
                             break;
                         case StructLiteral sl:
                             foreach (var v in sl.Values)

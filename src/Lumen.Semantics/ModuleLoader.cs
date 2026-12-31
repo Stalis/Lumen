@@ -34,6 +34,7 @@ public static class ModuleLoader
         public Dictionary<string, string> ImportedSymbols { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, LoadedModule> ImportedNamespaces { get; } = new(StringComparer.Ordinal);
         public bool HasStdMath { get; set; }
+        public bool HasStdMem { get; set; }
         public LoadedModule? Companion { get; set; }
         public LoadedModule? WhiteboxCompanion { get; set; }
     }
@@ -167,7 +168,15 @@ public static class ModuleLoader
                                 module.Exports[c.Name] = mangledConst;
                             break;
                         case ImportDeclaration imp:
-                            if (imp.Module != "std" || imp.Name != "math" || module.HasStdMath)
+                            if (imp.Module == "std" && imp.Name == "math" && !module.HasStdMath)
+                            {
+                                module.HasStdMath = true;
+                            }
+                            else if (imp.Module == "std" && imp.Name == "mem" && !module.HasStdMem)
+                            {
+                                module.HasStdMem = true;
+                            }
+                            else
                             {
                                 diagnostics.Add(new Diagnostic(
                                     SemanticAnalyzer.InvalidImport,
@@ -175,10 +184,6 @@ public static class ModuleLoader
                                     DiagnosticSeverity.Error,
                                     imp.Span,
                                     FilePath: path));
-                            }
-                            else
-                            {
-                                module.HasStdMath = true;
                             }
                             break;
                     }
@@ -306,6 +311,7 @@ public static class ModuleLoader
         var declModules = new Dictionary<string, LoadedModule>(StringComparer.Ordinal);
         var entryStatements = new List<Statement>();
         var anyStdMath = entryModule.HasStdMath;
+        var anyStdMem = entryModule.HasStdMem;
 
         foreach (var module in modules.Values)
         {
@@ -375,6 +381,8 @@ public static class ModuleLoader
             var currentSym = queue.Dequeue();
             if (declModules[currentSym].HasStdMath)
                 anyStdMath = true;
+            if (declModules[currentSym].HasStdMem)
+                anyStdMem = true;
             CollectMangledRefs(mangledDecls[currentSym], Enqueue);
         }
 #pragma warning restore S2583
@@ -382,6 +390,8 @@ public static class ModuleLoader
         var linked = new List<Statement>();
         if (anyStdMath)
             linked.Add(new ImportDeclaration("std", "math", new TextSpan(0, 0)));
+        if (anyStdMem)
+            linked.Add(new ImportDeclaration("std", "mem", new TextSpan(0, 0)));
 
         foreach (var (sym, decl) in mangledDecls)
         {

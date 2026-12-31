@@ -19,7 +19,8 @@ internal sealed class ComptimeContext(
     TryResolveConstDelegate tryResolveConst,
     Func<string?>? getCurrentFilePath = null,
     Func<string?, string?>? swapFilePath = null,
-    Func<string, string?>? resolveSymbolFilePath = null) : IComptimeHost
+    Func<string, string?>? resolveSymbolFilePath = null,
+    bool hasMem = false) : IComptimeHost
 {
     public bool TryResolveConst(string name, out ComptimeValue value)
     {
@@ -159,6 +160,28 @@ internal sealed class ComptimeContext(
                     : rc.IsWeak ? LumenType.Weak(rcInner) : LumenType.Shared(rcInner);
 
             case CallTypeSyntax call:
+                if (hasMem && call.Callee is "UninitSlot" or "Slot" or "RawBuffer")
+                {
+                    if (call.Arguments.Count != 1)
+                    {
+                        Report(SemanticAnalyzer.WrongArgumentCount, $"'{call.Callee}' takes exactly 1 type argument, got {call.Arguments.Count}.", call.Span);
+                        return LumenType.Error;
+                    }
+                    var innerVal = ResolveTypeArgument(call.Arguments[0], env);
+                    if (innerVal.Kind == TypeKind.Error)
+                        return LumenType.Error;
+                    if (innerVal.Kind == TypeKind.Void || innerVal.IsBorrowLike || innerVal.IsInterface)
+                    {
+                        Report(SemanticAnalyzer.StructNotSupported, $"Cannot wrap '{innerVal}' in '{call.Callee}'.", call.Arguments[0].Span);
+                        return LumenType.Error;
+                    }
+                    return call.Callee switch
+                    {
+                        "UninitSlot" => LumenType.UninitSlot(innerVal),
+                        "Slot" => LumenType.Slot(innerVal),
+                        _ => LumenType.RawBuffer(innerVal),
+                    };
+                }
                 var evaluated = EvaluateCall(call.Callee, call.Arguments, call.Span, env);
                 if (evaluated is null)
                     return LumenType.Error;
@@ -170,6 +193,20 @@ internal sealed class ComptimeContext(
             default:
                 throw new ArgumentOutOfRangeException(nameof(syntax), syntax.GetType().Name, null);
         }
+    }
+
+    public LumenType ResolveTypeArgument(Expression expression, IReadOnlyDictionary<string, ComptimeValue>? env = null)
+    {
+        if (expression is TypeExpression typeExpr)
+            return ResolveType(typeExpr.Type, env);
+        if (expression is NameExpression name)
+            return ResolveType(new NamedTypeSyntax(name.Name, name.Span), env);
+        var evaluated = EvaluateValue(expression, env, LumenType.MetaType);
+        if (evaluated is ComptimeValue.TypeValue tv)
+            return tv.Value;
+        if (evaluated is not null)
+            Report(SemanticAnalyzer.TypeMismatch, $"Expected a type argument, got '{evaluated.Type}'.", expression.Span);
+        return LumenType.Error;
     }
 
     public ComptimeValue? EvaluateValue(

@@ -11,6 +11,9 @@ public enum TypeKind
     Borrow,
     Shared,
     Weak,
+    UninitSlot,
+    Slot,
+    RawBuffer,
     MetaType,
     Bool,
     String,
@@ -136,6 +139,15 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static LumenType Weak(LumenType inner) =>
         new($"weak {inner.Name}", TypeKind.Weak) { InnerType = inner };
 
+    public static LumenType UninitSlot(LumenType inner) =>
+        new($"UninitSlot<{inner.Name}>", TypeKind.UninitSlot) { InnerType = inner };
+
+    public static LumenType Slot(LumenType inner) =>
+        new($"Slot<{inner.Name}>", TypeKind.Slot) { InnerType = inner };
+
+    public static LumenType RawBuffer(LumenType inner) =>
+        new($"RawBuffer<{inner.Name}>", TypeKind.RawBuffer) { InnerType = inner };
+
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
@@ -150,6 +162,10 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsShared => Kind == TypeKind.Shared;
     public bool IsWeak => Kind == TypeKind.Weak;
     public bool IsRc => Kind is TypeKind.Shared or TypeKind.Weak;
+    public bool IsUninitSlot => Kind == TypeKind.UninitSlot;
+    public bool IsSlot => Kind == TypeKind.Slot;
+    public bool IsRawBuffer => Kind == TypeKind.RawBuffer;
+    public bool IsMemoryHandle => Kind is TypeKind.UninitSlot or TypeKind.Slot or TypeKind.RawBuffer;
     public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
@@ -161,7 +177,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     private static bool NeedsDropCore(LumenType type, HashSet<StructInfo> visited)
     {
-        if (type.IsRc)
+        if (type.IsRc || type.IsMemoryHandle)
             return true;
         if (type.Struct is { } s)
         {

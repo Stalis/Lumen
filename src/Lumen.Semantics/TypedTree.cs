@@ -81,6 +81,32 @@ public sealed record TypedMakeWeak(TypedExpression Source, LumenType Type, TextS
 
 public sealed record TypedUpgradeWeak(TypedExpression WeakRef, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public enum BufferOpKind
+{
+    SlotInit,
+    SlotDeinit,
+    SlotDealloc,
+    BufferCapacity,
+    BufferInitAt,
+    BufferTakeAt,
+    BufferDeinitAt,
+    BufferGet,
+    BufferGetMut,
+    BufferDealloc,
+}
+
+public sealed record TypedAllocSlot(LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedAllocBuffer(TypedExpression? Capacity, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedBufferOp(
+    BufferOpKind Kind,
+    TypedExpression Buffer,
+    TypedExpression? Index,
+    TypedExpression? Value,
+    LumenType Type,
+    TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedBinary(
     BinaryOperator Operator,
     TypedExpression Left,

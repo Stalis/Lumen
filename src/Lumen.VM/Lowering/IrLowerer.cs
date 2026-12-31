@@ -107,7 +107,7 @@ public static class IrLowerer
             {
                 VisitType(elem);
             }
-            else if (type.IsRc && type.InnerType is { } inner)
+            else if ((type.IsRc || type.IsMemoryHandle) && type.InnerType is { } inner)
             {
                 VisitType(inner);
             }
@@ -147,6 +147,8 @@ public static class IrLowerer
                 case TypedNewShared ns: VisitExpression(ns.Value); break;
                 case TypedMakeWeak mw: VisitExpression(mw.Source); break;
                 case TypedUpgradeWeak uw: VisitExpression(uw.WeakRef); break;
+                case TypedAllocBuffer ab: VisitExpression(ab.Capacity); break;
+                case TypedBufferOp bo: VisitExpression(bo.Buffer); VisitExpression(bo.Index); VisitExpression(bo.Value); break;
             }
         }
 
@@ -211,6 +213,8 @@ public static class IrLowerer
                 case TypedNewShared ns: VisitExpr(ns.Value); break;
                 case TypedMakeWeak mw: VisitExpr(mw.Source); break;
                 case TypedUpgradeWeak uw: VisitExpr(uw.WeakRef); break;
+                case TypedAllocBuffer ab: VisitExpr(ab.Capacity); break;
+                case TypedBufferOp bo: VisitExpr(bo.Buffer); VisitExpr(bo.Index); VisitExpr(bo.Value); break;
                 case TypedUnary u: VisitExpr(u.Operand); break;
                 case TypedBinary b: VisitExpr(b.Left); VisitExpr(b.Right); break;
                 case TypedCall c: foreach (var a in c.Arguments) VisitExpr(a); break;
@@ -635,7 +639,7 @@ public static class IrLowerer
                     break;
 
                 case TypedField field:
-                    var obj = UnwrapIfShared(field.Target);
+                    var obj = UnwrapAutoDeref(field.Target);
                     var operand = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } fieldOp)
                     {
@@ -656,7 +660,7 @@ public static class IrLowerer
                     break;
 
                 case TypedIndex index:
-                    var arr = UnwrapIfShared(index.Target);
+                    var arr = UnwrapAutoDeref(index.Target);
                     var idx = Expression(index.Index)!.Value;
                     var elem = assign.Operator is null ? Value(assign.Value) : Expression(assign.Value)!.Value;
                     if (assign.Operator is { } indexOp)
@@ -819,11 +823,136 @@ public static class IrLowerer
         private Register UnwrapIfShared(TypedExpression expr)
         {
             var reg = Expression(expr)!.Value;
-            if (!expr.Type.IsShared)
-                return reg;
-            var inner = NewRegister(null, expr.Type.InnerType!);
-            Emit(Opcode.UnwrapShared, inner, reg, default, 0, expr.Span, "unwrap shared handle");
-            return inner;
+            if (expr.Type.IsShared)
+            {
+                var inner = NewRegister(null, expr.Type.InnerType!);
+                Emit(Opcode.UnwrapShared, inner, reg, default, 0, expr.Span, "unwrap shared handle");
+                return inner;
+            }
+            if (expr.Type.IsSlot)
+            {
+                var inner = NewRegister(null, expr.Type.InnerType!);
+                Emit(Opcode.UnwrapSlot, inner, reg, default, 0, expr.Span, "unwrap slot handle");
+                return inner;
+            }
+            return reg;
+        }
+
+        private Register UnwrapAutoDeref(TypedExpression expr)
+        {
+            var reg = Expression(expr)!.Value;
+            if (expr.Type.IsShared)
+            {
+                var inner = NewRegister(null, expr.Type.InnerType!);
+                Emit(Opcode.UnwrapShared, inner, reg, default, 0, expr.Span, "unwrap shared handle");
+                return inner;
+            }
+            if (expr.Type.IsSlot)
+            {
+                var inner = NewRegister(null, expr.Type.InnerType!);
+                Emit(Opcode.UnwrapSlot, inner, reg, default, 0, expr.Span, "unwrap slot handle");
+                return inner;
+            }
+            if (expr.Type.IsBorrow && expr.Type.InnerType is { } borrowedInner && (borrowedInner.IsShared || borrowedInner.IsSlot))
+            {
+                var handle = NewRegister(null, borrowedInner);
+                Emit(Opcode.LoadRef, handle, reg, default, 0, expr.Span);
+                var inner = NewRegister(null, borrowedInner.InnerType!);
+                Emit(borrowedInner.IsShared ? Opcode.UnwrapShared : Opcode.UnwrapSlot, inner, handle, default, 0, expr.Span);
+                return inner;
+            }
+            return reg;
+        }
+
+        private Register UnwrapBufferHandle(TypedExpression expr)
+        {
+            var reg = Expression(expr)!.Value;
+            if (expr.Type.IsBorrow)
+            {
+                var handle = NewRegister(null, expr.Type.InnerType!);
+                Emit(Opcode.LoadRef, handle, reg, default, 0, expr.Span);
+                return handle;
+            }
+            return reg;
+        }
+
+        private Register? LowerBufferOp(TypedBufferOp op)
+        {
+            switch (op.Kind)
+            {
+                case BufferOpKind.SlotInit:
+                {
+                    var bufReg = Value(op.Buffer);
+                    TrackTemp(bufReg, op.Buffer.Type);
+                    var valReg = Value(op.Value!);
+                    ConsumeTemp(bufReg);
+                    var zero = NewRegister(null, LumenType.Usize);
+                    Emit(Opcode.LoadConst, zero, default, default, 0, op.Span);
+                    var dst = NewRegister(null, op.Type);
+                    _instructions.Add(new Instruction(Opcode.BufferInitAt, dst, bufReg, zero, 1, op.Span, [valReg], Comment: "init slot"));
+                    TrackTemp(dst, op.Type);
+                    return dst;
+                }
+                case BufferOpKind.SlotDeinit:
+                {
+                    var bufReg = Value(op.Buffer);
+                    var zero = NewRegister(null, LumenType.Usize);
+                    Emit(Opcode.LoadConst, zero, default, default, 0, op.Span);
+                    var dst = NewRegister(null, op.Type);
+                    Emit(Opcode.BufferDeinitAt, dst, bufReg, zero, 1, op.Span, "deinit slot");
+                    TrackTemp(dst, op.Type);
+                    return dst;
+                }
+                case BufferOpKind.SlotDealloc:
+                case BufferOpKind.BufferDealloc:
+                {
+                    var bufReg = Value(op.Buffer);
+                    Emit(Opcode.BufferDealloc, default, bufReg, default, 0, op.Span, "dealloc buffer");
+                    return null;
+                }
+                case BufferOpKind.BufferCapacity:
+                {
+                    var bufReg = UnwrapBufferHandle(op.Buffer);
+                    var dst = NewRegister(null, op.Type);
+                    Emit(Opcode.BufferCapacity, dst, bufReg, default, 0, op.Span);
+                    return dst;
+                }
+                case BufferOpKind.BufferInitAt:
+                {
+                    var bufReg = UnwrapBufferHandle(op.Buffer);
+                    var idxReg = Expression(op.Index!)!.Value;
+                    var valReg = Value(op.Value!);
+                    _instructions.Add(new Instruction(Opcode.BufferInitAt, default, bufReg, idxReg, 0, op.Span, [valReg]));
+                    return null;
+                }
+                case BufferOpKind.BufferTakeAt:
+                {
+                    var bufReg = UnwrapBufferHandle(op.Buffer);
+                    var idxReg = Expression(op.Index!)!.Value;
+                    var dst = NewRegister(null, op.Type);
+                    Emit(Opcode.BufferTakeAt, dst, bufReg, idxReg, 0, op.Span);
+                    TrackTemp(dst, op.Type);
+                    return dst;
+                }
+                case BufferOpKind.BufferDeinitAt:
+                {
+                    var bufReg = UnwrapBufferHandle(op.Buffer);
+                    var idxReg = Expression(op.Index!)!.Value;
+                    Emit(Opcode.BufferDeinitAt, default, bufReg, idxReg, 0, op.Span);
+                    return null;
+                }
+                case BufferOpKind.BufferGet:
+                case BufferOpKind.BufferGetMut:
+                {
+                    var bufReg = UnwrapBufferHandle(op.Buffer);
+                    var idxReg = Expression(op.Index!)!.Value;
+                    var dst = NewRegister(null, op.Type);
+                    Emit(Opcode.BufferGet, dst, bufReg, idxReg, 0, op.Span);
+                    return dst;
+                }
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(op), op.Kind, null);
+            }
         }
 
         // Returns null for expressions without a value (print, calls of void functions).
@@ -883,7 +1012,7 @@ public static class IrLowerer
                         return borrowedCell;
                     if (borrow.Operand is TypedField borrowedField && !borrowedField.Type.IsStruct && !borrowedField.Type.IsArray)
                     {
-                        var fieldHolder = UnwrapIfShared(borrowedField.Target);
+                        var fieldHolder = UnwrapAutoDeref(borrowedField.Target);
                         var fieldRef = NewRegister(null, borrow.Type);
                         Emit(Opcode.NewFieldRef, fieldRef, fieldHolder, default, borrowedField.Index, borrow.Span,
                             borrow.IsMutable ? "mutable borrow of scalar field" : "read-only borrow of scalar field");
@@ -891,7 +1020,7 @@ public static class IrLowerer
                     }
                     if (borrow.Operand is TypedIndex borrowedIndex && !borrowedIndex.Type.IsStruct && !borrowedIndex.Type.IsArray)
                     {
-                        var indexHolder = UnwrapIfShared(borrowedIndex.Target);
+                        var indexHolder = UnwrapAutoDeref(borrowedIndex.Target);
                         var indexValue = Expression(borrowedIndex.Index)!.Value;
                         var indexRef = NewRegister(null, borrow.Type);
                         Emit(Opcode.NewIndexRef, indexRef, indexHolder, indexValue, 0, borrow.Span,
@@ -930,6 +1059,40 @@ public static class IrLowerer
                     Emit(Opcode.UpgradeWeak, upgradedReg, weakToUpgrade, default, 0, upgrade.Span, "upgrade weak -> !shared");
                     TrackTemp(upgradedReg, upgrade.Type);
                     return upgradedReg;
+
+                case TypedAllocSlot allocSlot:
+                {
+                    var one = NewRegister(null, LumenType.Usize);
+                    Emit(Opcode.LoadConst, one, default, default, 1, allocSlot.Span);
+                    var dst = NewRegister(null, allocSlot.Type);
+                    Emit(Opcode.AllocBuffer, dst, one, default, 1, allocSlot.Span, $"alloc {allocSlot.Type.PayloadType!.InnerType!.Name}");
+                    TrackTemp(dst, allocSlot.Type);
+                    return dst;
+                }
+
+                case TypedAllocBuffer allocBuf:
+                {
+                    Register capReg;
+                    long wrapError;
+                    if (allocBuf.Capacity is { } capExpr)
+                    {
+                        capReg = Expression(capExpr)!.Value;
+                        wrapError = 1;
+                    }
+                    else
+                    {
+                        capReg = NewRegister(null, LumenType.Usize);
+                        Emit(Opcode.LoadConst, capReg, default, default, 0, allocBuf.Span);
+                        wrapError = 0;
+                    }
+                    var dst = NewRegister(null, allocBuf.Type);
+                    Emit(Opcode.AllocBuffer, dst, capReg, default, wrapError, allocBuf.Span);
+                    TrackTemp(dst, allocBuf.Type);
+                    return dst;
+                }
+
+                case TypedBufferOp op:
+                    return LowerBufferOp(op);
 
                 case TypedUnary unary:
                     var operand = Expression(unary.Operand)!.Value;
@@ -997,7 +1160,7 @@ public static class IrLowerer
                             argNotes.Add($"arg {idx}: {(br.IsInferred ? "auto-borrow" : "borrow")} as {br.Type.Name}");
                         else if (a.Type.NeedsDrop && !isBorrowedSelf)
                             argNotes.Add($"arg {idx}: move {a.Type.Name}");
-                        var argReg = isBorrowedSelf ? UnwrapIfShared(a) : Value(a);
+                        var argReg = isBorrowedSelf ? UnwrapAutoDeref(a) : Value(a);
                         arguments[idx] = argReg;
                         if (!isBorrowedSelf && a.Type.NeedsDrop)
                         {
@@ -1051,7 +1214,7 @@ public static class IrLowerer
                 }
 
                 case TypedField field:
-                    var holder = UnwrapIfShared(field.Target);
+                    var holder = UnwrapAutoDeref(field.Target);
                     var loaded = NewRegister(null, field.Type);
                     Emit(Opcode.LoadField, loaded, holder, default, field.Index, field.Span);
                     return loaded;
@@ -1121,7 +1284,7 @@ public static class IrLowerer
                     return createdArray;
 
                 case TypedIndex index:
-                    var arrayReg = UnwrapIfShared(index.Target);
+                    var arrayReg = UnwrapAutoDeref(index.Target);
                     var indexReg = Expression(index.Index)!.Value;
                     var element = NewRegister(null, index.Type);
                     Emit(Opcode.LoadIndex, element, arrayReg, indexReg, 0, index.Span);
