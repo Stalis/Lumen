@@ -84,7 +84,9 @@ public static class IrLowerer
             if (indexMap[i] >= 0)
                 functionIndexMap[i] = indexMap[i];
         }
-        return new IrProgram(functions, strings, types, destructors, entryReturnsErrorUnion, tests, functionIndexMap);
+        return new IrProgram(
+            functions, strings, types, destructors, entryReturnsErrorUnion, tests, functionIndexMap,
+            program.ExternFunctions, program.ExternTypes, program.ExternDirectives);
     }
 
     private static Dictionary<LumenType, int> CollectDestructors(TypedProgram program, int[] indexMap)
@@ -126,6 +128,7 @@ public static class IrLowerer
                 case TypedUnary u: VisitExpression(u.Operand); break;
                 case TypedBinary b: VisitExpression(b.Left); VisitExpression(b.Right); break;
                 case TypedCall c: foreach (var a in c.Arguments) VisitExpression(a); break;
+                case TypedExternCall ec: foreach (var a in ec.Arguments) VisitExpression(a); break;
                 case TypedInterfaceConvert ic: VisitExpression(ic.Value); break;
                 case TypedInterfaceCall ic: VisitExpression(ic.Receiver); foreach (var a in ic.Arguments) VisitExpression(a); break;
                 case TypedField f: VisitExpression(f.Target); break;
@@ -218,6 +221,7 @@ public static class IrLowerer
                 case TypedUnary u: VisitExpr(u.Operand); break;
                 case TypedBinary b: VisitExpr(b.Left); VisitExpr(b.Right); break;
                 case TypedCall c: foreach (var a in c.Arguments) VisitExpr(a); break;
+                case TypedExternCall ec: foreach (var a in ec.Arguments) VisitExpr(a); break;
                 case TypedInterfaceConvert ic: VisitExpr(ic.Value); break;
                 case TypedInterfaceCall ic: VisitExpr(ic.Receiver); foreach (var a in ic.Arguments) VisitExpr(a); break;
                 case TypedField f: VisitExpr(f.Target); break;
@@ -1177,6 +1181,32 @@ public static class IrLowerer
                     if (call.Type.Kind == TypeKind.Void)
                         return null;
                     TrackTemp(destination, call.Type);
+                    return destination;
+                }
+
+                case TypedExternCall extCall:
+                {
+                    var arguments = new Register[extCall.Arguments.Count];
+                    var trackedArgs = new List<Register>();
+                    for (var idx = 0; idx < extCall.Arguments.Count; idx++)
+                    {
+                        var a = extCall.Arguments[idx];
+                        var argReg = Value(a);
+                        arguments[idx] = argReg;
+                        if (a.Type.NeedsDrop)
+                        {
+                            TrackTemp(argReg, a.Type);
+                            trackedArgs.Add(argReg);
+                        }
+                    }
+                    foreach (var tracked in trackedArgs)
+                        ConsumeTemp(tracked);
+                    var destination = extCall.Type.Kind == TypeKind.Void ? default : NewRegister(null, extCall.Type);
+                    _instructions.Add(new Instruction(
+                        Opcode.CallExtern, destination, default, default, extCall.ExternIndex, extCall.Span, arguments));
+                    if (extCall.Type.Kind == TypeKind.Void)
+                        return null;
+                    TrackTemp(destination, extCall.Type);
                     return destination;
                 }
 

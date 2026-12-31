@@ -58,6 +58,7 @@ public static class IrPrinter
             Opcode.TestErrorCheck => FormatTestErrorCheck(i),
             Opcode.Call =>
                 $"{Dst()} = call {program.Functions[(int)i.Constant].Name}({string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"))})",
+            Opcode.CallExtern => FormatExternCall(i, function, program),
             Opcode.Ret => $"ret r{i.A.Index}",
             Opcode.RetVoid => "ret",
             Opcode.NewStruct => $"{Dst()} = new struct({i.Constant})",
@@ -106,6 +107,16 @@ public static class IrPrinter
             Opcode.UnwrapSlot => $"{Dst()} = unwrapslot r{i.A.Index}",
             _ => throw new ArgumentOutOfRangeException(nameof(i), i.Opcode, null),
         };
+    }
+
+    private static string FormatExternCall(Instruction i, IrFunction function, IrProgram program)
+    {
+        var ext = program.ExternFunctions![(int)i.Constant];
+        var args = string.Join(", ", (i.Args ?? []).Select(a => $"r{a.Index}"));
+        var call = $"callextern \"{ext.Abi}\" {ext.Name}({args})";
+        return ext.ReturnType.Kind == TypeKind.Void
+            ? call
+            : $"r{i.Dst.Index}: {function.RegisterTypes[i.Dst.Index]} = {call}";
     }
 
     private static string FormatConstant(long raw, LumenType type, IrProgram program)

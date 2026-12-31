@@ -22,6 +22,7 @@ public static class IrInterpreter
     public const string MemoryError = "LUM2005";
     public const string MemoryLeak = "LUM2006";
     public const string AssertionFailed = "LUM2007";
+    public const string ExternRuntimeUnavailable = "LUM2008";
 
     private const int MaxCallDepth = 1000;
     private const int MaxComptimeSteps = 1_000_000;
@@ -68,11 +69,13 @@ public static class IrInterpreter
     private sealed class Runtime(
         IrProgram program,
         TextWriter output,
-        IComptimeHost? comptimeHost = null)
+        IComptimeHost? comptimeHost = null,
+        ExternRuntimeRegistry? externRuntime = null)
     {
         public IrProgram Program { get; } = program;
         public TextWriter Output { get; } = output;
         public IComptimeHost? ComptimeHost { get; } = comptimeHost;
+        public ExternRuntimeRegistry ExternRuntime { get; } = externRuntime ?? ExternRuntimeRegistry.Empty;
         public int Steps { get; set; }
         public List<string> Strings { get; } = [.. program.Strings];
         public List<LumenType> Types { get; } = [.. program.Types];
@@ -81,6 +84,7 @@ public static class IrInterpreter
         public HashSet<int> OwnedAllocations { get; } = [];
         public HashSet<int> OwnedSharedBlocks { get; } = [];
         public HashSet<int> OwnedBuffers { get; } = [];
+        public HashSet<long> OwnedExternHandles { get; } = [];
         public List<SharedControlBlock> SharedBlocks { get; } = [];
         public List<BufferState> Buffers { get; } = [];
         public List<RefSlot> Refs { get; } = [];
@@ -90,11 +94,23 @@ public static class IrInterpreter
         public string? CurrentFilePath { get; set; }
     }
 
-    public static InterpretResult Run(IrProgram program, TextWriter output)
+    public static InterpretResult Run(IrProgram program, TextWriter output, ExternRuntimeRegistry? externRuntime = null)
     {
-        var runtime = new Runtime(program, output);
+        var runtime = new Runtime(program, output, externRuntime: externRuntime);
+        var startedProviders = new List<(IExternRuntimeProvider Provider, IReadOnlyList<ExternDirective> Directives)>();
         try
         {
+            if (program.ExternDirectives is { Count: > 0 })
+            {
+                foreach (var (abi, dirs) in program.ExternDirectives)
+                {
+                    if (runtime.ExternRuntime.TryGet(abi, out var provider))
+                    {
+                        provider.OnProgramStart(dirs);
+                        startedProviders.Add((provider, dirs));
+                    }
+                }
+            }
             var entryResult = Execute(runtime, program.Main, [], 0);
             string? unhandledError = null;
             if (program.EntryReturnsErrorUnion)
@@ -108,7 +124,7 @@ public static class IrInterpreter
                 }
                 eu.Alive = false;
             }
-            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count + runtime.OwnedBuffers.Count;
+            var leaked = runtime.OwnedAllocations.Count + runtime.OwnedSharedBlocks.Count + runtime.OwnedBuffers.Count + runtime.OwnedExternHandles.Count;
             if (leaked > 0)
                 runtime.RecordedFailures.Add(new Diagnostic(
                     MemoryLeak,
@@ -121,6 +137,11 @@ public static class IrInterpreter
         {
             runtime.RecordedFailures.Add(failure.Diagnostic);
             return new InterpretResult(runtime.RecordedFailures);
+        }
+        finally
+        {
+            for (var i = startedProviders.Count - 1; i >= 0; i--)
+                startedProviders[i].Provider.OnProgramEnd(startedProviders[i].Directives);
         }
     }
 
@@ -499,6 +520,9 @@ public static class IrInterpreter
                 break;
             case Opcode.UnwrapSlot:
                 registers[i.Dst.Index] = ExecuteUnwrapSlot(runtime, i, registers);
+                break;
+            case Opcode.CallExtern:
+                ExecuteCallExtern(runtime, i, registers);
                 break;
             case Opcode.StoreRef:
             {
@@ -1019,9 +1043,62 @@ public static class IrInterpreter
         runtime.OwnedBuffers.Remove(bufHandle);
     }
 
+    private static void ExecuteCallExtern(Runtime runtime, Instruction i, long[] registers)
+    {
+        var extFn = runtime.Program.ExternFunctions![(int)i.Constant];
+        if (!runtime.ExternRuntime.TryGet(extFn.Abi, out var provider))
+        {
+            throw Fail(runtime, ExternRuntimeUnavailable,
+                $"External function '{extFn.Name}' (ABI \"{extFn.Abi}\") cannot run in the IR interpreter; build natively with 'lumen build' or register an extern runtime provider.",
+                i.Span);
+        }
+
+        var args = new object?[extFn.ParameterTypes.Count];
+        for (var idx = 0; idx < extFn.ParameterTypes.Count; idx++)
+        {
+            var raw = registers[i.Args![idx].Index];
+            var pType = extFn.ParameterTypes[idx];
+            args[idx] = UnmarshalFromRegister(runtime, raw, pType);
+        }
+
+        var result = provider.Invoke(extFn, args);
+        if (extFn.ReturnType.Kind != TypeKind.Void)
+        {
+            var encoded = MarshalToRegister(runtime, result, extFn.ReturnType, i.Span);
+            registers[i.Dst.Index] = encoded;
+            if (extFn.ReturnType.ExternType is { IsOwned: true })
+                runtime.OwnedExternHandles.Add(encoded);
+        }
+    }
+
+    private static object? UnmarshalFromRegister(Runtime runtime, long raw, LumenType type)
+    {
+        if (type.IsBool) return raw != 0;
+        if (type.IsString) return runtime.Strings[(int)raw];
+        if (type.IsFloat) return BitConverter.Int64BitsToDouble(raw);
+        if (type.IsInteger) return Values.ToInteger(raw, type);
+        return raw;
+    }
+
+    private static long MarshalToRegister(Runtime runtime, object? value, LumenType type, TextSpan span)
+    {
+        if (type.IsBool) return value is true ? 1 : 0;
+        if (type.IsString) return InternString(runtime, value?.ToString() ?? "");
+        if (type.IsFloat) return BitConverter.DoubleToInt64Bits(Convert.ToDouble(value, CultureInfo.InvariantCulture));
+        if (type.IsInteger) return Values.FromInteger(value is Int128 i128 ? i128 : Convert.ToInt64(value, CultureInfo.InvariantCulture), type);
+        if (type.IsExtern) return value is long l ? l : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        throw Fail(runtime, ExternRuntimeUnavailable, $"Unsupported extern return type '{type}' in interpreter runtime provider.", span);
+    }
+
     private static void DropValue(Runtime runtime, long raw, LumenType type, TextSpan span, int depth)
     {
         var handle = (int)raw;
+        if (type.ExternType is { IsOwned: true } extType)
+        {
+            if (runtime.OwnedExternHandles.Remove(raw) && runtime.ExternRuntime.TryGet(extType.Abi, out var extProvider))
+                extProvider.Drop(extType, raw);
+            return;
+        }
         if (type.IsMemoryHandle)
         {
             FreeBuffer(runtime, handle, dropInitializedSlot: type.IsSlot, span, depth);

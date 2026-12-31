@@ -50,7 +50,10 @@ public sealed record IrProgram(
     IReadOnlyDictionary<LumenType, int>? Destructors = null,
     bool EntryReturnsErrorUnion = false,
     IReadOnlyList<IrTest>? Tests = null,
-    IReadOnlyDictionary<int, int>? FunctionIndexMap = null)
+    IReadOnlyDictionary<int, int>? FunctionIndexMap = null,
+    IReadOnlyList<ExternFunctionInfo>? ExternFunctions = null,
+    IReadOnlyList<ExternTypeInfo>? ExternTypes = null,
+    IReadOnlyDictionary<string, IReadOnlyList<ExternDirective>>? ExternDirectives = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IReadOnlyList<LumenType> Types => TypeConstants ?? [];

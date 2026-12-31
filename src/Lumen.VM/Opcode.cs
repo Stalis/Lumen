@@ -62,6 +62,9 @@ public enum Opcode
     /// <summary>Dst = Functions[Constant](Args...)</summary>
     Call,
 
+    /// <summary>Dst = ExternFunctions[Constant](Args...)</summary>
+    CallExtern,
+
     /// <summary>Returns A to the caller.</summary>
     Ret,
 
