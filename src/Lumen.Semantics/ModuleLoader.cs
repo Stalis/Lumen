@@ -169,6 +169,22 @@ public static class ModuleLoader
                             if (c.IsPublic)
                                 module.Exports[c.Name] = mangledConst;
                             break;
+                        case ExternBlockDeclaration eb:
+                            foreach (var extType in eb.Types)
+                            {
+                                var mangledExtType = module.Prefix + extType.Name;
+                                module.OwnSymbols.TryAdd(extType.Name, mangledExtType);
+                                if (extType.IsPublic)
+                                    module.Exports[extType.Name] = mangledExtType;
+                            }
+                            foreach (var extFn in eb.Functions)
+                            {
+                                var mangledExtFn = module.Prefix + extFn.Name;
+                                module.OwnSymbols.TryAdd(extFn.Name, mangledExtFn);
+                                if (extFn.IsPublic)
+                                    module.Exports[extFn.Name] = mangledExtFn;
+                            }
+                            break;
                         case ImportDeclaration imp:
                             if (imp.Module == "std" && imp.Name == "math" && !module.HasStdMath)
                             {
@@ -343,6 +359,21 @@ public static class ModuleLoader
                         var rewrittenConst = (ConstStatement)RewriteStatement(c, module, []);
                         mangledDecls[rewrittenConst.Name] = rewrittenConst;
                         declModules[rewrittenConst.Name] = module;
+                        break;
+                    case ExternBlockDeclaration eb:
+                        var rewrittenExt = (ExternBlockDeclaration)RewriteStatement(eb, module, []);
+                        foreach (var extType in rewrittenExt.Types)
+                        {
+                            var single = new ExternBlockDeclaration(rewrittenExt.Abi, rewrittenExt.Directives, [extType], [], extType.Span);
+                            mangledDecls[extType.Name] = single;
+                            declModules[extType.Name] = module;
+                        }
+                        foreach (var extFn in rewrittenExt.Functions)
+                        {
+                            var single = new ExternBlockDeclaration(rewrittenExt.Abi, rewrittenExt.Directives, [], [extFn], extFn.Span);
+                            mangledDecls[extFn.Name] = single;
+                            declModules[extFn.Name] = module;
+                        }
                         break;
                     case ModuleImportDeclaration:
                     case ImportDeclaration:
@@ -540,6 +571,40 @@ public static class ModuleLoader
                 var init = RewriteExpr(c.Initializer, module, locals);
                 var mangledName = module.OwnSymbols.TryGetValue(c.Name, out var own) ? own : c.Name;
                 return c with { Name = mangledName, Type = type, Initializer = init };
+            }
+            case ExternBlockDeclaration eb:
+            {
+                var extTypes = eb.Types.Select(t =>
+                {
+                    var mangledName = module.OwnSymbols.TryGetValue(t.Name, out var own) ? own : t.Name;
+                    return t with
+                    {
+                        Name = mangledName,
+                        NativeName = t.NativeName ?? t.Name,
+                    };
+                }).ToArray();
+                var extFunctions = eb.Functions.Select(f =>
+                {
+                    var fLocals = new HashSet<string>(locals, StringComparer.Ordinal);
+                    foreach (var p in f.Parameters)
+                        if (p.IsComptime)
+                            fLocals.Add(p.Name);
+                    var fParams = f.Parameters.Select(p =>
+                    {
+                        fLocals.Add(p.Name);
+                        return p with { Type = RewriteType(p.Type, module, fLocals) };
+                    }).ToArray();
+                    var fRet = f.ReturnType is null ? null : RewriteType(f.ReturnType, module, fLocals);
+                    var mangledName = module.OwnSymbols.TryGetValue(f.Name, out var own) ? own : f.Name;
+                    return f with
+                    {
+                        Name = mangledName,
+                        Parameters = fParams,
+                        ReturnType = fRet,
+                        NativeBinding = f.NativeBinding ?? f.Name,
+                    };
+                }).ToArray();
+                return eb with { Types = extTypes, Functions = extFunctions };
             }
             case LetStatement let:
             {
@@ -771,6 +836,13 @@ public static class ModuleLoader
             case ConstStatement c:
                 if (c.Type is not null) CollectTypeRefs(c.Type, visit);
                 CollectExprRefs(c.Initializer, visit);
+                break;
+            case ExternBlockDeclaration eb:
+                foreach (var f in eb.Functions)
+                {
+                    foreach (var p in f.Parameters) CollectTypeRefs(p.Type, visit);
+                    if (f.ReturnType is not null) CollectTypeRefs(f.ReturnType, visit);
+                }
                 break;
             case LetStatement let:
                 if (let.Type is not null) CollectTypeRefs(let.Type, visit);

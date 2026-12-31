@@ -14,6 +14,7 @@ public enum TypeKind
     UninitSlot,
     Slot,
     RawBuffer,
+    Extern,
     MetaType,
     Bool,
     String,
@@ -93,6 +94,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public StructInfo? Struct { get; init; }
     public InterfaceInfo? Interface { get; init; }
     public ErrorSetInfo? ErrorSet { get; init; }
+    public ExternTypeInfo? ExternType { get; init; }
     public LumenType? ElementType { get; init; }
     public int ArrayLength { get; init; }
     public LumenType? PayloadType { get; init; }
@@ -166,6 +168,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsSlot => Kind == TypeKind.Slot;
     public bool IsRawBuffer => Kind == TypeKind.RawBuffer;
     public bool IsMemoryHandle => Kind is TypeKind.UninitSlot or TypeKind.Slot or TypeKind.RawBuffer;
+    public bool IsExtern => Kind == TypeKind.Extern;
     public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
@@ -177,7 +180,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     private static bool NeedsDropCore(LumenType type, HashSet<StructInfo> visited)
     {
-        if (type.IsRc || type.IsMemoryHandle)
+        if (type.IsRc || type.IsMemoryHandle || type.ExternType is { IsOwned: true })
             return true;
         if (type.Struct is { } s)
         {

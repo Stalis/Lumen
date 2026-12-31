@@ -9,7 +9,10 @@ public sealed record TypedProgram(
     IReadOnlyList<TypedStatement> TopLevel,
     int EntryFunctionIndex = -1,
     IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null,
-    IReadOnlyList<TypedTest>? Tests = null);
+    IReadOnlyList<TypedTest>? Tests = null,
+    IReadOnlyList<ExternFunctionInfo>? ExternFunctions = null,
+    IReadOnlyList<ExternTypeInfo>? ExternTypes = null,
+    IReadOnlyDictionary<string, IReadOnlyList<ExternDirective>>? ExternDirectives = null);
 
 public sealed record TypedTest(string Name, int FunctionIndex, TextSpan Span, bool IsWhitebox = false);
 
@@ -125,6 +128,12 @@ public sealed record TypedCall(
     TextSpan Span,
     bool HasSelf = false,
     bool MovesSelf = false) : TypedExpression(Type, Span);
+
+public sealed record TypedExternCall(
+    int ExternIndex,
+    IReadOnlyList<TypedExpression> Arguments,
+    LumenType Type,
+    TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedInterfaceConvert(TypedExpression Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
