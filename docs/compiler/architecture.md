@@ -19,15 +19,17 @@ written in C#; generated native programs do not require .NET.
    Compile-time evaluation goes through `IComptimeExecutor`, implemented by
    `IrComptimeExecutor` in `Lumen.VM`.
 3. `IrLowerer.Lower(typed, includeComptime)` converts `TypedProgram` to
-   `IrProgram` (62 `Opcode` variants). By default `includeComptime` is `false`
+   `IrProgram` (63 `Opcode` variants). By default `includeComptime` is `false`
    (omitting `comptime fn`s); `IrComptimeExecutor` passes `true`.
    `IrInterpreter` exposes `Run` (program execution with `LUM2006` leak
-   check), `RunTests` (isolated runtime per test with `LUM2006` leak check),
-   and `internal ExecuteComptime` (capped at `1,000,000` instructions and call
-   depth `1,000`, with exit-time `LUM2006` leak checking after untracking any
-   returned owning value).
-4. For `lumen build`, `CppEmitter` translates the supported IR subset to C++23;
-   the CLI invokes a C++ compiler. The [backend guide](native-backend.md) specifies
+   check and optional `ExternRuntimeRegistry`), `RunTests` (isolated runtime
+   per test with `LUM2006` leak check), and `internal ExecuteComptime` (capped
+   at `1,000,000` instructions and call depth `1,000`, with exit-time `LUM2006`
+   leak checking after untracking any returned owning value).
+4. For `lumen build`, `CppEmitter` (with pluggable `ExternCodegenRegistry`
+   providers for `"C"`, `"C++"`, and custom ABIs) translates the supported IR
+   subset to C++23; the CLI invokes a C++ compiler with provider and CLI
+   `-I`/`-L`/`-l` options. The [backend guide](native-backend.md) specifies
    the supported subset and diagnostic limitations.
 
 The CLI coordinates these stages via `System.CommandLine` and renders
@@ -45,8 +47,8 @@ companion test files (skipping `bin`, `obj`, `.git`, `Library`, and
 | Range | Area |
 | --- | --- |
 | `LUM0001`–`LUM0002` | Lexical and syntax errors (`Lumen.Parser`) |
-| `LUM1001`–`LUM1070` | Semantic, module, comptime, ownership/borrow, and test errors (`Lumen.Semantics`) |
-| `LUM2001`–`LUM2007` | Runtime errors: overflow, division by zero, call depth exceeded, index out of bounds, memory error, memory leak, assertion failure (`IrInterpreter`) |
+| `LUM1001`–`LUM1081` | Semantic, module, comptime, ownership/borrow, test, and `extern` ABI/type errors (`Lumen.Semantics`) |
+| `LUM2001`–`LUM2008` | Runtime errors: overflow, division by zero, call depth exceeded, index out of bounds, memory error, memory leak, assertion failure, unavailable extern runtime (`IrInterpreter`) |
 | `LUM3001` | Unsupported C++23 backend feature (`CppEmitter`) |
 
 The parser, semantics, VM, and CLI have separate projects under `src/`; their
