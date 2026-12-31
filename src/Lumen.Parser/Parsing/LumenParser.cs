@@ -34,18 +34,24 @@ public static class LumenParser
         Token.EqualTo(TokenKind.StringLiteral)
              .Select(t => (Expression)new StringLiteral(t.ToStringValue(), SpanOf(t)));
 
-    private static readonly TokenListParser<TokenKind, Expression> Name =
-        Token.EqualTo(TokenKind.Identifier)
-             .Select(t => (Expression)new NameExpression(t.ToStringValue(), SpanOf(t)));
-
-    private static readonly TokenListParser<TokenKind, Expression> Call =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from open in Token.EqualTo(TokenKind.LeftParen)
-        from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-        from close in Token.EqualTo(TokenKind.RightParen)
-        select (Expression)new CallExpression(name.ToStringValue(), args, Cover(SpanOf(name), SpanOf(close)));
-
     private sealed record ArgList(Expression[] Arguments, TextSpan End);
+
+    private readonly record struct QualifiedIdentifier(string Name, TextSpan Span);
+
+    private static readonly TokenListParser<TokenKind, Expression[]> ExprList =
+        Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma));
+
+    private static readonly TokenListParser<TokenKind, ArgList> ParenArgs =
+        from open in Token.EqualTo(TokenKind.LeftParen)
+        from args in ExprList
+        from close in Token.EqualTo(TokenKind.RightParen)
+        select new ArgList(args, SpanOf(close));
+
+    private static readonly TokenListParser<TokenKind, ArgList> BraceValues =
+        from open in Token.EqualTo(TokenKind.LeftBrace)
+        from values in ExprList
+        from close in Token.EqualTo(TokenKind.RightBrace)
+        select new ArgList(values, SpanOf(close));
 
     private static readonly TokenListParser<TokenKind, Expression> GenericArg =
         (from name in Token.EqualTo(TokenKind.Identifier)
@@ -61,17 +67,6 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.Greater)
         select new ArgList(args, SpanOf(close));
 
-    private static readonly TokenListParser<TokenKind, Expression> GenericCall =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from typeArgs in GenericArgs
-        from open in Token.EqualTo(TokenKind.LeftParen)
-        from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-        from close in Token.EqualTo(TokenKind.RightParen)
-        select (Expression)new CallExpression(
-            name.ToStringValue(),
-            typeArgs.Arguments.Concat(args).ToArray(),
-            Cover(SpanOf(name), SpanOf(close)));
-
     private static readonly TokenListParser<TokenKind, Parameter[]> GenericParams =
         from open in Token.EqualTo(TokenKind.Less)
         from parameters in Parse.Ref(() => ParameterParser!).AtLeastOnceDelimitedBy(Token.EqualTo(TokenKind.Comma))
@@ -80,36 +75,16 @@ public static class LumenParser
 
     private static readonly TokenListParser<TokenKind, ArgList> ComptimeTypeArgs =
         GenericArgs.Try()
-            .Or(from openArg in Token.EqualTo(TokenKind.LeftParen)
-                from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-                from closeArg in Token.EqualTo(TokenKind.RightParen)
-                select new ArgList(args, SpanOf(closeArg)));
+            .Or(ParenArgs);
 
-    private static readonly TokenListParser<TokenKind, string> QualifiedName =
+    private static readonly TokenListParser<TokenKind, QualifiedIdentifier> QualifiedName =
         from first in Token.EqualTo(TokenKind.Identifier)
         from second in (from dot in Token.EqualTo(TokenKind.Dot)
                         from part in Token.EqualTo(TokenKind.Identifier)
-                        select part.ToStringValue()).OptionalOrDefault()
-        select second is null ? first.ToStringValue() : $"{first.ToStringValue()}.{second}";
-
-    private static readonly TokenListParser<TokenKind, Expression> StructLiteralParser =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from member in (from dot in Token.EqualTo(TokenKind.Dot)
-                        from part in Token.EqualTo(TokenKind.Identifier)
-                        select part.ToStringValue()).OptionalOrDefault()
-        from typeArgs in ComptimeTypeArgs.Select(a => (ArgList?)a).Try().OptionalOrDefault()
-        from open in Token.EqualTo(TokenKind.LeftBrace)
-        from values in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-        from close in Token.EqualTo(TokenKind.RightBrace)
-        select (Expression)new StructLiteral(
-            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
-            values, Cover(SpanOf(name), SpanOf(close)), typeArgs?.Arguments);
-
-    private static readonly TokenListParser<TokenKind, Expression> ArrayLiteralParser =
-        from open in Token.EqualTo(TokenKind.LeftBracket)
-        from elements in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-        from close in Token.EqualTo(TokenKind.RightBracket)
-        select (Expression)new ArrayLiteral(elements, Cover(SpanOf(open), SpanOf(close)));
+                        select part).OptionalOrDefault()
+        select second.HasValue
+            ? new QualifiedIdentifier($"{first.ToStringValue()}.{second.ToStringValue()}", Cover(SpanOf(first), SpanOf(second)))
+            : new QualifiedIdentifier(first.ToStringValue(), SpanOf(first));
 
     private static readonly TokenListParser<TokenKind, Expression> Parenthesized =
         from open in Token.EqualTo(TokenKind.LeftParen)
@@ -117,48 +92,25 @@ public static class LumenParser
         from close in Token.EqualTo(TokenKind.RightParen)
         select inner;
 
-    private static readonly TokenListParser<TokenKind, Expression> ArrayTypeExpr =
-        from open in Token.EqualTo(TokenKind.LeftBracket)
-        from length in Parse.Ref(() => ArrayLength!)
-        from close in Token.EqualTo(TokenKind.RightBracket)
-        from element in Parse.Ref(() => TypeParser!)
-        select (Expression)new TypeExpression(
-            new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)),
-            Cover(SpanOf(open), element.Span));
+    private static readonly TokenListParser<TokenKind, Expression> IdentOperand = ParseIdentOperand;
+
+    private static readonly TokenListParser<TokenKind, Expression> BracketExpr = ParseBracketExpr;
 
     private static readonly TokenListParser<TokenKind, Expression> Operand =
-        StructLiteralParser.Try()
-            .Or(GenericCall.Try())
-            .Or(Call.Try())
+        IdentOperand
             .Or(Parse.Ref(() => StructTypeExpr!))
             .Or(Parse.Ref(() => InterfaceTypeExpr!))
             .Or(Parse.Ref(() => ErrorSetTypeExpr!).Try())
             .Or(Parse.Ref(() => ErrorTagExpr!))
-            .Or(ArrayTypeExpr.Try())
-            .Or(Name)
+            .Or(BracketExpr)
             .Or(Integer)
             .Or(Float)
             .Or(Bool)
             .Or(String)
-            .Or(ArrayLiteralParser)
             .Or(Parenthesized);
 
-    private sealed record CallSuffix(IReadOnlyList<Expression> Arguments, TextSpan End);
-
     // '.member', '.method(args)', or '.method<T>(args)' applied to the expression on its left.
-    private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> MemberSuffix =
-        from dot in Token.EqualTo(TokenKind.Dot)
-        from member in Token.EqualTo(TokenKind.Identifier)
-        from call in (from typeArgs in GenericArgs.Select(a => (ArgList?)a).Try().OptionalOrDefault()
-                      from open in Token.EqualTo(TokenKind.LeftParen)
-                      from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-                      from close in Token.EqualTo(TokenKind.RightParen)
-                      select new CallSuffix(
-                          typeArgs is null ? args : typeArgs.Arguments.Concat(args).ToArray(),
-                          SpanOf(close))).Try().OptionalOrDefault()
-        select (Func<Expression, Expression>)(target => call is null
-            ? new MemberExpression(target, member.ToStringValue(), Cover(target.Span, SpanOf(member)))
-            : new MethodCallExpression(target, member.ToStringValue(), call.Arguments, Cover(target.Span, call.End)));
+    private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> MemberSuffix = ParseMemberSuffix;
 
     private static readonly TokenListParser<TokenKind, Func<Expression, Expression>> IndexSuffix =
         from open in Token.EqualTo(TokenKind.LeftBracket)
@@ -171,7 +123,7 @@ public static class LumenParser
         Operand.Then(operand => MemberSuffix.Or(IndexSuffix).Many().Select(suffixes =>
             suffixes.Aggregate(operand, (current, apply) => apply(current))));
 
-    private static TokenListParser<TokenKind, Expression> Unary =
+    private static readonly TokenListParser<TokenKind, Expression> Unary =
         (from minus in Token.EqualTo(TokenKind.Minus)
          from operand in Parse.Ref(() => Unary!)
          select (Expression)new UnaryExpression(
@@ -239,27 +191,7 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Expression> ArrayLength =
         Parse.Ref(() => Additive!);
 
-    private static readonly TokenListParser<TokenKind, TypeSyntax> CallTypeParser =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from member in (from dot in Token.EqualTo(TokenKind.Dot)
-                        from part in Token.EqualTo(TokenKind.Identifier)
-                        select part.ToStringValue()).OptionalOrDefault()
-        from open in Token.EqualTo(TokenKind.LeftParen)
-        from args in Parse.Ref(() => Expr).ManyDelimitedBy(Token.EqualTo(TokenKind.Comma))
-        from close in Token.EqualTo(TokenKind.RightParen)
-        select (TypeSyntax)new CallTypeSyntax(
-            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
-            args, Cover(SpanOf(name), SpanOf(close)));
-
-    private static readonly TokenListParser<TokenKind, TypeSyntax> GenericCallTypeParser =
-        from name in Token.EqualTo(TokenKind.Identifier)
-        from member in (from dot in Token.EqualTo(TokenKind.Dot)
-                        from part in Token.EqualTo(TokenKind.Identifier)
-                        select part.ToStringValue()).OptionalOrDefault()
-        from args in GenericArgs
-        select (TypeSyntax)new CallTypeSyntax(
-            member is null ? name.ToStringValue() : $"{name.ToStringValue()}.{member}",
-            args.Arguments, Cover(SpanOf(name), args.End));
+    private static readonly TokenListParser<TokenKind, TypeSyntax> QualifiedTypeParser = ParseQualifiedType;
 
     private static readonly TokenListParser<TokenKind, TypeSyntax> TypeParser =
         (from amp in Token.EqualTo(TokenKind.Ampersand)
@@ -275,26 +207,14 @@ public static class LumenParser
         .Or(from bang in Token.EqualTo(TokenKind.Bang)
             from payload in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, Cover(SpanOf(bang), payload.Span)))
-        .Or((from errorSet in QualifiedName
-             from bang in Token.EqualTo(TokenKind.Bang)
-             from payload in Parse.Ref(() => TypeParser!)
-             select (TypeSyntax)new ErrorUnionTypeSyntax(payload, payload.Span, errorSet)).Try())
         .Or(from open in Token.EqualTo(TokenKind.LeftBracket)
             from length in ArrayLength
             from close in Token.EqualTo(TokenKind.RightBracket)
             from element in Parse.Ref(() => TypeParser!)
             select (TypeSyntax)new ArrayTypeSyntax(length, element, Cover(SpanOf(open), element.Span)))
-        .Or(GenericCallTypeParser.Try())
-        .Or(CallTypeParser.Try())
         .Or(Token.EqualTo(TokenKind.Type)
                  .Select(t => (TypeSyntax)new NamedTypeSyntax("type", SpanOf(t))))
-        .Or(from first in Token.EqualTo(TokenKind.Identifier)
-            from second in (from dot in Token.EqualTo(TokenKind.Dot)
-                            from part in Token.EqualTo(TokenKind.Identifier)
-                            select part).OptionalOrDefault()
-            select (TypeSyntax)new NamedTypeSyntax(
-                second.HasValue ? $"{first.ToStringValue()}.{second.ToStringValue()}" : first.ToStringValue(),
-                second.HasValue ? Cover(SpanOf(first), SpanOf(second)) : SpanOf(first)));
+        .Or(QualifiedTypeParser);
 
     // Optional ': Type'.
     private static readonly TokenListParser<TokenKind, TypeSyntax?> TypeAnnotation =
@@ -312,8 +232,11 @@ public static class LumenParser
         select (Statement)new LetStatement(
             name.ToStringValue(), init, Cover(SpanOf(letToken), init.Span), type);
 
-    private static readonly TokenListParser<TokenKind, Statement> ExprStatement =
-        Expr.Select(e => (Statement)new ExpressionStatement(e, e.Span));
+    private static readonly TokenListParser<TokenKind, Statement> ExprOrAssignOrCatchStatement =
+        input => ParseExpressionBasedStatement(input, allowCatchBlock: true);
+
+    private static readonly TokenListParser<TokenKind, Statement> ExprOrAssignStatement =
+        input => ParseExpressionBasedStatement(input, allowCatchBlock: false);
 
     private static readonly TokenListParser<TokenKind, Statement> Return =
         from returnToken in Token.EqualTo(TokenKind.Return)
@@ -350,7 +273,7 @@ public static class LumenParser
     private sealed record LoopHeader(Statement? Init, Expression? Condition, Statement? Step);
 
     private static readonly TokenListParser<TokenKind, Statement> LoopHeaderStatement =
-        Let.Or(Parse.Ref(() => Assignment!).Try()).Or(ExprStatement);
+        Let.Or(ExprOrAssignStatement);
 
     private static readonly TokenListParser<TokenKind, Statement?> OptionalLoopHeaderStatement =
         LoopHeaderStatement.Select(s => (Statement?)s).OptionalOrDefault();
@@ -358,20 +281,7 @@ public static class LumenParser
     private static readonly TokenListParser<TokenKind, Expression?> OptionalExpr =
         Expr.Select(e => (Expression?)e).OptionalOrDefault();
 
-    private static readonly TokenListParser<TokenKind, LoopHeader> ThreeClauseHeader =
-        from init in OptionalLoopHeaderStatement
-        from semi1 in Token.EqualTo(TokenKind.Semicolon)
-        from cond in OptionalExpr
-        from semi2 in Token.EqualTo(TokenKind.Semicolon)
-        from step in OptionalLoopHeaderStatement
-        select new LoopHeader(init, cond, step);
-
-    private static readonly TokenListParser<TokenKind, LoopHeader> ForHeader =
-        from open in Token.EqualTo(TokenKind.LeftParen)
-        from header in ThreeClauseHeader.Try()
-            .Or(Expr.Select(c => new LoopHeader(null, c, null)))
-        from close in Token.EqualTo(TokenKind.RightParen)
-        select header;
+    private static readonly TokenListParser<TokenKind, LoopHeader> ForHeader = ParseForHeader;
 
     private static readonly TokenListParser<TokenKind, Statement> ForLoop =
         from kw in Token.EqualTo(TokenKind.For)
@@ -474,7 +384,7 @@ public static class LumenParser
         from function in FunctionDeclarationParser
         select (Statement)(function with { Span = Cover(SpanOf(comptime), function.Span), IsComptime = true });
 
-    // ---- Structs: 'type Name struct { field: Type | [static] fn ... }' -------------------------
+    // ---- Structs: 'const Name = struct { field: Type | [pub] [const] [static] fn ... }' -----
 
     private abstract record Member;
 
@@ -656,26 +566,7 @@ public static class LumenParser
         from tag in Token.EqualTo(TokenKind.Identifier)
         select (Expression)new ErrorTagExpression(tag.ToStringValue(), Cover(SpanOf(kw), SpanOf(tag)));
 
-    // ---- Assignment: 'place (= | += | -= | *= | /=) expr' --------------------------------------
-
-    private static readonly TokenListParser<TokenKind, BinaryOperator?> AssignOperator =
-        Token.EqualTo(TokenKind.Equals).Value((BinaryOperator?)null)
-             .Or(Token.EqualTo(TokenKind.PlusEquals).Value((BinaryOperator?)BinaryOperator.Add))
-             .Or(Token.EqualTo(TokenKind.MinusEquals).Value((BinaryOperator?)BinaryOperator.Subtract))
-             .Or(Token.EqualTo(TokenKind.StarEquals).Value((BinaryOperator?)BinaryOperator.Multiply))
-             .Or(Token.EqualTo(TokenKind.SlashEquals).Value((BinaryOperator?)BinaryOperator.Divide));
-
-    private static readonly TokenListParser<TokenKind, Expression> AssignTarget =
-        (from star in Token.EqualTo(TokenKind.Star)
-         from operand in Parse.Ref(() => Unary!)
-         select (Expression)new DerefExpression(operand, Cover(SpanOf(star), operand.Span)))
-        .Or(Postfix);
-
-    private static readonly TokenListParser<TokenKind, Statement> Assignment =
-        from target in AssignTarget
-        from op in AssignOperator
-        from value in Expr
-        select (Statement)new AssignStatement(target, op, value, Cover(target.Span, value.Span));
+    // ---- Imports & statements ----------------------------------------------------------------
 
     private static readonly TokenListParser<TokenKind, ImportItem> ImportItemParser =
         from name in Token.EqualTo(TokenKind.Identifier)
@@ -687,16 +578,12 @@ public static class LumenParser
             alias.HasValue ? alias.ToStringValue() : null,
             alias.HasValue ? Cover(SpanOf(name), SpanOf(alias)) : SpanOf(name));
 
+    private static readonly TokenListParser<TokenKind, ImportItem[]> NamedImportItems = ParseNamedImportItems;
+
     private static readonly TokenListParser<TokenKind, Statement> NamedModuleImport =
         from import in Token.EqualTo(TokenKind.Import)
         from open in Token.EqualTo(TokenKind.LeftBrace)
-        from _ in Token.EqualTo(TokenKind.NewLine).Many()
-        from items in ImportItemParser.ManyDelimitedBy(
-            Token.EqualTo(TokenKind.NewLine).Many()
-                 .IgnoreThen(Token.EqualTo(TokenKind.Comma))
-                 .IgnoreThen(Token.EqualTo(TokenKind.NewLine).Many()))
-        from trailing in Token.EqualTo(TokenKind.Comma).OptionalOrDefault()
-        from __ in Token.EqualTo(TokenKind.NewLine).Many()
+        from items in NamedImportItems
         from close in Token.EqualTo(TokenKind.RightBrace)
         from fromKw in Token.EqualToValue(TokenKind.Identifier, "from")
         from path in Token.EqualTo(TokenKind.StringLiteral)
@@ -730,25 +617,13 @@ public static class LumenParser
             .Or(Const)
             .Or(ComptimeFunction)
             .Or(Function)
-        select inner switch
+        select (Statement)(inner switch
         {
             ModuleImportDeclaration mi => mi with { IsPublic = true, Span = Cover(SpanOf(pub), mi.Span) },
             ConstStatement c => c with { IsPublic = true, Span = Cover(SpanOf(pub), c.Span) },
             FunctionDeclaration f => f with { IsPublic = true, Span = Cover(SpanOf(pub), f.Span) },
-            _ => inner,
-        };
-
-    private static readonly TokenListParser<TokenKind, Statement> CatchStatementParser =
-        from target in Equality
-        from kw in Token.EqualTo(TokenKind.Catch)
-        from errorName in (from openParen in Token.EqualTo(TokenKind.LeftParen)
-                           from name in Token.EqualTo(TokenKind.Identifier)
-                           from closeParen in Token.EqualTo(TokenKind.RightParen)
-                           select (string?)name.ToStringValue()).OptionalOrDefault()
-        from open in Token.EqualTo(TokenKind.LeftBrace)
-        from body in Parse.Ref(() => BlockBody!)
-        from close in Token.EqualTo(TokenKind.RightBrace)
-        select (Statement)new CatchStatement(target, errorName, body, Cover(target.Span, SpanOf(close)));
+            _ => throw new InvalidOperationException($"Unexpected pub statement: {inner.GetType().Name}"),
+        });
 
     private static readonly TokenListParser<TokenKind, Statement> TestParser =
         from kw in Token.EqualToValue(TokenKind.Identifier, "test")
@@ -773,7 +648,7 @@ public static class LumenParser
         select (Statement)new WhiteboxBlockDeclaration(tests, Cover(SpanOf(kw), SpanOf(close)));
 
     private static readonly TokenListParser<TokenKind, Statement> StatementParser =
-        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(WhiteboxParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(Assignment.Try()).Or(CatchStatementParser.Try()).Or(ExprStatement);
+        PubStatement.Or(Import).Or(Let).Or(Const).Or(ComptimeFunction).Or(Function).Or(TestParser.Try()).Or(WhiteboxParser.Try()).Or(If).Or(ForLoop).Or(WhileLoop).Or(Break).Or(Continue).Or(Return).Or(ExprOrAssignOrCatchStatement);
 
     // ---- Program: statements separated by one or more newlines -------------------------------
 
@@ -844,75 +719,733 @@ public static class LumenParser
         return new ParseResult(new ProgramSyntax(statements, span), []);
     }
 
+    // ---- Left-factored parsers & lookahead helpers -------------------------------------------
+
+    private static bool TryPeek(TokenList<TokenKind> input, out Token<TokenKind> token)
+    {
+        var next = input.ConsumeToken();
+        if (next.HasValue)
+        {
+            token = next.Value;
+            return true;
+        }
+        token = default;
+        return false;
+    }
+
+    private static bool TryPeekKind(TokenList<TokenKind> input, TokenKind kind) =>
+        TryPeek(input, out var token) && token.Kind == kind;
+
+    private static TokenList<TokenKind> SkipNewLines(TokenList<TokenKind> input)
+    {
+        var cursor = input;
+        while (TryPeekKind(cursor, TokenKind.NewLine))
+            cursor = cursor.ConsumeToken().Remainder;
+        return cursor;
+    }
+
+    private static bool IsTypeStartToken(TokenKind kind) =>
+        kind is TokenKind.Ampersand or TokenKind.Shared or TokenKind.Weak
+            or TokenKind.Bang or TokenKind.Type or TokenKind.Identifier;
+
+    private static bool HasGenericArgList(TokenList<TokenKind> input, bool allowBrace, bool allowParen)
+    {
+        var first = input.ConsumeToken();
+        if (!first.HasValue || first.Value.Kind != TokenKind.Less)
+            return false;
+
+        var cursor = first.Remainder;
+        var angleDepth = 1;
+        var parenDepth = 0;
+        var bracketDepth = 0;
+        var braceDepth = 0;
+        var hasTokens = false;
+
+        while (!cursor.IsAtEnd)
+        {
+            var next = cursor.ConsumeToken();
+            if (!next.HasValue)
+                return false;
+
+            var kind = next.Value.Kind;
+            cursor = next.Remainder;
+
+            if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0)
+            {
+                if (kind == TokenKind.Greater)
+                {
+                    angleDepth--;
+                    if (angleDepth == 0)
+                    {
+                        if (!hasTokens)
+                            return false;
+                        return TryPeek(cursor, out var after)
+                            && ((allowParen && after.Kind == TokenKind.LeftParen)
+                                || (allowBrace && after.Kind == TokenKind.LeftBrace));
+                    }
+                    continue;
+                }
+
+                if (kind == TokenKind.Less)
+                {
+                    angleDepth++;
+                    hasTokens = true;
+                    continue;
+                }
+
+                if (kind is TokenKind.NewLine or TokenKind.Semicolon
+                    or TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace
+                    or TokenKind.Equals or TokenKind.EqualsEquals or TokenKind.BangEquals
+                    or TokenKind.LessEquals or TokenKind.GreaterEquals
+                    or TokenKind.PlusEquals or TokenKind.MinusEquals or TokenKind.StarEquals or TokenKind.SlashEquals
+                    or TokenKind.FatArrow
+                    or TokenKind.Let or TokenKind.Fn or TokenKind.Return
+                    or TokenKind.If or TokenKind.Else or TokenKind.For or TokenKind.While
+                    or TokenKind.Break or TokenKind.Continue or TokenKind.Import
+                    or TokenKind.Pub or TokenKind.Const or TokenKind.Static
+                    or TokenKind.Implements or TokenKind.Catch)
+                    return false;
+            }
+
+            hasTokens = true;
+            switch (kind)
+            {
+                case TokenKind.LeftParen:
+                    parenDepth++;
+                    break;
+                case TokenKind.RightParen:
+                    parenDepth--;
+                    if (parenDepth < 0) return false;
+                    break;
+                case TokenKind.LeftBracket:
+                    bracketDepth++;
+                    break;
+                case TokenKind.RightBracket:
+                    bracketDepth--;
+                    if (bracketDepth < 0) return false;
+                    break;
+                case TokenKind.LeftBrace:
+                    braceDepth++;
+                    break;
+                case TokenKind.RightBrace:
+                    braceDepth--;
+                    if (braceDepth < 0) return false;
+                    break;
+            }
+        }
+
+        return false;
+    }
+
+    private static TokenListParserResult<TokenKind, Expression> ParseIdentOperand(TokenList<TokenKind> input)
+    {
+        var firstResult = input.ConsumeToken();
+        if (!firstResult.HasValue || firstResult.Value.Kind != TokenKind.Identifier)
+            return TokenListParserResult.Empty<TokenKind, Expression>(input);
+
+        var first = firstResult.Value;
+        var firstName = first.ToStringValue();
+        var firstSpan = SpanOf(first);
+        var cursor = firstResult.Remainder;
+
+        Token<TokenKind>? second = null;
+        if (TryPeekKind(cursor, TokenKind.Dot))
+        {
+            var dotResult = cursor.ConsumeToken();
+            var memberResult = dotResult.Remainder.ConsumeToken();
+            if (memberResult.HasValue && memberResult.Value.Kind == TokenKind.Identifier)
+            {
+                second = memberResult.Value;
+                cursor = memberResult.Remainder;
+            }
+            else
+            {
+                return TokenListParserResult.Value<TokenKind, Expression>(
+                    new NameExpression(firstName, firstSpan), input, cursor);
+            }
+        }
+
+        var secondName = second?.ToStringValue();
+        var qualifiedName = secondName is null ? firstName : $"{firstName}.{secondName}";
+
+        if (TryPeekKind(cursor, TokenKind.LeftBrace))
+        {
+            var brace = BraceValues(cursor);
+            if (!brace.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ArgList, Expression>(brace);
+            return TokenListParserResult.Value<TokenKind, Expression>(
+                new StructLiteral(qualifiedName, brace.Value.Arguments, Cover(firstSpan, brace.Value.End)),
+                input, brace.Remainder);
+        }
+
+        if (TryPeekKind(cursor, TokenKind.LeftParen))
+        {
+            var paren = ParenArgs(cursor);
+            if (!paren.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ArgList, Expression>(paren);
+
+            if (TryPeekKind(paren.Remainder, TokenKind.LeftBrace))
+            {
+                var brace = BraceValues(paren.Remainder);
+                if (!brace.HasValue)
+                    return TokenListParserResult.CastEmpty<TokenKind, ArgList, Expression>(brace);
+                return TokenListParserResult.Value<TokenKind, Expression>(
+                    new StructLiteral(qualifiedName, brace.Value.Arguments, Cover(firstSpan, brace.Value.End), paren.Value.Arguments),
+                    input, brace.Remainder);
+            }
+
+            Expression callExpr = secondName is null
+                ? new CallExpression(firstName, paren.Value.Arguments, Cover(firstSpan, paren.Value.End))
+                : new MethodCallExpression(new NameExpression(firstName, firstSpan), secondName, paren.Value.Arguments, Cover(firstSpan, paren.Value.End));
+            return TokenListParserResult.Value(callExpr, input, paren.Remainder);
+        }
+
+        if (HasGenericArgList(cursor, allowBrace: true, allowParen: true))
+        {
+            var typeArgs = GenericArgs(cursor);
+            if (typeArgs.HasValue)
+            {
+                if (TryPeekKind(typeArgs.Remainder, TokenKind.LeftBrace))
+                {
+                    var brace = BraceValues(typeArgs.Remainder);
+                    if (!brace.HasValue)
+                        return TokenListParserResult.CastEmpty<TokenKind, ArgList, Expression>(brace);
+                    return TokenListParserResult.Value<TokenKind, Expression>(
+                        new StructLiteral(qualifiedName, brace.Value.Arguments, Cover(firstSpan, brace.Value.End), typeArgs.Value.Arguments),
+                        input, brace.Remainder);
+                }
+
+                if (TryPeekKind(typeArgs.Remainder, TokenKind.LeftParen))
+                {
+                    var paren = ParenArgs(typeArgs.Remainder);
+                    if (!paren.HasValue)
+                        return TokenListParserResult.CastEmpty<TokenKind, ArgList, Expression>(paren);
+                    var allArgs = typeArgs.Value.Arguments.Concat(paren.Value.Arguments).ToArray();
+                    Expression callExpr = secondName is null
+                        ? new CallExpression(firstName, allArgs, Cover(firstSpan, paren.Value.End))
+                        : new MethodCallExpression(new NameExpression(firstName, firstSpan), secondName, allArgs, Cover(firstSpan, paren.Value.End));
+                    return TokenListParserResult.Value(callExpr, input, paren.Remainder);
+                }
+            }
+        }
+
+        Expression result = second is { } secondToken
+            ? new MemberExpression(new NameExpression(firstName, firstSpan), secondToken.ToStringValue(), Cover(firstSpan, SpanOf(secondToken)))
+            : new NameExpression(firstName, firstSpan);
+        return TokenListParserResult.Value(result, input, cursor);
+    }
+
+    private static TokenListParserResult<TokenKind, Func<Expression, Expression>> ParseMemberSuffix(TokenList<TokenKind> input)
+    {
+        var dot = input.ConsumeToken();
+        if (!dot.HasValue || dot.Value.Kind != TokenKind.Dot)
+            return TokenListParserResult.Empty<TokenKind, Func<Expression, Expression>>(input);
+
+        var memberResult = Token.EqualTo(TokenKind.Identifier)(dot.Remainder);
+        if (!memberResult.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, Func<Expression, Expression>>(memberResult);
+
+        var member = memberResult.Value;
+        var memberName = member.ToStringValue();
+        var memberSpan = SpanOf(member);
+        var cursor = memberResult.Remainder;
+
+        if (TryPeekKind(cursor, TokenKind.LeftParen))
+        {
+            var paren = ParenArgs(cursor);
+            if (!paren.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ArgList, Func<Expression, Expression>>(paren);
+            var args = paren.Value.Arguments;
+            var end = paren.Value.End;
+            return TokenListParserResult.Value<TokenKind, Func<Expression, Expression>>(
+                target => new MethodCallExpression(target, memberName, args, Cover(target.Span, end)),
+                input, paren.Remainder);
+        }
+
+        if (HasGenericArgList(cursor, allowBrace: false, allowParen: true))
+        {
+            var typeArgs = GenericArgs(cursor);
+            if (typeArgs.HasValue && TryPeekKind(typeArgs.Remainder, TokenKind.LeftParen))
+            {
+                var paren = ParenArgs(typeArgs.Remainder);
+                if (!paren.HasValue)
+                    return TokenListParserResult.CastEmpty<TokenKind, ArgList, Func<Expression, Expression>>(paren);
+                var allArgs = typeArgs.Value.Arguments.Concat(paren.Value.Arguments).ToArray();
+                var end = paren.Value.End;
+                return TokenListParserResult.Value<TokenKind, Func<Expression, Expression>>(
+                    target => new MethodCallExpression(target, memberName, allArgs, Cover(target.Span, end)),
+                    input, paren.Remainder);
+            }
+        }
+
+        return TokenListParserResult.Value<TokenKind, Func<Expression, Expression>>(
+            target => new MemberExpression(target, memberName, Cover(target.Span, memberSpan)),
+            input, cursor);
+    }
+
+    private static TokenListParserResult<TokenKind, Expression> ParseBracketExpr(TokenList<TokenKind> input)
+    {
+        var openResult = input.ConsumeToken();
+        if (!openResult.HasValue || openResult.Value.Kind != TokenKind.LeftBracket)
+            return TokenListParserResult.Empty<TokenKind, Expression>(input);
+
+        var openSpan = SpanOf(openResult.Value);
+        var elementsResult = ExprList(openResult.Remainder);
+        if (!elementsResult.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Expression[], Expression>(elementsResult);
+
+        var closeResult = Token.EqualTo(TokenKind.RightBracket)(elementsResult.Remainder);
+        if (!closeResult.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, Expression>(closeResult);
+
+        var elements = elementsResult.Value;
+        var closeSpan = SpanOf(closeResult.Value);
+        var cursor = closeResult.Remainder;
+
+        if (elements.Length != 1)
+        {
+            return TokenListParserResult.Value<TokenKind, Expression>(
+                new ArrayLiteral(elements, Cover(openSpan, closeSpan)), input, cursor);
+        }
+
+        List<(TextSpan OpenSpan, Expression Expr, TextSpan CloseSpan)>? extraBrackets = null;
+        while (TryPeekKind(cursor, TokenKind.LeftBracket))
+        {
+            var nextOpen = cursor.ConsumeToken();
+            var nextExpr = Expr(nextOpen.Remainder);
+            if (!nextExpr.HasValue)
+                return nextExpr;
+            var nextClose = Token.EqualTo(TokenKind.RightBracket)(nextExpr.Remainder);
+            if (!nextClose.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, Expression>(nextClose);
+
+            extraBrackets ??= [];
+            extraBrackets.Add((SpanOf(nextOpen.Value), nextExpr.Value, SpanOf(nextClose.Value)));
+            cursor = nextClose.Remainder;
+        }
+
+        if (TryPeek(cursor, out var nextToken) && IsTypeStartToken(nextToken.Kind))
+        {
+            var elementType = TypeParser(cursor);
+            if (!elementType.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, TypeSyntax, Expression>(elementType);
+
+            var currentType = elementType.Value;
+            if (extraBrackets is not null)
+            {
+                for (var i = extraBrackets.Count - 1; i >= 0; i--)
+                {
+                    var (bOpen, bExpr, _) = extraBrackets[i];
+                    currentType = new ArrayTypeSyntax(bExpr, currentType, Cover(bOpen, currentType.Span));
+                }
+            }
+            var outerArrayType = new ArrayTypeSyntax(elements[0], currentType, Cover(openSpan, currentType.Span));
+            return TokenListParserResult.Value<TokenKind, Expression>(
+                new TypeExpression(outerArrayType, outerArrayType.Span), input, elementType.Remainder);
+        }
+
+        Expression result = new ArrayLiteral(elements, Cover(openSpan, closeSpan));
+        if (extraBrackets is not null)
+        {
+            foreach (var (_, bExpr, bClose) in extraBrackets)
+                result = new IndexExpression(result, bExpr, Cover(result.Span, bClose));
+        }
+        return TokenListParserResult.Value(result, input, cursor);
+    }
+
+    private static TokenListParserResult<TokenKind, TypeSyntax> ParseQualifiedType(TokenList<TokenKind> input)
+    {
+        var nameResult = QualifiedName(input);
+        if (!nameResult.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, QualifiedIdentifier, TypeSyntax>(nameResult);
+
+        var name = nameResult.Value;
+        var cursor = nameResult.Remainder;
+
+        if (TryPeekKind(cursor, TokenKind.Bang))
+        {
+            var bang = cursor.ConsumeToken();
+            var payload = TypeParser(bang.Remainder);
+            if (!payload.HasValue)
+                return payload;
+            return TokenListParserResult.Value<TokenKind, TypeSyntax>(
+                new ErrorUnionTypeSyntax(payload.Value, Cover(name.Span, payload.Value.Span), name.Name),
+                input, payload.Remainder);
+        }
+
+        if (TryPeekKind(cursor, TokenKind.Less))
+        {
+            var args = GenericArgs(cursor);
+            if (!args.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ArgList, TypeSyntax>(args);
+            return TokenListParserResult.Value<TokenKind, TypeSyntax>(
+                new CallTypeSyntax(name.Name, args.Value.Arguments, Cover(name.Span, args.Value.End)),
+                input, args.Remainder);
+        }
+
+        if (TryPeekKind(cursor, TokenKind.LeftParen))
+        {
+            var args = ParenArgs(cursor);
+            if (!args.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ArgList, TypeSyntax>(args);
+            return TokenListParserResult.Value<TokenKind, TypeSyntax>(
+                new CallTypeSyntax(name.Name, args.Value.Arguments, Cover(name.Span, args.Value.End)),
+                input, args.Remainder);
+        }
+
+        return TokenListParserResult.Value<TokenKind, TypeSyntax>(
+            new NamedTypeSyntax(name.Name, name.Span), input, cursor);
+    }
+
+    private static bool TryGetAssignOperator(TokenKind kind, out BinaryOperator? op)
+    {
+        switch (kind)
+        {
+            case TokenKind.Equals:
+                op = null;
+                return true;
+            case TokenKind.PlusEquals:
+                op = BinaryOperator.Add;
+                return true;
+            case TokenKind.MinusEquals:
+                op = BinaryOperator.Subtract;
+                return true;
+            case TokenKind.StarEquals:
+                op = BinaryOperator.Multiply;
+                return true;
+            case TokenKind.SlashEquals:
+                op = BinaryOperator.Divide;
+                return true;
+            default:
+                op = null;
+                return false;
+        }
+    }
+
+    private static bool IsAssignTargetSyntax(Expression expr) =>
+        expr is not (BinaryExpression or UnaryExpression or TryExpression
+            or BorrowExpression or SharedExpression or WeakExpression or CatchExpression);
+
+    private static bool LooksLikeCatchBlock(TokenList<TokenKind> afterCatch)
+    {
+        if (TryPeekKind(afterCatch, TokenKind.LeftBrace))
+            return true;
+
+        var openParen = afterCatch.ConsumeToken();
+        if (!openParen.HasValue || openParen.Value.Kind != TokenKind.LeftParen)
+            return false;
+        var ident = openParen.Remainder.ConsumeToken();
+        if (!ident.HasValue || ident.Value.Kind != TokenKind.Identifier)
+            return false;
+        var closeParen = ident.Remainder.ConsumeToken();
+        if (!closeParen.HasValue || closeParen.Value.Kind != TokenKind.RightParen)
+            return false;
+        return TryPeekKind(closeParen.Remainder, TokenKind.LeftBrace);
+    }
+
+    private static TokenListParserResult<TokenKind, Statement> ParseExpressionBasedStatement(
+        TokenList<TokenKind> input, bool allowCatchBlock)
+    {
+        var exprResult = Equality(input);
+        if (!exprResult.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Expression, Statement>(exprResult);
+
+        var left = exprResult.Value;
+        var cursor = exprResult.Remainder;
+
+        if (IsAssignTargetSyntax(left) && TryPeek(cursor, out var nextToken) && TryGetAssignOperator(nextToken.Kind, out var assignOp))
+        {
+            var opToken = cursor.ConsumeToken();
+            var rhs = Expr(opToken.Remainder);
+            if (!rhs.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, Expression, Statement>(rhs);
+            return TokenListParserResult.Value<TokenKind, Statement>(
+                new AssignStatement(left, assignOp, rhs.Value, Cover(left.Span, rhs.Value.Span)),
+                input, rhs.Remainder);
+        }
+
+        if (TryPeekKind(cursor, TokenKind.Catch))
+        {
+            var catchToken = cursor.ConsumeToken();
+            var afterCatch = catchToken.Remainder;
+
+            if (allowCatchBlock && LooksLikeCatchBlock(afterCatch))
+            {
+                string? errorName = null;
+                var bodyStart = afterCatch;
+                if (TryPeekKind(afterCatch, TokenKind.LeftParen))
+                {
+                    var openParen = afterCatch.ConsumeToken();
+                    var ident = openParen.Remainder.ConsumeToken();
+                    var closeParen = ident.Remainder.ConsumeToken();
+                    errorName = ident.Value.ToStringValue();
+                    bodyStart = closeParen.Remainder;
+                }
+
+                var openBrace = bodyStart.ConsumeToken();
+                var body = BlockBody(openBrace.Remainder);
+                if (!body.HasValue)
+                    return TokenListParserResult.CastEmpty<TokenKind, Statement[], Statement>(body);
+                var closeBrace = Token.EqualTo(TokenKind.RightBrace)(body.Remainder);
+                if (!closeBrace.HasValue)
+                    return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, Statement>(closeBrace);
+
+                return TokenListParserResult.Value<TokenKind, Statement>(
+                    new CatchStatement(left, errorName, body.Value, Cover(left.Span, SpanOf(closeBrace.Value))),
+                    input, closeBrace.Remainder);
+            }
+
+            var fallback = CatchExpr(afterCatch);
+            if (!fallback.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, Expression, Statement>(fallback);
+            var catchExpr = new CatchExpression(left, fallback.Value, Cover(left.Span, fallback.Value.Span));
+            return TokenListParserResult.Value<TokenKind, Statement>(
+                new ExpressionStatement(catchExpr, catchExpr.Span), input, fallback.Remainder);
+        }
+
+        return TokenListParserResult.Value<TokenKind, Statement>(
+            new ExpressionStatement(left, left.Span), input, cursor);
+    }
+
+    private static TokenListParserResult<TokenKind, LoopHeader> ParseForHeader(TokenList<TokenKind> input)
+    {
+        var open = input.ConsumeToken();
+        if (!open.HasValue || open.Value.Kind != TokenKind.LeftParen)
+            return TokenListParserResult.Empty<TokenKind, LoopHeader>(input);
+
+        var cursor = open.Remainder;
+        Statement? init = null;
+        if (!TryPeekKind(cursor, TokenKind.Semicolon))
+        {
+            var first = LoopHeaderStatement(cursor);
+            if (!first.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, Statement, LoopHeader>(first);
+
+            if (TryPeekKind(first.Remainder, TokenKind.RightParen) && first.Value is ExpressionStatement exprStmt)
+            {
+                var closeCond = first.Remainder.ConsumeToken();
+                return TokenListParserResult.Value(
+                    new LoopHeader(null, exprStmt.Expression, null), input, closeCond.Remainder);
+            }
+
+            init = first.Value;
+            cursor = first.Remainder;
+        }
+
+        var semi1 = Token.EqualTo(TokenKind.Semicolon)(cursor);
+        if (!semi1.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, LoopHeader>(semi1);
+
+        var cond = OptionalExpr(semi1.Remainder);
+        if (!cond.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Expression?, LoopHeader>(cond);
+
+        var semi2 = Token.EqualTo(TokenKind.Semicolon)(cond.Remainder);
+        if (!semi2.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, LoopHeader>(semi2);
+
+        var step = OptionalLoopHeaderStatement(semi2.Remainder);
+        if (!step.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Statement?, LoopHeader>(step);
+
+        var close = Token.EqualTo(TokenKind.RightParen)(step.Remainder);
+        if (!close.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, Token<TokenKind>, LoopHeader>(close);
+
+        return TokenListParserResult.Value(
+            new LoopHeader(init, cond.Value, step.Value), input, close.Remainder);
+    }
+
+    private static TokenListParserResult<TokenKind, ImportItem[]> ParseNamedImportItems(TokenList<TokenKind> input)
+    {
+        var cursor = SkipNewLines(input);
+        if (TryPeekKind(cursor, TokenKind.RightBrace))
+            return TokenListParserResult.Value(Array.Empty<ImportItem>(), input, cursor);
+
+        var first = ImportItemParser(cursor);
+        if (!first.HasValue)
+            return TokenListParserResult.CastEmpty<TokenKind, ImportItem, ImportItem[]>(first);
+
+        var items = new List<ImportItem> { first.Value };
+        cursor = first.Remainder;
+
+        while (true)
+        {
+            cursor = SkipNewLines(cursor);
+            if (!TryPeekKind(cursor, TokenKind.Comma))
+                break;
+
+            cursor = SkipNewLines(cursor.ConsumeToken().Remainder);
+            if (TryPeekKind(cursor, TokenKind.RightBrace))
+                break;
+
+            var next = ImportItemParser(cursor);
+            if (!next.HasValue)
+                return TokenListParserResult.CastEmpty<TokenKind, ImportItem, ImportItem[]>(next);
+
+            items.Add(next.Value);
+            cursor = next.Remainder;
+        }
+
+        return TokenListParserResult.Value(items.ToArray(), input, cursor);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------
 
     private static SyntaxNode? FindInvalidDeclaration(IEnumerable<Statement> statements, bool topLevel)
     {
         foreach (var statement in statements)
         {
-            if (statement is ImportDeclaration or ModuleImportDeclaration && !topLevel)
-                return statement;
-            if (statement is TestDeclaration test)
-            {
-                if (!topLevel)
-                    return statement;
-                var nested = FindInvalidDeclaration(test.Body, false);
-                if (nested is not null) return nested;
-            }
-            if (statement is WhiteboxBlockDeclaration whitebox)
-            {
-                if (!topLevel)
-                    return statement;
-                foreach (var wbTest in whitebox.Tests)
-                {
-                    var nested = FindInvalidDeclaration(wbTest.Body, false);
-                    if (nested is not null) return nested;
-                }
-            }
-            if (statement is IfStatement ifStatement)
-            {
-                var nested = FindInvalidDeclaration(ifStatement.ThenBody, false)
-                    ?? (ifStatement.ElseBody is { } elseBody ? FindInvalidDeclaration(elseBody, false) : null);
-                if (nested is not null) return nested;
-            }
-            if (statement is LoopStatement loopStatement)
-            {
-                var nested = FindInvalidDeclaration(loopStatement.Body, false);
-                if (nested is not null) return nested;
-            }
-            if (statement is CatchStatement catchStatement)
-            {
-                var nested = FindInvalidDeclaration(catchStatement.Body, false);
-                if (nested is not null) return nested;
-            }
-            if (statement is FunctionDeclaration function)
-            {
-                if (function.Initializers is { Count: > 0 })
-                    return function;
-                var nested = FindInvalidDeclaration(function.Body, false);
-                if (nested is not null) return nested;
-                if (function.ExpressionBody is StructTypeExpression exprStruct)
-                {
-                    var invalidExprStruct = FindInvalidStructMethods(exprStruct.Methods);
-                    if (invalidExprStruct is not null) return invalidExprStruct;
-                }
-                foreach (var ret in function.Body.OfType<ReturnStatement>())
-                {
-                    if (ret.Value is StructTypeExpression retStruct)
-                    {
-                        var invalidRetStruct = FindInvalidStructMethods(retStruct.Methods);
-                        if (invalidRetStruct is not null) return invalidRetStruct;
-                    }
-                }
-            }
-            if (statement is ConstStatement { Initializer: StructTypeExpression constStruct })
-            {
-                var invalidStruct = FindInvalidStructMethods(constStruct.Methods);
-                if (invalidStruct is not null) return invalidStruct;
-            }
+            var invalid = FindInvalidInStatement(statement, topLevel);
+            if (invalid is not null)
+                return invalid;
         }
         return null;
     }
+
+    private static SyntaxNode? FindInvalidInStatement(Statement statement, bool topLevel) =>
+        statement switch
+        {
+            ImportDeclaration or ModuleImportDeclaration => topLevel ? null : statement,
+            TestDeclaration test => !topLevel ? statement : FindInvalidDeclaration(test.Body, false),
+            WhiteboxBlockDeclaration whitebox => !topLevel
+                ? statement
+                : FindInvalidInWhitebox(whitebox),
+            LetStatement let => FindInvalidInType(let.Type) ?? FindInvalidInExpression(let.Initializer),
+            ConstStatement c => FindInvalidInType(c.Type) ?? FindInvalidInExpression(c.Initializer),
+            ExpressionStatement expr => FindInvalidInExpression(expr.Expression),
+            ReturnStatement ret => FindInvalidInExpression(ret.Value),
+            AssignStatement assign => FindInvalidInExpression(assign.Target) ?? FindInvalidInExpression(assign.Value),
+            IfStatement ifStmt => FindInvalidInExpression(ifStmt.Condition)
+                ?? FindInvalidDeclaration(ifStmt.ThenBody, false)
+                ?? (ifStmt.ElseBody is { } elseBody ? FindInvalidDeclaration(elseBody, false) : null),
+            LoopStatement loop => (loop.Init is { } init ? FindInvalidInStatement(init, false) : null)
+                ?? FindInvalidInExpression(loop.Condition)
+                ?? (loop.Step is { } step ? FindInvalidInStatement(step, false) : null)
+                ?? FindInvalidDeclaration(loop.Body, false),
+            CatchStatement catchStmt => FindInvalidInExpression(catchStmt.Target)
+                ?? FindInvalidDeclaration(catchStmt.Body, false),
+            FunctionDeclaration fn => fn.Initializers is { Count: > 0 }
+                ? fn
+                : FindInvalidInSignature(fn.Parameters, fn.ReturnType)
+                    ?? FindInvalidDeclaration(fn.Body, false)
+                    ?? FindInvalidInExpression(fn.ExpressionBody),
+            _ => null,
+        };
+
+    private static SyntaxNode? FindInvalidInWhitebox(WhiteboxBlockDeclaration whitebox)
+    {
+        foreach (var wbTest in whitebox.Tests)
+        {
+            var nested = FindInvalidDeclaration(wbTest.Body, false);
+            if (nested is not null)
+                return nested;
+        }
+        return null;
+    }
+
+    private static SyntaxNode? FindInvalidInSignature(IReadOnlyList<Parameter> parameters, TypeSyntax? returnType)
+    {
+        foreach (var parameter in parameters)
+        {
+            var invalid = FindInvalidInType(parameter.Type);
+            if (invalid is not null)
+                return invalid;
+        }
+        return FindInvalidInType(returnType);
+    }
+
+    private static SyntaxNode? FindInvalidInExpressions(IReadOnlyList<Expression>? expressions)
+    {
+        if (expressions is null)
+            return null;
+        foreach (var expr in expressions)
+        {
+            var invalid = FindInvalidInExpression(expr);
+            if (invalid is not null)
+                return invalid;
+        }
+        return null;
+    }
+
+    private static SyntaxNode? FindInvalidInExpression(Expression? expression) =>
+        expression switch
+        {
+            null => null,
+            TryExpression e => FindInvalidInExpression(e.Operand),
+            CatchExpression e => FindInvalidInExpression(e.Target) ?? FindInvalidInExpression(e.Fallback),
+            UnaryExpression e => FindInvalidInExpression(e.Operand),
+            BorrowExpression e => FindInvalidInExpression(e.Operand),
+            DerefExpression e => FindInvalidInExpression(e.Operand),
+            SharedExpression e => FindInvalidInExpression(e.Operand),
+            WeakExpression e => FindInvalidInExpression(e.Operand),
+            BinaryExpression e => FindInvalidInExpression(e.Left) ?? FindInvalidInExpression(e.Right),
+            CallExpression e => FindInvalidInExpressions(e.Arguments),
+            MemberExpression e => FindInvalidInExpression(e.Target),
+            MethodCallExpression e => FindInvalidInExpression(e.Target) ?? FindInvalidInExpressions(e.Arguments),
+            StructLiteral e => FindInvalidInExpressions(e.TypeArguments) ?? FindInvalidInExpressions(e.Values),
+            StructTypeExpression e => FindInvalidInStruct(e),
+            InterfaceTypeExpression e => FindInvalidInInterface(e),
+            TypeExpression e => FindInvalidInType(e.Type),
+            ArrayLiteral e => FindInvalidInExpressions(e.Elements),
+            IndexExpression e => FindInvalidInExpression(e.Target) ?? FindInvalidInExpression(e.Index),
+            _ => null,
+        };
+
+    private static SyntaxNode? FindInvalidInStruct(StructTypeExpression structExpr)
+    {
+        if (structExpr.TypeParameters is { } typeParams)
+        {
+            var invalidParams = FindInvalidInSignature(typeParams, null);
+            if (invalidParams is not null)
+                return invalidParams;
+        }
+        if (structExpr.Implements is { } implements)
+        {
+            foreach (var iface in implements)
+            {
+                var invalidIface = FindInvalidInExpressions(iface.TypeArguments);
+                if (invalidIface is not null)
+                    return invalidIface;
+            }
+        }
+        foreach (var field in structExpr.Fields)
+        {
+            var invalidField = FindInvalidInType(field.Type);
+            if (invalidField is not null)
+                return invalidField;
+        }
+        return FindInvalidStructMethods(structExpr.Methods);
+    }
+
+    private static SyntaxNode? FindInvalidInInterface(InterfaceTypeExpression ifaceExpr)
+    {
+        if (ifaceExpr.TypeParameters is { } typeParams)
+        {
+            var invalidParams = FindInvalidInSignature(typeParams, null);
+            if (invalidParams is not null)
+                return invalidParams;
+        }
+        foreach (var method in ifaceExpr.Methods)
+        {
+            var invalid = FindInvalidInSignature(method.Parameters, method.ReturnType);
+            if (invalid is not null)
+                return invalid;
+        }
+        return null;
+    }
+
+    private static SyntaxNode? FindInvalidInType(TypeSyntax? type) =>
+        type switch
+        {
+            null => null,
+            ArrayTypeSyntax a => FindInvalidInExpression(a.Length) ?? FindInvalidInType(a.Element),
+            ErrorUnionTypeSyntax e => FindInvalidInType(e.Payload),
+            BorrowTypeSyntax b => FindInvalidInType(b.Target),
+            RcTypeSyntax r => FindInvalidInType(r.Target),
+            CallTypeSyntax c => FindInvalidInExpressions(c.Arguments),
+            _ => null,
+        };
 
     private static SyntaxNode? FindInvalidStructMethods(IReadOnlyList<MethodDeclaration> methods)
     {
@@ -920,8 +1453,20 @@ public static class LumenParser
         {
             if (method.Function.Initializers is { Count: > 0 } && method.Function.Name != "construct")
                 return method;
-            var nested = FindInvalidDeclaration(method.Function.Body, false);
-            if (nested is not null) return nested;
+            if (method.Function.Initializers is { Count: > 0 } initializers)
+            {
+                foreach (var init in initializers)
+                {
+                    var invalidInit = FindInvalidInExpression(init.Value);
+                    if (invalidInit is not null)
+                        return invalidInit;
+                }
+            }
+            var invalid = FindInvalidInSignature(method.Function.Parameters, method.Function.ReturnType)
+                ?? FindInvalidDeclaration(method.Function.Body, false)
+                ?? FindInvalidInExpression(method.Function.ExpressionBody);
+            if (invalid is not null)
+                return invalid;
         }
         return null;
     }
