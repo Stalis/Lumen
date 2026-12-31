@@ -11,6 +11,10 @@ public enum TypeKind
     Borrow,
     Shared,
     Weak,
+    UninitSlot,
+    Slot,
+    RawBuffer,
+    Extern,
     MetaType,
     Bool,
     String,
@@ -36,7 +40,7 @@ public enum TypeKind
 public sealed record StructField(string Name, LumenType Type);
 
 /// <summary>FunctionIndex is the position in <see cref="TypedProgram.Functions"/>.</summary>
-public sealed record StructMethod(string Name, bool IsStatic, int FunctionIndex, bool IsPublic = false, bool IsConst = false);
+public sealed record StructMethod(string Name, bool IsStatic, int FunctionIndex, bool IsPublic = false, bool IsConst = false, bool MovesSelf = false);
 
 /// <summary>Declared shape of a struct. A class so that struct types are nominal (identity by declaration).</summary>
 public sealed class StructInfo
@@ -90,6 +94,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public StructInfo? Struct { get; init; }
     public InterfaceInfo? Interface { get; init; }
     public ErrorSetInfo? ErrorSet { get; init; }
+    public ExternTypeInfo? ExternType { get; init; }
     public LumenType? ElementType { get; init; }
     public int ArrayLength { get; init; }
     public LumenType? PayloadType { get; init; }
@@ -136,6 +141,15 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public static LumenType Weak(LumenType inner) =>
         new($"weak {inner.Name}", TypeKind.Weak) { InnerType = inner };
 
+    public static LumenType UninitSlot(LumenType inner) =>
+        new($"UninitSlot<{inner.Name}>", TypeKind.UninitSlot) { InnerType = inner };
+
+    public static LumenType Slot(LumenType inner) =>
+        new($"Slot<{inner.Name}>", TypeKind.Slot) { InnerType = inner };
+
+    public static LumenType RawBuffer(LumenType inner) =>
+        new($"RawBuffer<{inner.Name}>", TypeKind.RawBuffer) { InnerType = inner };
+
     private static readonly LumenType[] Named = [I8, I16, I32, I64, U8, U16, U32, U64, Usize, F32, F64, Bool, String];
 
     public bool IsStruct => Kind == TypeKind.Struct;
@@ -144,9 +158,17 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
     public bool IsArray => Kind == TypeKind.Array;
     public bool IsErrorUnion => Kind == TypeKind.ErrorUnion;
     public bool IsBorrow => Kind == TypeKind.Borrow;
+    public bool IsBorrowErrorUnion => Kind == TypeKind.ErrorUnion && PayloadType is { IsBorrow: true };
+    public bool IsBorrowLike => IsBorrow || IsBorrowErrorUnion;
+    public bool IsMutableBorrowLike => IsBorrow ? IsMutable : PayloadType is { IsBorrow: true, IsMutable: true };
     public bool IsShared => Kind == TypeKind.Shared;
     public bool IsWeak => Kind == TypeKind.Weak;
     public bool IsRc => Kind is TypeKind.Shared or TypeKind.Weak;
+    public bool IsUninitSlot => Kind == TypeKind.UninitSlot;
+    public bool IsSlot => Kind == TypeKind.Slot;
+    public bool IsRawBuffer => Kind == TypeKind.RawBuffer;
+    public bool IsMemoryHandle => Kind is TypeKind.UninitSlot or TypeKind.Slot or TypeKind.RawBuffer;
+    public bool IsExtern => Kind == TypeKind.Extern;
     public bool IsMetaType => Kind == TypeKind.MetaType;
     public bool IsBool => Kind == TypeKind.Bool;
     public bool IsString => Kind == TypeKind.String;
@@ -158,7 +180,7 @@ public sealed record LumenType(string Name, TypeKind Kind, int Bits = 0, bool Si
 
     private static bool NeedsDropCore(LumenType type, HashSet<StructInfo> visited)
     {
-        if (type.IsRc)
+        if (type.IsRc || type.IsMemoryHandle || type.ExternType is { IsOwned: true })
             return true;
         if (type.Struct is { } s)
         {

@@ -52,7 +52,7 @@ public class ModuleTests
             path => files.TryGetValue(path, out var content) ? content : null);
         Assert.True(loaded.Succeeded, string.Join("; ", loaded.Diagnostics.Select(d => $"{d.FilePath}: {d.Code} {d.Message}")));
 
-        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance);
+        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
         Assert.True(analyzed.Succeeded, string.Join("; ", analyzed.Diagnostics.Select(d => $"{d.Code} {d.Message}")));
 
         var ir = IrLowerer.Lower(analyzed.Program!);
@@ -160,6 +160,37 @@ public class ModuleTests
     }
 
     [Fact]
+    public void ImportedErrorSetMismatchDiagnosticStripsModulePrefix()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["fs.lumen"] = """
+                pub const FileError = error {
+                    NotFound
+                }
+                """,
+            ["main.lumen"] = """
+                import { FileError } from "./fs"
+
+                fn open(): FileError!i32 {
+                    return error.Missing
+                }
+                """,
+        };
+
+        var loaded = ModuleLoader.Load(
+            new SourceText("main.lumen", files["main.lumen"]),
+            path => files.TryGetValue(path, out var content) ? content : null);
+        Assert.True(loaded.Succeeded, string.Join("; ", loaded.Diagnostics.Select(d => $"{d.FilePath}: {d.Code} {d.Message}")));
+
+        var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
+        Assert.False(analyzed.Succeeded);
+        var diag = Assert.Single(analyzed.Diagnostics, d => d.Code == SemanticAnalyzer.TypeMismatch);
+        Assert.Contains("FileError", diag.Message);
+        Assert.DoesNotContain("$m", diag.Message);
+    }
+
+    [Fact]
     public void CrossModuleOwnershipAndGenericsWorkTogether()
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -243,5 +274,142 @@ public class ModuleTests
             p => syntaxErrFiles.GetValueOrDefault(p));
         var syntaxDiag = Assert.Single(syntaxErrResult.Diagnostics);
         Assert.Equal("bad.lumen", syntaxDiag.FilePath);
+    }
+
+    [Fact]
+    public void ValidatesStdImportsAcrossAllModulesAndDeduplicatesValidOnes()
+    {
+        var unknownInImported = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = "import std:nope\npub fn f(): i32 => 1\n",
+            ["main.lumen"] = "import { f } from \"./lib\"\nprint(f())\n",
+        };
+        var importedRes = ModuleLoader.Load(
+            new SourceText("main.lumen", unknownInImported["main.lumen"]),
+            p => unknownInImported.GetValueOrDefault(p));
+        var importedDiag = Assert.Single(importedRes.Diagnostics);
+        Assert.Equal(SemanticAnalyzer.InvalidImport, importedDiag.Code);
+        Assert.Equal("lib.lumen", importedDiag.FilePath);
+
+        var unknownInEntry = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = "pub fn f(): i32 => 1\n",
+            ["main.lumen"] = "import std:nope\nimport { f } from \"./lib\"\nprint(f())\n",
+        };
+        var entryRes = ModuleLoader.Load(
+            new SourceText("main.lumen", unknownInEntry["main.lumen"]),
+            p => unknownInEntry.GetValueOrDefault(p));
+        var entryDiag = Assert.Single(entryRes.Diagnostics);
+        Assert.Equal(SemanticAnalyzer.InvalidImport, entryDiag.Code);
+        Assert.Equal("main.lumen", entryDiag.FilePath);
+
+        var dupInImported = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = "import std:math\nimport std:math\npub fn root(x: f64): f64 => sqrt(x)\n",
+            ["main.lumen"] = "import { root } from \"./lib\"\nprint(root(4.0))\n",
+        };
+        var dupRes = ModuleLoader.Load(
+            new SourceText("main.lumen", dupInImported["main.lumen"]),
+            p => dupInImported.GetValueOrDefault(p));
+        var dupDiag = Assert.Single(dupRes.Diagnostics);
+        Assert.Equal(SemanticAnalyzer.InvalidImport, dupDiag.Code);
+        Assert.Equal("lib.lumen", dupDiag.FilePath);
+
+        var validBoth = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = "import std:math\npub fn root(x: f64): f64 => sqrt(x)\n",
+            ["main.lumen"] = "import std:math\nimport { root } from \"./lib\"\nprint(root(9.0) + sqrt(16.0))\n",
+        };
+        var (output, diagnostics, unhandled, _, _) = RunModules("main.lumen", validBoth);
+        Assert.Empty(diagnostics);
+        Assert.Null(unhandled);
+        Assert.Equal("7.0\n", output);
+    }
+
+    [Fact]
+    public void RejectsTopLevelExecutableStatementsInImportedModules()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = """
+                pub fn f(): i32 => 1
+                print(42)
+                """,
+            ["main.lumen"] = """
+                import { f } from "./lib"
+                print(f())
+                """,
+        };
+        var result = ModuleLoader.Load(
+            new SourceText("main.lumen", files["main.lumen"]),
+            p => files.GetValueOrDefault(p));
+        Assert.False(result.Succeeded);
+        var diag = Assert.Single(result.Diagnostics);
+        Assert.Equal(SemanticAnalyzer.InvalidImport, diag.Code);
+        Assert.Equal("lib.lumen", diag.FilePath);
+        Assert.Contains("top-level executable statements", diag.Message);
+    }
+
+    [Fact]
+    public void SemanticRuntimeAndComptimeDiagnosticsCarryImportedModuleFilePath()
+    {
+        var semanticFiles = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = """
+                pub fn bad(): i32 {
+                    return "not an int"
+                }
+                """,
+            ["main.lumen"] = """
+                import { bad } from "./lib"
+                print(bad())
+                """,
+        };
+        var semLoaded = ModuleLoader.Load(
+            new SourceText("main.lumen", semanticFiles["main.lumen"]),
+            p => semanticFiles.GetValueOrDefault(p));
+        Assert.True(semLoaded.Succeeded);
+        var semAnalyzed = SemanticAnalyzer.Analyze(semLoaded.Program!, IrComptimeExecutor.Instance, semLoaded.ModuleFilePaths);
+        Assert.False(semAnalyzed.Succeeded);
+        var semDiag = Assert.Single(semAnalyzed.Diagnostics, d => d.Code == SemanticAnalyzer.TypeMismatch);
+        Assert.Equal("lib.lumen", semDiag.FilePath);
+
+        var runtimeFiles = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = """
+                pub fn boom(a: i32, b: i32): i32 => a / b
+                """,
+            ["main.lumen"] = """
+                import { boom } from "./lib"
+                print(boom(10, 0))
+                """,
+        };
+        var (_, rtDiags, _, _, _) = RunModules("main.lumen", runtimeFiles);
+        var rtDiag = Assert.Single(rtDiags);
+        Assert.Equal(IrInterpreter.DivisionByZero, rtDiag.Code);
+        Assert.Equal("lib.lumen", rtDiag.FilePath);
+
+        var comptimeFiles = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lib.lumen"] = """
+                pub comptime fn badCt(): i32 {
+                    print(1)
+                    return 0
+                }
+                """,
+            ["main.lumen"] = """
+                import { badCt } from "./lib"
+                const X = badCt()
+                print(X)
+                """,
+        };
+        var ctLoaded = ModuleLoader.Load(
+            new SourceText("main.lumen", comptimeFiles["main.lumen"]),
+            p => comptimeFiles.GetValueOrDefault(p));
+        Assert.True(ctLoaded.Succeeded);
+        var ctAnalyzed = SemanticAnalyzer.Analyze(ctLoaded.Program!, IrComptimeExecutor.Instance, ctLoaded.ModuleFilePaths);
+        Assert.False(ctAnalyzed.Succeeded);
+        var ctDiag = Assert.Single(ctAnalyzed.Diagnostics, d => d.Code == SemanticAnalyzer.ComptimeError);
+        Assert.Equal("lib.lumen", ctDiag.FilePath);
     }
 }

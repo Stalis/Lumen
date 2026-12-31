@@ -22,8 +22,8 @@ comptime fn MyType(T: type): type {
 - Pure functions, structs, fields, methods, constructors, fixed-size arrays, error unions (`try`/`catch`), `if`/`else`, unified `for`/`while` loops, and `sqrt` (`import std:math`) all work at compile time. Note: top-level `const` initializers, array lengths, and comptime argument thunks do not currently instantiate generic runtime functions/methods.
 - `type` is a compile-time metatype (`LUM1020` if used in runtime variables, fields, or non-comptime functions).
 - Compile-time values (`ComptimeValue`) may be `type`, integers (including `usize`), floats, `bool`, `string`, structs, arrays, and error unions. Interfaces, borrows (`&T`/`&mut T`), `shared`, and `weak` are not supported as comptime values.
-- Anonymous `struct { ... }` (with optional `implements ...`) and `interface { ... }` expressions construct new nominal types when executed in comptime contexts such as `comptime fn` or `const` initializers (via `MakeType`, capturing live comptime locals except `error`, `void`, and `interface`). Parameterized `struct<...>`/`interface<...>` expressions are only allowed in `const Name = ...` declarations (`LUM1050` otherwise).
-- Results are memoized by `(function name, evaluated arguments)`: calling `Span(i32, 4)` twice returns the exact same nominal type. (Note: the cache key formats numeric values without their width/signedness suffix.)
+- Anonymous `struct { ... }` (with optional `implements ...`) and `interface { ... }` expressions construct new nominal types when executed in comptime contexts such as `comptime fn` or `const` initializers (via `MakeType`, capturing live comptime locals except `error`, `void`, `interface`, borrows (`&T`/`&mut T`), `shared`, and `weak`). Parameterized `struct<...>`/`interface<...>` expressions are only allowed in `const Name = ...` declarations (`LUM1050` otherwise).
+- Results are memoized by `(function name, evaluated arguments)`: calling `Span(i32, 4)` twice returns the exact same nominal type.
 - Side effects (`print`), `assert`, and test-only built-ins (`check*`/`require*`) are rejected at compile time (`LUM1050`). Recursion and cycles are capped (`MaxCallDepth = 1000`, `MaxComptimeSteps = 1_000_000` IR instructions; cyclic `const` declarations and host-level recursive `comptime fn` evaluation also report `LUM1051`).
 
 ## Generics as syntactic sugar
@@ -43,7 +43,7 @@ comptime fn Producer(T: type): type { return interface { ... } }
 ```
 
 - `Span<i32, 4>` in type annotations, struct literals (`Span<i32, 4>{[...]}`), `implements` clauses (`implements Producer<string>`), nested angle brackets (`Box<Span<i32, 4>>`), and module-qualified names (`Mod.Span<i32, 4>`) desugars to the same call as `Span(i32, 4)` and shares the same cached type identity. Plain `const X<T: type> = 42` is a syntax error (`LUM0002`).
-- Array lengths parse at `Additive` precedence and accept compile-time integer expressions such as `[Length]T` and `[Double(2)]i32` (`LUM1020` if non-integer, `LUM1005` if negative or `> int.MaxValue`). Interfaces and error unions are rejected as array elements (`LUM1035`).
+- Array lengths parse at `Additive` precedence and accept compile-time integer expressions such as `[Length]T` and `[Double(2)]i32` (`LUM1020` if non-integer, `LUM1005` if negative or `> int.MaxValue`). Interfaces, error unions, and borrows are rejected as array elements (`LUM1035`).
 - Top-level `const` bindings evaluate compile-time values and type aliases (e.g. `const Size = 4`, `const Bytes = [4]u8`, `const IntSpan = Span(i32, 4)`). `const` declarations are top-level only (`LUM1012` for types, `LUM1050` for values).
 - Generic `const` declarations have their parameter lists validated even without an instantiation site; generated methods are type-checked upon instantiation.
 

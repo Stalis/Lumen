@@ -29,7 +29,6 @@ public static class OwnershipPrinter
         var sb = new StringBuilder();
         foreach (var d in decisions)
         {
-            var origin = d.IsExplicit ? "explicit" : "inferred";
             sb.Append(d.FunctionName)
               .Append('(')
               .Append(d.ParameterName)
@@ -38,13 +37,18 @@ public static class OwnershipPrinter
               .Append(") -> ")
               .Append(d.EffectiveType.Name)
               .Append(" [")
-              .Append(origin)
-              .Append(": ")
-              .Append(d.Reason)
+              .Append(FormatLabel(d))
               .Append("]\n");
         }
         return sb.ToString();
     }
+
+    public static string FormatLabel(OwnershipDecision d) =>
+        d.IsExplicit
+            ? $"explicit: {d.Reason}"
+            : d.OriginalType.IsRc
+                ? d.Reason
+                : $"inferred: {d.Reason}";
 }
 
 /// <summary>
@@ -54,16 +58,16 @@ public static class OwnershipPrinter
 internal static class OwnershipInference
 {
     internal sealed record ParamCandidate(
-        int SignatureIndex,
         string FunctionName,
         FunctionDeclaration Declaration,
         IReadOnlyList<LumenType> DeclaredParameterTypes,
-        LumenType? SelfType,
         Dictionary<string, int> NameToSignatureIndex,
         IReadOnlyDictionary<string, StructInfo> Structs);
 
     public static (OwnershipMode[][] Modes, bool[][] IsInferred, List<OwnershipDecision> Decisions) Infer(
-        IReadOnlyList<ParamCandidate> candidates)
+        IReadOnlyList<ParamCandidate> candidates,
+        IReadOnlyDictionary<int, OwnershipMode[]>? knownModes = null,
+        int candidateIndexOffset = 0)
     {
         var count = candidates.Count;
         var modes = new OwnershipMode[count][];
@@ -194,10 +198,19 @@ internal static class OwnershipInference
 
                 void ScanCallArgs(int? calleeIdx, IReadOnlyList<Expression> args)
                 {
+                    OwnershipMode[]? calleeModes = null;
+                    if (calleeIdx is { } ci && ci >= 0)
+                    {
+                        var localIdx = ci - candidateIndexOffset;
+                        if (localIdx >= 0 && localIdx < modes.Length)
+                            calleeModes = modes[localIdx];
+                        else if (knownModes is not null && knownModes.TryGetValue(ci, out var extModes))
+                            calleeModes = extModes;
+                    }
                     for (var a = 0; a < args.Count; a++)
                     {
-                        var argMode = calleeIdx is { } ci && a < modes[ci].Length
-                            ? modes[ci][a]
+                        var argMode = calleeModes is not null && a < calleeModes.Length
+                            ? calleeModes[a]
                             : OwnershipMode.Owned;
                         if (args[a] is NameExpression argName && paramIndexByName.ContainsKey(argName.Name))
                         {
@@ -256,7 +269,7 @@ internal static class OwnershipInference
                             ScanExpr(ce.Fallback, consume: consume);
                             break;
                         case CallExpression call:
-                            if (call.Callee == "print" || call.Callee == "sqrt")
+                            if (call.Callee is "print" or "sqrt" or "alloc" or "allocBuffer" or "emptyBuffer")
                             {
                                 foreach (var a in call.Arguments)
                                     ScanExpr(a, consume: false);
@@ -284,9 +297,31 @@ internal static class OwnershipInference
                                 if (RootName(mc.Target) is { } receiverRoot && paramTypesByName.TryGetValue(receiverRoot, out var rType))
                                 {
                                     var targetType = TargetStructType(mc.Target, rType);
-                                    if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
+                                    if (targetType is { IsMemoryHandle: true })
                                     {
-                                        if (!method.IsConst)
+                                        if (mc.Method is "init" or "deinit" or "dealloc")
+                                            Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via '{mc.Method}'");
+                                        else if (mc.Method is "initAt" or "takeAt" or "deinitAt" or "getMut")
+                                            Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via '{mc.Method}'");
+                                        else if (targetType.IsSlot && targetType.InnerType?.Struct is { } slotStruct
+                                            && slotStruct.Methods.TryGetValue(mc.Method, out var slotMethod))
+                                        {
+                                            if (slotMethod.MovesSelf)
+                                                Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via 'move self' method '{mc.Method}'");
+                                            else if (!slotMethod.IsConst)
+                                                Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via non-const method '{mc.Method}'");
+                                            methodCallee = slotMethod.FunctionIndex;
+                                        }
+                                        else if (mc.Method is not ("capacity" or "get"))
+                                        {
+                                            Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via method '{mc.Method}'");
+                                        }
+                                    }
+                                    else if (targetType?.Struct is { } sInfo && sInfo.Methods.TryGetValue(mc.Method, out var method))
+                                    {
+                                        if (method.MovesSelf)
+                                            Escalate(receiverRoot, OwnershipMode.Owned, $"consumed via 'move self' method '{mc.Method}'");
+                                        else if (!method.IsConst)
                                             Escalate(receiverRoot, OwnershipMode.BorrowMut, $"mutated via non-const method '{mc.Method}'");
                                         methodCallee = method.FunctionIndex;
                                     }
@@ -297,7 +332,15 @@ internal static class OwnershipInference
                                 }
                                 ScanExpr(mc.Target, consume: false);
                             }
-                            ScanCallArgs(methodCallee, mc.Arguments);
+                            if (mc.Method is "init" or "initAt")
+                            {
+                                foreach (var arg in mc.Arguments)
+                                    ScanExpr(arg, consume: true);
+                            }
+                            else
+                            {
+                                ScanCallArgs(methodCallee, mc.Arguments);
+                            }
                             break;
                         case StructLiteral sl:
                             foreach (var v in sl.Values)
@@ -384,17 +427,22 @@ internal static class OwnershipInference
 /// </summary>
 internal static class NllLiveness
 {
-    public static HashSet<string> LiveAfter(
+    public static HashSet<string>[] ComputeLiveAfterAll(
         IReadOnlyList<Statement> statements,
-        int startIndex,
-        HashSet<string>? liveAfterBlock)
+        IReadOnlySet<string>? liveAfterBlock)
     {
+        var result = new HashSet<string>[statements.Count];
+        if (statements.Count == 0)
+            return result;
         var live = liveAfterBlock is null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(liveAfterBlock, StringComparer.Ordinal);
-        for (var i = statements.Count - 1; i >= startIndex; i--)
+        for (var i = statements.Count - 1; i >= 0; i--)
+        {
+            result[i] = new HashSet<string>(live, StringComparer.Ordinal);
             UpdateForStatement(statements[i], live);
-        return live;
+        }
+        return result;
     }
 
     public static HashSet<string> CollectStatementVars(Statement? statement)

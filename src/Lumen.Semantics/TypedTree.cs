@@ -9,7 +9,10 @@ public sealed record TypedProgram(
     IReadOnlyList<TypedStatement> TopLevel,
     int EntryFunctionIndex = -1,
     IReadOnlyList<OwnershipDecision>? OwnershipDecisions = null,
-    IReadOnlyList<TypedTest>? Tests = null);
+    IReadOnlyList<TypedTest>? Tests = null,
+    IReadOnlyList<ExternFunctionInfo>? ExternFunctions = null,
+    IReadOnlyList<ExternTypeInfo>? ExternTypes = null,
+    IReadOnlyDictionary<string, IReadOnlyList<ExternDirective>>? ExternDirectives = null);
 
 public sealed record TypedTest(string Name, int FunctionIndex, TextSpan Span, bool IsWhitebox = false);
 
@@ -23,7 +26,9 @@ public sealed record TypedFunction(
     IReadOnlyList<TypedStatement> Body,
     TextSpan Span,
     bool IsComptime = false,
-    bool HasSelf = false);
+    bool HasSelf = false,
+    string? FilePath = null,
+    bool MovesSelf = false);
 
 public abstract record TypedStatement(TextSpan Span);
 
@@ -79,6 +84,32 @@ public sealed record TypedMakeWeak(TypedExpression Source, LumenType Type, TextS
 
 public sealed record TypedUpgradeWeak(TypedExpression WeakRef, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 
+public enum BufferOpKind
+{
+    SlotInit,
+    SlotDeinit,
+    SlotDealloc,
+    BufferCapacity,
+    BufferInitAt,
+    BufferTakeAt,
+    BufferDeinitAt,
+    BufferGet,
+    BufferGetMut,
+    BufferDealloc,
+}
+
+public sealed record TypedAllocSlot(LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedAllocBuffer(TypedExpression? Capacity, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
+
+public sealed record TypedBufferOp(
+    BufferOpKind Kind,
+    TypedExpression Buffer,
+    TypedExpression? Index,
+    TypedExpression? Value,
+    LumenType Type,
+    TextSpan Span) : TypedExpression(Type, Span);
+
 public sealed record TypedBinary(
     BinaryOperator Operator,
     TypedExpression Left,
@@ -95,7 +126,14 @@ public sealed record TypedCall(
     IReadOnlyList<TypedExpression> Arguments,
     LumenType Type,
     TextSpan Span,
-    bool HasSelf = false) : TypedExpression(Type, Span);
+    bool HasSelf = false,
+    bool MovesSelf = false) : TypedExpression(Type, Span);
+
+public sealed record TypedExternCall(
+    int ExternIndex,
+    IReadOnlyList<TypedExpression> Arguments,
+    LumenType Type,
+    TextSpan Span) : TypedExpression(Type, Span);
 
 public sealed record TypedInterfaceConvert(TypedExpression Value, LumenType Type, TextSpan Span) : TypedExpression(Type, Span);
 

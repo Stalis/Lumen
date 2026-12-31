@@ -34,7 +34,9 @@ public sealed record IrFunction(
     IReadOnlyList<string?> RegisterNames,
     IReadOnlyList<LumenType> RegisterTypes,
     bool IsComptime = false,
-    string? HeaderComment = null)
+    string? HeaderComment = null,
+    string? FilePath = null,
+    bool HasBorrowedSelf = false)
 {
     public int RegisterCount => RegisterNames.Count;
 }
@@ -48,13 +50,14 @@ public sealed record IrProgram(
     IReadOnlyList<LumenType>? TypeConstants = null,
     IReadOnlyDictionary<LumenType, int>? Destructors = null,
     bool EntryReturnsErrorUnion = false,
-    IReadOnlyList<IrTest>? Tests = null)
+    IReadOnlyList<IrTest>? Tests = null,
+    IReadOnlyDictionary<int, int>? FunctionIndexMap = null,
+    IReadOnlyList<ExternFunctionInfo>? ExternFunctions = null,
+    IReadOnlyList<ExternTypeInfo>? ExternTypes = null,
+    IReadOnlyDictionary<string, IReadOnlyList<ExternDirective>>? ExternDirectives = null)
 {
     public IReadOnlyList<string> Strings => StringConstants ?? [];
     public IReadOnlyList<LumenType> Types => TypeConstants ?? [];
     public IReadOnlyList<IrTest> TestEntries => Tests ?? [];
     public IrFunction Main => Functions[0];
-    public IReadOnlyList<Instruction> Instructions => Main.Instructions;
-    public IReadOnlyList<string?> RegisterNames => Main.RegisterNames;
-    public int RegisterCount => Main.RegisterCount;
 }

@@ -1,0 +1,43 @@
+import std:mem
+import { Vector, VecError } from "std:vec"
+import { Resource, slotReuseDemo, sumVector } from "./09_memory_and_vector"
+
+test "UninitSlot and Slot reuse memory cleanly" {
+    let total = try slotReuseDemo()
+    checkEq(total, 57)
+}
+
+test "Vector<i32> grows, mutates via getMut, and sums elements" {
+    let sum = try sumVector()
+    checkEq(sum, 155)
+}
+
+test "Vector<Resource> manages owning elements and reports bounds/empty errors" {
+    let v = Vector<Resource>.construct()
+    checkEq(v.length(), 0)
+    check(v.isEmpty())
+    checkThrowsAs(v.pop(), VecError.Empty)
+    checkThrowsAs(v.get(0), VecError.IndexOutOfBounds)
+
+    try v.push(Resource{1})
+    try v.push(Resource{2})
+    try v.push(Resource{3})
+    try v.push(Resource{4})
+    try v.push(Resource{5})
+
+    checkEq(v.length(), 5)
+    check(v.capacity() >= 5)
+
+    let first = try v.get(0)
+    checkEq(first.id, 1)
+
+    let second = try v.getMut(1)
+    second.rename(20)
+    let secondRead = try v.get(1)
+    checkEq(secondRead.id, 20)
+
+    try v.set(2, Resource{30})
+    let popped = try v.pop()
+    checkEq(popped.id, 5)
+    checkEq(v.length(), 4)
+}

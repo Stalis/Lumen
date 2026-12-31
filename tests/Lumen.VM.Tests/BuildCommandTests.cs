@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Lumen.Compiler.CLI;
+using Spectre.Console;
 
 namespace Lumen.VM.Tests;
 
@@ -41,6 +42,38 @@ public sealed class BuildCommandTests : IDisposable
         Assert.False(Directory.Exists(OutputDirectory));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void EmptyOrWhitespaceCompilerFallsBackToDefault(string? compilerName)
+    {
+        var source = WriteSource("print(1)\n");
+        var result = BuildCommand.Execute(source, OutputDirectory, compilerName, start =>
+        {
+            Assert.Equal("c++", start.FileName);
+            File.WriteAllText(start.ArgumentList[^1], "bin");
+            return 0;
+        });
+        Assert.Equal(0, result);
+    }
+
+    [Fact]
+    public void TestFileFailsBeforeInvokingCompilerWithHint()
+    {
+        var testPath = Path.Combine(_directory, "sample.test.lumen");
+        File.WriteAllText(testPath, "test \"ok\" { check(true) }\n");
+        using var writer = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(writer) });
+        console.Profile.Width = 4096;
+        var result = BuildCommand.Execute(testPath, OutputDirectory, "unused", UnexpectedCompiler, console);
+        Assert.Equal(1, result);
+        Assert.False(Directory.Exists(OutputDirectory));
+        var output = writer.ToString();
+        Assert.Contains("is a test file", output);
+        Assert.Contains($"lumen test {testPath}", output);
+    }
+
     [Fact]
     public void PublicBuildReportsMissingFile()
     {
@@ -50,12 +83,39 @@ public sealed class BuildCommandTests : IDisposable
     [Theory]
     [InlineData("let x =\n")]
     [InlineData("print(missing)\n")]
-    [InlineData("print(true)\n")]
+    [InlineData("let a = [1, 2]\nprint(a[0])\n")]
     public void InvalidOrUnsupportedSourceFailsBeforeCompiler(string source)
     {
         var result = BuildCommand.Execute(WriteSource(source), OutputDirectory, "unused", UnexpectedCompiler);
         Assert.Equal(1, result);
         Assert.False(Directory.Exists(OutputDirectory));
+    }
+
+    [Fact]
+    public void ForwardsCliAndExternProviderBuildFlags()
+    {
+        var source = WriteSource("""
+            extern "C" {
+                header "<math.h>"
+                link "m"
+                include_dir "/opt/provider/include"
+                fn sin(x: f64): f64
+            }
+            print(sin(0.0))
+            """);
+        var result = BuildCommand.Execute(source, OutputDirectory, "fake-cxx", start =>
+        {
+            Assert.Contains("-I", start.ArgumentList);
+            Assert.Contains("/opt/provider/include", start.ArgumentList);
+            Assert.Contains("/opt/cli/include", start.ArgumentList);
+            Assert.Contains("-L", start.ArgumentList);
+            Assert.Contains("/opt/cli/lib", start.ArgumentList);
+            Assert.Contains("-lm", start.ArgumentList);
+            Assert.Contains("-lcustom", start.ArgumentList);
+            File.WriteAllText(start.ArgumentList[^1], "bin");
+            return 0;
+        }, includeDirs: ["/opt/cli/include"], libDirs: ["/opt/cli/lib"], linkLibs: ["custom"]);
+        Assert.Equal(0, result);
     }
 
     [Fact]

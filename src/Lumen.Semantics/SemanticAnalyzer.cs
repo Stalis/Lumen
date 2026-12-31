@@ -53,6 +53,8 @@ public static class SemanticAnalyzer
     public const string BorrowError = "LUM1063";
     public const string BorrowViolation = "LUM1064";
     public const string TestError = "LUM1070";
+    public const string ExternError = "LUM1080";
+    public const string ExternTypeError = "LUM1081";
 
     private const string PrintName = "print";
     private const string AssertName = "assert";
@@ -95,22 +97,57 @@ public static class SemanticAnalyzer
         LumenType? ConstructorType = null,
         IReadOnlyDictionary<string, ComptimeValue>? ComptimeEnv = null,
         bool IsComptime = false,
-        HashSet<int>? InferredBorrowParams = null);
+        HashSet<int>? InferredBorrowParams = null,
+        bool MovesSelf = false);
 
     private sealed record GenericFunctionTemplate(
         string Name,
         FunctionDeclaration Declaration,
         LumenType? SelfType,
         bool IsConst,
-        IReadOnlyDictionary<string, ComptimeValue>? BaseEnv);
+        IReadOnlyDictionary<string, ComptimeValue>? BaseEnv,
+        bool MovesSelf = false);
 
-    public static AnalysisResult Analyze(ProgramSyntax program, IComptimeExecutor? comptimeExecutor = null)
+    private sealed record GenericExternTemplate(
+        string Name,
+        string Abi,
+        ExternFunctionDeclaration Declaration,
+        IReadOnlyList<ExternDirective> Directives,
+        IExternSemanticsProvider Provider);
+
+    public static AnalysisResult Analyze(
+        ProgramSyntax program,
+        IComptimeExecutor? comptimeExecutor = null,
+        IReadOnlyDictionary<string, string>? moduleFilePaths = null,
+        ExternSemanticsRegistry? externRegistry = null)
     {
+        var registry = externRegistry ?? ExternSemanticsRegistry.Default;
         var diagnostics = new List<Diagnostic>();
+        string? currentFilePath = null;
+        string? FilePathFor(string? name) => ResolveModuleFilePath(name, moduleFilePaths) ?? currentFilePath;
+        string? SwapFilePath(string? next)
+        {
+            var prev = currentFilePath;
+            currentFilePath = next;
+            return prev;
+        }
+        const int maxGenericInstantiationDepth = 64;
+        const int maxGenericInstantiations = 512;
+
         var signatures = new Dictionary<string, Signature>(StringComparer.Ordinal);
         var genericFunctions = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
         var genericMethods = new Dictionary<string, GenericFunctionTemplate>(StringComparer.Ordinal);
+        var genericInstances = new Dictionary<string, Signature>(StringComparer.Ordinal);
+        var externFunctions = new Dictionary<string, ExternFunctionInfo>(StringComparer.Ordinal);
+        var genericExternFunctions = new Dictionary<string, GenericExternTemplate>(StringComparer.Ordinal);
+        var genericExternInstances = new Dictionary<string, ExternFunctionInfo>(StringComparer.Ordinal);
+        var orderedExternFunctions = new List<ExternFunctionInfo>();
+        var externTypes = new List<ExternTypeInfo>();
+        var externDirectives = new Dictionary<string, List<ExternDirective>>(StringComparer.Ordinal);
+        var validExternBlocks = new List<(ExternBlockDeclaration Block, IExternSemanticsProvider Provider, List<ExternDirective> Directives)>();
+        var genericInstantiationDepth = 0;
         var allOwnershipDecisions = new List<OwnershipDecision>();
+        var inferredParamModes = new Dictionary<int, OwnershipMode[]>();
         var nameToSigIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         var ordered = new List<Signature>();
         var compiled = new List<TypedFunction?>();
@@ -119,7 +156,7 @@ public static class SemanticAnalyzer
         var comptimeFunctions = new Dictionary<string, FunctionDeclaration>(StringComparer.Ordinal);
         var pendingImplements = new List<(StructInfo Info, IReadOnlyList<InterfaceReference> Implements, IReadOnlyDictionary<string, ComptimeValue>? Env)>();
         var topLevelComptimeEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-        var structs = DeclareTypes(program, diagnostics, out var declaredStructs, out var declaredInterfaces, out var declaredErrorSets, out var otherConsts, out var types);
+        var structs = DeclareTypes(program, diagnostics, moduleFilePaths, out var declaredStructs, out var declaredInterfaces, out var declaredErrorSets, out var otherConsts, out var types);
         var pendingConsts = otherConsts.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var evaluatingConsts = new HashSet<string>(StringComparer.Ordinal);
         var evaluatedConsts = new HashSet<string>(StringComparer.Ordinal);
@@ -131,7 +168,32 @@ public static class SemanticAnalyzer
             ordered.Add(signature);
             compiled.Add(null);
             signatures[signature.Name] = signature;
+            nameToSigIndex[signature.Name] = idx;
             return idx;
+        }
+
+        Signature ApplyInferredBorrows(int sigIndex, OwnershipMode[] modes, bool[] flags)
+        {
+            inferredParamModes[sigIndex] = modes;
+            var sig = ordered[sigIndex];
+            HashSet<int>? inferredBorrows = null;
+            LumenType[]? updatedParams = null;
+            for (var p = 0; p < sig.ParameterTypes.Count; p++)
+            {
+                if (!flags[p] || modes[p] == OwnershipMode.Owned)
+                    continue;
+                updatedParams ??= [.. sig.ParameterTypes];
+                updatedParams[p] = LumenType.Borrow(sig.ParameterTypes[p], modes[p] == OwnershipMode.BorrowMut);
+                inferredBorrows ??= [];
+                inferredBorrows.Add(p);
+            }
+            if (updatedParams is not null)
+            {
+                sig = sig with { ParameterTypes = updatedParams, InferredBorrowParams = inferredBorrows };
+                ordered[sigIndex] = sig;
+                signatures[sig.Name] = sig;
+            }
+            return sig;
         }
 
         void EnqueueCompile(int signatureIndex)
@@ -141,30 +203,105 @@ public static class SemanticAnalyzer
         }
 
         var hasMath = false;
+        var hasMem = false;
         foreach (var import in program.Statements.OfType<ImportDeclaration>())
         {
-            if (import.Module != "std" || import.Name != "math" || hasMath)
-                Report(diagnostics, InvalidImport, $"Unknown or duplicate import '{import.Module}:{import.Name}'.", import.Span);
-            else
+            if (import.Module == "std" && import.Name == "math" && !hasMath)
                 hasMath = true;
+            else if (import.Module == "std" && import.Name == "mem" && !hasMem)
+                hasMem = true;
+            else
+                Report(diagnostics, InvalidImport, $"Unknown or duplicate import '{import.Module}:{import.Name}'.", import.Span);
         }
+        ErrorSetInfo? allocErrorSet = null;
         if (hasMath)
         {
             foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name == "sqrt"))
-                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, "'sqrt' is imported and cannot be declared.", declaration.Span, filePath: FilePathFor(declaration.Name));
+        }
+        if (hasMem)
+        {
+            allocErrorSet = new ErrorSetInfo("AllocError");
+            allocErrorSet.Tags.Add("OutOfMemory");
+            if (!types.TryAdd("AllocError", allocErrorSet.Type))
+                Report(diagnostics, DuplicateName, "'AllocError' is imported and cannot be declared.", default);
+            foreach (var declaration in program.Statements.OfType<ConstStatement>().Where(c => c.Name is "alloc" or "allocBuffer" or "emptyBuffer" or "AllocError" or "UninitSlot" or "Slot" or "RawBuffer"))
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is imported and cannot be declared.", declaration.Span, filePath: FilePathFor(declaration.Name));
+        }
+
+        // Collect extern blocks: validate ABIs, directives, and register opaque extern types before resolving structs/functions.
+        var pendingExternValidation = new List<(ExternFunctionInfo Info, IExternSemanticsProvider Provider, TextSpan Span, string? FilePath)>();
+        foreach (var block in program.Statements.OfType<ExternBlockDeclaration>())
+        {
+            var blockFilePath = block.Types.Count > 0
+                ? FilePathFor(block.Types[0].Name)
+                : block.Functions.Count > 0
+                    ? FilePathFor(block.Functions[0].Name)
+                    : currentFilePath;
+            var prevFilePath = SwapFilePath(blockFilePath);
+            try
+            {
+                if (!registry.TryGet(block.Abi, out var provider))
+                {
+                    Report(diagnostics, ExternError, $"Unknown extern ABI '{block.Abi}'.", block.Span, filePath: currentFilePath);
+                    continue;
+                }
+
+                var blockDirs = new List<ExternDirective>(block.Directives.Count);
+                if (!externDirectives.TryGetValue(block.Abi, out var abiDirs))
+                {
+                    abiDirs = [];
+                    externDirectives[block.Abi] = abiDirs;
+                }
+                foreach (var dirSyntax in block.Directives)
+                {
+                    var dir = new ExternDirective(dirSyntax.Key, dirSyntax.Value, dirSyntax.Span);
+                    provider.ValidateDirective(dir, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: currentFilePath));
+                    blockDirs.Add(dir);
+                    if (!abiDirs.Any(d => d.Key == dir.Key && d.Value == dir.Value))
+                        abiDirs.Add(dir);
+                }
+
+                foreach (var extTypeDecl in block.Types)
+                {
+                    var typeFilePath = FilePathFor(extTypeDecl.Name);
+                    if (IsReservedBuiltin(extTypeDecl.Name))
+                    {
+                        Report(diagnostics, BuiltinNameReserved, $"'{extTypeDecl.Name}' is a built-in and cannot be declared.", extTypeDecl.Span, filePath: typeFilePath);
+                        continue;
+                    }
+                    if (types.ContainsKey(extTypeDecl.Name) || LumenType.TryParse(extTypeDecl.Name) is not null || pendingConsts.ContainsKey(extTypeDecl.Name))
+                    {
+                        Report(diagnostics, DuplicateName, $"'{extTypeDecl.Name}' is already declared.", extTypeDecl.Span, filePath: typeFilePath);
+                        continue;
+                    }
+                    var extType = new ExternTypeInfo(extTypeDecl.Name, block.Abi, extTypeDecl.NativeName ?? extTypeDecl.Name, extTypeDecl.IsOwned, blockDirs);
+                    provider.ValidateType(extType, extTypeDecl.Span, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: typeFilePath));
+                    types.Add(extTypeDecl.Name, extType.Type);
+                    externTypes.Add(extType);
+                }
+
+                validExternBlocks.Add((block, provider, blockDirs));
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         // Collect comptime functions before resolving fields and signatures so type positions can call them.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => f.IsComptime))
         {
-            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+            var declFilePath = FilePathFor(declaration.Name);
+            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt"
+                || hasMem && declaration.Name is "alloc" or "allocBuffer" or "emptyBuffer" or "AllocError" or "UninitSlot" or "Slot" or "RawBuffer")
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
+                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span, filePath: declFilePath);
                 continue;
             }
             if (comptimeFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name) || LumenType.TryParse(declaration.Name) is not null)
             {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span, filePath: declFilePath);
                 continue;
             }
             comptimeFunctions[declaration.Name] = declaration;
@@ -178,72 +315,90 @@ public static class SemanticAnalyzer
             IReadOnlyList<MethodDeclaration> methods,
             IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var method in methods)
+            var prevFilePath = SwapFilePath(FilePathFor(structName));
+            try
             {
-                var function = method.Function;
-                var isConstructor = function.Name == "construct" && function.Initializers is { Count: > 0 };
-                if (function.Name == "construct" && !isConstructor)
-                    Report(diagnostics, InvalidConstructor, "A construct method requires an initializer list.", method.Span);
-                if (isConstructor && (method.IsStatic || function.ReturnType is not null || function.ExpressionBody is not null))
-                    Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span);
-                if (method.IsConst && (method.IsStatic || function.Name == "construct"))
-                    Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span);
-                if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
-                    Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span);
-                if (info.Methods.ContainsKey(function.Name))
+                foreach (var method in methods)
                 {
-                    Report(diagnostics, DuplicateMember, $"'{structName}.{function.Name}' is already declared.", method.Span);
-                    continue;
-                }
-
-                var qualified = $"{structName}.{function.Name}";
-                if (function.Parameters.Any(p => p.IsComptime))
-                {
-                    if (isConstructor || function.Name == "deinit")
+                    var function = method.Function;
+                    var isConstructor = function.Name == "construct" && function.Initializers is { Count: > 0 };
+                    if (function.Name == "construct" && !isConstructor)
+                        Report(diagnostics, InvalidConstructor, "A construct method requires an initializer list.", method.Span, filePath: currentFilePath);
+                    if (isConstructor && (method.IsStatic || function.ReturnType is not null || function.ExpressionBody is not null))
+                        Report(diagnostics, InvalidConstructor, "A constructor must be an instance block method without a return annotation.", method.Span, filePath: currentFilePath);
+                    if (method.IsConst && (method.IsStatic || function.Name == "construct"))
+                        Report(diagnostics, ConstViolation, "'const' requires a non-constructor instance method.", method.Span, filePath: currentFilePath);
+                    if (method.MovesSelf && (method.IsStatic || method.IsConst || isConstructor || function.Name == "deinit"))
+                        Report(diagnostics, InvalidDestructor, "'move self' is only allowed on non-static, non-const instance methods.", method.Span, filePath: currentFilePath);
+                    if (function.Name == "deinit" && (method.IsStatic || method.IsConst || function.Parameters.Count > 0 || function.ReturnType is not null || function.ExpressionBody is not null || function.Initializers is { Count: > 0 }))
+                        Report(diagnostics, InvalidDestructor, "'deinit' must be a non-static, non-const instance block method with no parameters and no return type.", method.Span, filePath: currentFilePath);
+                    if (info.Methods.ContainsKey(function.Name))
                     {
-                        Report(diagnostics, ComptimeError, $"'{function.Name}' cannot have comptime parameters.", method.Span);
+                        Report(diagnostics, DuplicateMember, $"'{structName}.{function.Name}' is already declared.", method.Span, filePath: currentFilePath);
                         continue;
                     }
-                    genericMethods[qualified] = new GenericFunctionTemplate(
-                        qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env);
-                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst);
-                    continue;
+
+                    var qualified = $"{structName}.{function.Name}";
+                    if (function.Parameters.Any(p => p.IsComptime))
+                    {
+                        if (isConstructor || function.Name == "deinit")
+                        {
+                            Report(diagnostics, ComptimeError, $"'{function.Name}' cannot have comptime parameters.", method.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        genericMethods[qualified] = new GenericFunctionTemplate(
+                            qualified, function, method.IsStatic ? null : info.Type, method.IsConst, env, method.MovesSelf);
+                        info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic, -1, method.IsPublic, method.IsConst, method.MovesSelf);
+                        continue;
+                    }
+
+                    var parameterTypes = function.Parameters
+                        .Select(p => comptime.ResolveType(p.Type, env))
+                        .ToArray();
+                    var returnType = isConstructor ? info.Type : function.ReturnType is null
+                        ? LumenType.Void
+                        : comptime.ResolveType(function.ReturnType, env);
+
+                    var signature = new Signature(
+                        ordered.Count, qualified, function, parameterTypes, returnType,
+                        method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
+                        isConstructor ? info.Type : null, env, MovesSelf: method.MovesSelf);
+                    var methodIndex = AddSignature(signature);
+                    info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst, method.MovesSelf);
                 }
-
-                var parameterTypes = function.Parameters
-                    .Select(p => comptime.ResolveType(p.Type, env))
-                    .ToArray();
-                var returnType = isConstructor ? info.Type : function.ReturnType is null
-                    ? LumenType.Void
-                    : comptime.ResolveType(function.ReturnType, env);
-
-                var signature = new Signature(
-                    ordered.Count, qualified, function, parameterTypes, returnType,
-                    method.IsStatic || isConstructor ? null : info.Type, method.IsConst,
-                    isConstructor ? info.Type : null, env);
-                var methodIndex = AddSignature(signature);
-                info.Methods[function.Name] = new StructMethod(function.Name, method.IsStatic || isConstructor, methodIndex, method.IsPublic, method.IsConst);
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
         void RegisterStructFields(StructInfo info, IReadOnlyList<FieldDeclaration> fields, IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var field in fields)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (info.FieldIndex(field.Name) >= 0)
+                foreach (var field in fields)
                 {
-                    Report(diagnostics, DuplicateMember, $"Field '{field.Name}' is already declared.", field.Span);
-                    continue;
-                }
+                    if (info.FieldIndex(field.Name) >= 0)
+                    {
+                        Report(diagnostics, DuplicateMember, $"Field '{field.Name}' is already declared.", field.Span, filePath: currentFilePath);
+                        continue;
+                    }
 
-                var type = comptime.ResolveType(field.Type, env);
-                if (type.IsInterface || type.IsErrorUnion || type.IsBorrow)
-                {
-                    Report(diagnostics, StructNotSupported, "Struct fields cannot have interface, error union, or borrow types.", field.Span);
-                    type = LumenType.Error;
-                }
+                    var type = comptime.ResolveType(field.Type, env);
+                    if (type.IsInterface || type.IsErrorUnion || type.IsBorrow)
+                    {
+                        Report(diagnostics, StructNotSupported, "Struct fields cannot have interface, error union, or borrow types.", field.Span, filePath: currentFilePath);
+                        type = LumenType.Error;
+                    }
 
-                info.Fields.Add(new StructField(field.Name, type));
+                    info.Fields.Add(new StructField(field.Name, type));
+                }
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -253,7 +408,7 @@ public static class SemanticAnalyzer
             {
                 if (HasCyclicLayout(field.Type, info, []))
                 {
-                    Report(diagnostics, StructNotSupported, $"Struct '{info.Name}' has a cyclic value layout with infinite size.", span);
+                    Report(diagnostics, StructNotSupported, $"Struct '{info.Name}' has a cyclic value layout with infinite size.", span, filePath: FilePathFor(info.Name));
                     return;
                 }
             }
@@ -261,24 +416,32 @@ public static class SemanticAnalyzer
 
         void RegisterInterfaceMethods(InterfaceInfo info, IReadOnlyList<InterfaceMethodSignature> methods, IReadOnlyDictionary<string, ComptimeValue>? env)
         {
-            foreach (var method in methods)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (info.Methods.ContainsKey(method.Name))
+                foreach (var method in methods)
                 {
-                    Report(diagnostics, DuplicateMember, $"'{info.Name}.{method.Name}' is already declared.", method.Span);
-                    continue;
+                    if (info.Methods.ContainsKey(method.Name))
+                    {
+                        Report(diagnostics, DuplicateMember, $"'{info.Name}.{method.Name}' is already declared.", method.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var parameter in method.Parameters)
+                    {
+                        if (parameter.IsComptime)
+                            Report(diagnostics, ComptimeError, "Interface methods cannot have comptime parameters.", parameter.Span, filePath: currentFilePath);
+                        if (!names.Add(parameter.Name))
+                            Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                    }
+                    var parameters = method.Parameters.Select(p => comptime.ResolveType(p.Type, env)).ToArray();
+                    var result = method.ReturnType is null ? LumenType.Void : comptime.ResolveType(method.ReturnType, env);
+                    info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
                 }
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var parameter in method.Parameters)
-                {
-                    if (parameter.IsComptime)
-                        Report(diagnostics, ComptimeError, "Interface methods cannot have comptime parameters.", parameter.Span);
-                    if (!names.Add(parameter.Name))
-                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                }
-                var parameters = method.Parameters.Select(p => comptime.ResolveType(p.Type, env)).ToArray();
-                var result = method.ReturnType is null ? LumenType.Void : comptime.ResolveType(method.ReturnType, env);
-                info.Methods.Add(method.Name, new InterfaceMethod(method.Name, parameters, result, method.IsConst));
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -289,15 +452,205 @@ public static class SemanticAnalyzer
             TextSpan callSpan,
             Func<Expression, LumenType?> inferArgType)
         {
+            if (genericInstantiationDepth >= maxGenericInstantiationDepth)
+            {
+                Report(diagnostics, ComptimeError,
+                    $"Maximum generic instantiation depth ({maxGenericInstantiationDepth}) exceeded while instantiating '{template.Name}'.",
+                    callSpan, filePath: currentFilePath);
+                return null;
+            }
+
+            genericInstantiationDepth++;
+            try
+            {
+                var allParams = template.Declaration.Parameters;
+                var comptimeParams = allParams.Where(p => p.IsComptime).ToList();
+                var runtimeParams = allParams.Where(p => !p.IsComptime).ToList();
+
+                var instanceEnv = template.BaseEnv is null
+                    ? new Dictionary<string, ComptimeValue>(StringComparer.Ordinal)
+                    : new Dictionary<string, ComptimeValue>(template.BaseEnv, StringComparer.Ordinal);
+                var comptimeValues = new List<ComptimeValue>(comptimeParams.Count);
+                List<Expression> runtimeArgs;
+
+                var templateFilePath = FilePathFor(template.Name);
+                if (callArgs.Count == allParams.Count)
+                {
+                    runtimeArgs = new List<Expression>(runtimeParams.Count);
+                    for (var i = 0; i < allParams.Count; i++)
+                    {
+                        var p = allParams[i];
+                        if (p.IsComptime)
+                        {
+                            LumenType pType;
+                            var prevFilePath = SwapFilePath(templateFilePath);
+                            try
+                            {
+                                pType = comptime.ResolveType(p.Type, instanceEnv, allowMetaType: true);
+                            }
+                            finally
+                            {
+                                SwapFilePath(prevFilePath);
+                            }
+                            if (pType.Kind == TypeKind.Error)
+                                return null;
+                            var value = comptime.EvaluateValue(callArgs[i], callerEnv, pType);
+                            if (value is null)
+                                return null;
+                            if (!instanceEnv.TryAdd(p.Name, value))
+                            {
+                                Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span, filePath: templateFilePath);
+                                return null;
+                            }
+                            comptimeValues.Add(value);
+                        }
+                        else
+                        {
+                            runtimeArgs.Add(callArgs[i]);
+                        }
+                    }
+                }
+                else if (callArgs.Count == runtimeParams.Count)
+                {
+                    runtimeArgs = [.. callArgs];
+                    var comptimeParamMap = comptimeParams.ToDictionary(p => p.Name, StringComparer.Ordinal);
+                    var inferred = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+
+                    bool MatchTypePattern(TypeSyntax pattern, LumenType actual)
+                    {
+                        switch (pattern)
+                        {
+                            case NamedTypeSyntax n when comptimeParamMap.ContainsKey(n.Name):
+                                var candidate = new ComptimeValue.TypeValue(actual);
+                                if (inferred.TryGetValue(n.Name, out var prev))
+                                    return prev is ComptimeValue.TypeValue pt && pt.Value == actual;
+                                inferred[n.Name] = candidate;
+                                return true;
+                            case BorrowTypeSyntax b when actual.IsBorrow && actual.InnerType is { } bInner:
+                                return MatchTypePattern(b.Target, bInner);
+                            case RcTypeSyntax rc when actual.IsRc && actual.InnerType is { } rInner:
+                                return MatchTypePattern(rc.Target, rInner);
+                            case ArrayTypeSyntax arr when actual.IsArray && actual.ElementType is { } elem:
+                                if (arr.Length is NameExpression lenName && comptimeParamMap.ContainsKey(lenName.Name))
+                                {
+                                    var lenVal = new ComptimeValue.IntValue(actual.ArrayLength, LumenType.Usize);
+                                    if (inferred.TryGetValue(lenName.Name, out var prevLen))
+                                    {
+                                        if (prevLen is not ComptimeValue.IntValue pi || pi.Value != actual.ArrayLength)
+                                            return false;
+                                    }
+                                    else
+                                        inferred[lenName.Name] = lenVal;
+                                }
+                                return MatchTypePattern(arr.Element, elem);
+                            default:
+                                return true;
+                        }
+                    }
+
+                    for (var i = 0; i < runtimeParams.Count; i++)
+                    {
+                        var argType = inferArgType(runtimeArgs[i]);
+                        if (argType is null || argType.Kind == TypeKind.Error)
+                            return null;
+                        if (!MatchTypePattern(runtimeParams[i].Type, argType))
+                        {
+                            Report(diagnostics, TypeMismatch, $"Conflicting inferred comptime arguments for '{template.Name}'.", callSpan);
+                            return null;
+                        }
+                    }
+
+                    foreach (var p in comptimeParams)
+                    {
+                        if (!inferred.TryGetValue(p.Name, out var value))
+                        {
+                            Report(diagnostics, WrongArgumentCount,
+                                $"Cannot infer comptime parameter '{p.Name}' of '{template.Name}'; pass it explicitly.",
+                                callSpan);
+                            return null;
+                        }
+                        instanceEnv[p.Name] = value;
+                        comptimeValues.Add(value);
+                    }
+                }
+                else
+                {
+                    Report(diagnostics, WrongArgumentCount,
+                        $"'{template.Name}' takes {allParams.Count} argument(s) (or {runtimeParams.Count} when comptime parameters are inferred), got {callArgs.Count}.",
+                        callSpan);
+                    return null;
+                }
+
+                var cacheKey = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
+                if (genericInstances.TryGetValue(cacheKey, out var existingSig))
+                    return (existingSig, runtimeArgs);
+                if (genericInstances.Count >= maxGenericInstantiations)
+                {
+                    Report(diagnostics, ComptimeError,
+                        $"Maximum generic instantiation limit ({maxGenericInstantiations}) exceeded while instantiating '{template.Name}'.",
+                        callSpan, filePath: currentFilePath);
+                    return null;
+                }
+                var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatDisplay()))}>";
+
+                LumenType[] resolvedParams;
+                LumenType resolvedReturn;
+                var prevSigFilePath = SwapFilePath(templateFilePath);
+                try
+                {
+                    resolvedParams = runtimeParams
+                        .Select(p => comptime.ResolveType(p.Type, instanceEnv))
+                        .ToArray();
+                    resolvedReturn = template.Declaration.ReturnType is null
+                        ? LumenType.Void
+                        : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
+                }
+                finally
+                {
+                    SwapFilePath(prevSigFilePath);
+                }
+                var syntheticDecl = template.Declaration with { Name = canonicalName, Parameters = runtimeParams };
+                var newSig = new Signature(
+                    ordered.Count, canonicalName, syntheticDecl, resolvedParams, resolvedReturn,
+                    template.SelfType, template.IsConst, null, instanceEnv, MovesSelf: template.MovesSelf);
+                var idx = AddSignature(newSig);
+                newSig = ordered[idx];
+                genericInstances[cacheKey] = newSig;
+
+                // Run single-function ownership inference so generic functions auto-borrow owning types just like concrete ones.
+                var candidateInfo = new OwnershipInference.ParamCandidate(
+                    canonicalName, syntheticDecl, newSig.ParameterTypes, nameToSigIndex, structs);
+                var (infModes, infFlags, infDecisions) = OwnershipInference.Infer(
+                    [candidateInfo], inferredParamModes, candidateIndexOffset: idx);
+                allOwnershipDecisions.AddRange(infDecisions);
+                newSig = ApplyInferredBorrows(idx, infModes[0], infFlags[0]);
+
+                newSig = ResolveSignature(newSig);
+                genericInstances[cacheKey] = newSig;
+                EnqueueCompile(idx);
+                return (newSig, runtimeArgs);
+            }
+            finally
+            {
+                genericInstantiationDepth--;
+            }
+        }
+
+        (ExternFunctionInfo Info, IReadOnlyList<Expression> RuntimeArgs)? InstantiateGenericExtern(
+            GenericExternTemplate template,
+            IReadOnlyList<Expression> callArgs,
+            IReadOnlyDictionary<string, ComptimeValue>? callerEnv,
+            TextSpan callSpan,
+            Func<Expression, LumenType?> probeArgType)
+        {
             var allParams = template.Declaration.Parameters;
             var comptimeParams = allParams.Where(p => p.IsComptime).ToList();
             var runtimeParams = allParams.Where(p => !p.IsComptime).ToList();
-
-            var instanceEnv = template.BaseEnv is null
-                ? new Dictionary<string, ComptimeValue>(StringComparer.Ordinal)
-                : new Dictionary<string, ComptimeValue>(template.BaseEnv, StringComparer.Ordinal);
+            var instanceEnv = new Dictionary<string, ComptimeValue>(topLevelComptimeEnv, StringComparer.Ordinal);
+            var typeArgMap = new Dictionary<string, LumenType>(StringComparer.Ordinal);
             var comptimeValues = new List<ComptimeValue>(comptimeParams.Count);
             List<Expression> runtimeArgs;
+            var templateFilePath = FilePathFor(template.Name);
 
             if (callArgs.Count == allParams.Count)
             {
@@ -307,18 +660,17 @@ public static class SemanticAnalyzer
                     var p = allParams[i];
                     if (p.IsComptime)
                     {
-                        var pType = comptime.ResolveType(p.Type, instanceEnv, allowMetaType: true);
-                        if (pType.Kind == TypeKind.Error)
+                        var resolvedType = comptime.ResolveTypeArgument(callArgs[i], callerEnv);
+                        if (resolvedType.Kind == TypeKind.Error)
                             return null;
-                        var value = comptime.EvaluateValue(callArgs[i], callerEnv, pType);
-                        if (value is null)
-                            return null;
-                        if (!instanceEnv.TryAdd(p.Name, value))
+                        var tv = new ComptimeValue.TypeValue(resolvedType);
+                        if (!instanceEnv.TryAdd(p.Name, tv))
                         {
-                            Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span);
+                            Report(diagnostics, DuplicateName, $"'{p.Name}' is already declared.", p.Span, filePath: templateFilePath);
                             return null;
                         }
-                        comptimeValues.Add(value);
+                        typeArgMap[p.Name] = resolvedType;
+                        comptimeValues.Add(tv);
                     }
                     else
                     {
@@ -329,36 +681,22 @@ public static class SemanticAnalyzer
             else if (callArgs.Count == runtimeParams.Count)
             {
                 runtimeArgs = [.. callArgs];
-                var comptimeParamMap = comptimeParams.ToDictionary(p => p.Name, StringComparer.Ordinal);
-                var inferred = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+                var comptimeParamMap = new Dictionary<string, Parameter>(StringComparer.Ordinal);
+                foreach (var p in comptimeParams)
+                    comptimeParamMap.TryAdd(p.Name, p);
+                var inferred = new Dictionary<string, LumenType>(StringComparer.Ordinal);
 
-                bool MatchTypePattern(TypeSyntax pattern, LumenType actual)
+                bool MatchExternPattern(TypeSyntax pattern, LumenType actual)
                 {
                     switch (pattern)
                     {
                         case NamedTypeSyntax n when comptimeParamMap.ContainsKey(n.Name):
-                            var candidate = new ComptimeValue.TypeValue(actual);
                             if (inferred.TryGetValue(n.Name, out var prev))
-                                return prev is ComptimeValue.TypeValue pt && pt.Value == actual;
-                            inferred[n.Name] = candidate;
+                                return prev == actual;
+                            inferred[n.Name] = actual;
                             return true;
                         case BorrowTypeSyntax b when actual.IsBorrow && actual.InnerType is { } bInner:
-                            return MatchTypePattern(b.Target, bInner);
-                        case RcTypeSyntax rc when actual.IsRc && actual.InnerType is { } rInner:
-                            return MatchTypePattern(rc.Target, rInner);
-                        case ArrayTypeSyntax arr when actual.IsArray && actual.ElementType is { } elem:
-                            if (arr.Length is NameExpression lenName && comptimeParamMap.ContainsKey(lenName.Name))
-                            {
-                                var lenVal = new ComptimeValue.IntValue(actual.ArrayLength, LumenType.Usize);
-                                if (inferred.TryGetValue(lenName.Name, out var prevLen))
-                                {
-                                    if (prevLen is not ComptimeValue.IntValue pi || pi.Value != actual.ArrayLength)
-                                        return false;
-                                }
-                                else
-                                    inferred[lenName.Name] = lenVal;
-                            }
-                            return MatchTypePattern(arr.Element, elem);
+                            return MatchExternPattern(b.Target, bInner);
                         default:
                             return true;
                     }
@@ -366,82 +704,75 @@ public static class SemanticAnalyzer
 
                 for (var i = 0; i < runtimeParams.Count; i++)
                 {
-                    var argType = inferArgType(runtimeArgs[i]);
-                    if (argType is null || argType.Kind == TypeKind.Error)
+                    var actualType = probeArgType(callArgs[i]);
+                    if (actualType is null || actualType.Kind == TypeKind.Error)
                         return null;
-                    if (!MatchTypePattern(runtimeParams[i].Type, argType))
+                    if (!MatchExternPattern(runtimeParams[i].Type, actualType))
                     {
-                        Report(diagnostics, TypeMismatch, $"Conflicting inferred comptime arguments for '{template.Name}'.", callSpan);
+                        Report(diagnostics, TypeMismatch, $"Conflicting inferred type arguments when calling '{template.Name}'.", callArgs[i].Span);
                         return null;
                     }
                 }
 
                 foreach (var p in comptimeParams)
                 {
-                    if (!inferred.TryGetValue(p.Name, out var value))
+                    if (!inferred.TryGetValue(p.Name, out var inferredType))
                     {
-                        Report(diagnostics, WrongArgumentCount,
-                            $"Cannot infer comptime parameter '{p.Name}' of '{template.Name}'; pass it explicitly.",
-                            callSpan);
+                        Report(diagnostics, WrongArgumentCount, $"Cannot infer comptime parameter '{p.Name}' of extern function '{template.Name}'; pass it explicitly.", callSpan);
                         return null;
                     }
-                    instanceEnv[p.Name] = value;
-                    comptimeValues.Add(value);
+                    var tv = new ComptimeValue.TypeValue(inferredType);
+                    instanceEnv[p.Name] = tv;
+                    typeArgMap[p.Name] = inferredType;
+                    comptimeValues.Add(tv);
                 }
             }
             else
             {
                 Report(diagnostics, WrongArgumentCount,
-                    $"'{template.Name}' takes {allParams.Count} argument(s) (or {runtimeParams.Count} when comptime parameters are inferred), got {callArgs.Count}.",
+                    $"'{template.Name}' takes {allParams.Count} argument(s) (or {runtimeParams.Count} when type arguments are inferred), got {callArgs.Count}.",
                     callSpan);
                 return null;
             }
 
-            var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
-            if (signatures.TryGetValue(canonicalName, out var existingSig))
-                return (existingSig, runtimeArgs);
+            var cacheKey = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatKey()))}>";
+            if (genericExternInstances.TryGetValue(cacheKey, out var cached))
+                return (cached, runtimeArgs);
 
-            var resolvedParams = runtimeParams
-                .Select(p => comptime.ResolveType(p.Type, instanceEnv))
-                .ToArray();
-            var resolvedReturn = template.Declaration.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
-            var syntheticDecl = template.Declaration with { Name = canonicalName, Parameters = runtimeParams };
-            var newSig = new Signature(
-                ordered.Count, canonicalName, syntheticDecl, resolvedParams, resolvedReturn,
-                template.SelfType, template.IsConst, null, instanceEnv);
-            var idx = AddSignature(newSig);
-            nameToSigIndex[canonicalName] = idx;
-            newSig = ordered[idx];
-
-            // Run single-function ownership inference so generic functions auto-borrow owning types just like concrete ones.
-            var candidateInfo = new OwnershipInference.ParamCandidate(
-                0, canonicalName, syntheticDecl, newSig.ParameterTypes, newSig.SelfType,
-                new Dictionary<string, int>(StringComparer.Ordinal) { [canonicalName] = 0 }, structs);
-            var (infModes, infFlags, infDecisions) = OwnershipInference.Infer([candidateInfo]);
-            allOwnershipDecisions.AddRange(infDecisions);
-            HashSet<int>? inferredBorrows = null;
-            LumenType[]? updatedParams = null;
-            for (var p = 0; p < newSig.ParameterTypes.Count; p++)
+            var canonicalName = $"{template.Name}<{string.Join(", ", comptimeValues.Select(v => v.FormatDisplay()))}>";
+            LumenType[] resolvedParams;
+            LumenType resolvedReturn;
+            var prevSigFilePath = SwapFilePath(templateFilePath);
+            try
             {
-                if (!infFlags[0][p] || infModes[0][p] == OwnershipMode.Owned)
-                    continue;
-                updatedParams ??= [.. newSig.ParameterTypes];
-                updatedParams[p] = LumenType.Borrow(newSig.ParameterTypes[p], infModes[0][p] == OwnershipMode.BorrowMut);
-                inferredBorrows ??= [];
-                inferredBorrows.Add(p);
+                resolvedParams = runtimeParams
+                    .Select(p => comptime.ResolveType(p.Type, instanceEnv))
+                    .ToArray();
+                resolvedReturn = template.Declaration.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(template.Declaration.ReturnType, instanceEnv);
             }
-            if (updatedParams is not null)
+            finally
             {
-                newSig = newSig with { ParameterTypes = updatedParams, InferredBorrowParams = inferredBorrows };
-                ordered[idx] = newSig;
-                signatures[canonicalName] = newSig;
+                SwapFilePath(prevSigFilePath);
             }
 
-            newSig = ResolveSignature(newSig);
-            EnqueueCompile(idx);
-            return (newSig, runtimeArgs);
+            var nativeBinding = template.Declaration.NativeBinding ?? template.Name;
+            var hasTemplate = nativeBinding.Contains('{');
+            var info = new ExternFunctionInfo(
+                orderedExternFunctions.Count,
+                canonicalName,
+                template.Abi,
+                nativeBinding,
+                resolvedParams,
+                resolvedReturn,
+                template.Directives,
+                typeArgMap,
+                hasTemplate);
+            template.Provider.ValidateFunction(info, callSpan, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: currentFilePath));
+            orderedExternFunctions.Add(info);
+            genericExternInstances[cacheKey] = info;
+            return (info, runtimeArgs);
         }
 
         var resolving = new HashSet<int>();
@@ -453,23 +784,32 @@ public static class SemanticAnalyzer
                 return signature;
             if (!resolving.Add(signature.Index))
             {
-                Report(diagnostics, InferenceCycle, $"Cannot infer cyclic return type for '{signature.Name}'.", signature.Declaration.Span);
+                Report(diagnostics, InferenceCycle, $"Cannot infer cyclic return type for '{signature.Name}'.", signature.Declaration.Span, filePath: FilePathFor(signature.Name));
                 return signature with { ReturnType = LumenType.Error };
             }
 
-            var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
-                LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                genericFunctions, genericMethods, InstantiateGeneric);
-            if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType);
-            for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
-                inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
-            var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
-            signature = signature with { ReturnType = type };
-            ordered[signature.Index] = signature;
-            signatures[signature.Name] = signature;
-            resolving.Remove(signature.Index);
-            resolved.Add(signature.Index);
-            return signature;
+            var prevFilePath = SwapFilePath(FilePathFor(signature.Name));
+            try
+            {
+                var inference = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, signature.Declaration,
+                    LumenType.Void, hasMath, signature.IsConst, ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet,
+                    externFunctions: externFunctions, genericExternFunctions: genericExternFunctions, instantiateGenericExtern: InstantiateGenericExtern);
+                if (signature.SelfType is { } selfType) inference.DeclareSelf(selfType, signature.MovesSelf);
+                for (var i = 0; i < signature.Declaration.Parameters.Count; i++)
+                    inference.DeclareParameter(signature.Declaration.Parameters[i].Name, signature.ParameterTypes[i]);
+                var type = inference.ExpressionType(signature.Declaration.ExpressionBody);
+                signature = signature with { ReturnType = type };
+                ordered[signature.Index] = signature;
+                signatures[signature.Name] = signature;
+                resolving.Remove(signature.Index);
+                resolved.Add(signature.Index);
+                return signature;
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         TypedFunction CompileFunction(int fnIndex)
@@ -478,76 +818,86 @@ public static class SemanticAnalyzer
                 return existing;
             var signature = ResolveSignature(ordered[fnIndex]);
             var declaration = signature.Declaration;
-            var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
-                signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
-                ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
-                genericFunctions, genericMethods, InstantiateGeneric);
-
-            var parameters = new List<TypedParameter>();
-            if (signature.SelfType is { } selfType)
+            var fnFilePath = FilePathFor(signature.Name);
+            var prevFilePath = SwapFilePath(fnFilePath);
+            try
             {
-                parameters.Add(new TypedParameter("self", selfType));
-                analyzer.DeclareSelf(selfType);
-            }
+                var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, declaration,
+                    signature.ConstructorType is null ? signature.ReturnType : LumenType.Void, hasMath, signature.IsConst,
+                    ResolveSignature, signature.ComptimeEnv, signature.IsComptime, EnqueueCompile,
+                    genericFunctions, genericMethods, InstantiateGeneric, filePath: currentFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet,
+                    externFunctions: externFunctions, genericExternFunctions: genericExternFunctions, instantiateGenericExtern: InstantiateGenericExtern);
 
-            for (var i = 0; i < declaration.Parameters.Count; i++)
-            {
-                var parameter = declaration.Parameters[i];
-                parameters.Add(new TypedParameter(parameter.Name, signature.ParameterTypes[i]));
-                if (hasMath && parameter.Name == "sqrt" || signature.ConstructorType is not null && parameter.Name == "self"
-                    || !analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
-                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-            }
-
-            var body = new List<TypedStatement>();
-            if (signature.ConstructorType is { } constructorType)
-            {
-                var values = new TypedExpression?[constructorType.Struct!.Fields.Count];
-                foreach (var initializer in declaration.Initializers!)
+                var parameters = new List<TypedParameter>();
+                if (signature.SelfType is { } selfType)
                 {
-                    var index = constructorType.Struct.FieldIndex(initializer.Name);
-                    if (index < 0)
-                    {
-                        Report(diagnostics, UnknownField, $"Unknown field '{initializer.Name}'.", initializer.Span);
-                        continue;
-                    }
-                    if (values[index] is not null)
-                    {
-                        Report(diagnostics, DuplicateMember, $"Field '{initializer.Name}' is initialized more than once.", initializer.Span);
-                        continue;
-                    }
-                    var value = analyzer.Initializer(initializer.Value, constructorType.Struct.Fields[index].Type);
-                    var name = $"$init{index}";
-                    body.Add(new TypedLet(name, value, initializer.Span));
-                    values[index] = new TypedName(name, constructorType.Struct.Fields[index].Type, initializer.Span);
+                    parameters.Add(new TypedParameter("self", selfType));
+                    analyzer.DeclareSelf(selfType, signature.MovesSelf);
                 }
-                for (var i = 0; i < values.Length; i++)
-                    if (values[i] is null)
+
+                for (var i = 0; i < declaration.Parameters.Count; i++)
+                {
+                    var parameter = declaration.Parameters[i];
+                    parameters.Add(new TypedParameter(parameter.Name, signature.ParameterTypes[i]));
+                    if (hasMath && parameter.Name == "sqrt" || signature.ConstructorType is not null && parameter.Name == "self"
+                        || !analyzer.DeclareParameter(parameter.Name, signature.ParameterTypes[i]))
+                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                }
+
+                var body = new List<TypedStatement>();
+                if (signature.ConstructorType is { } constructorType)
+                {
+                    var values = new TypedExpression?[constructorType.Struct!.Fields.Count];
+                    foreach (var initializer in declaration.Initializers!)
                     {
-                        Report(diagnostics, InvalidConstructor, $"Field '{constructorType.Struct.Fields[i].Name}' is not initialized.", declaration.Span);
-                        values[i] = new TypedError(declaration.Span);
+                        var index = constructorType.Struct.FieldIndex(initializer.Name);
+                        if (index < 0)
+                        {
+                            Report(diagnostics, UnknownField, $"Unknown field '{initializer.Name}'.", initializer.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        if (values[index] is not null)
+                        {
+                            Report(diagnostics, DuplicateMember, $"Field '{initializer.Name}' is initialized more than once.", initializer.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        var value = analyzer.Initializer(initializer.Value, constructorType.Struct.Fields[index].Type);
+                        var name = $"$init{index}";
+                        body.Add(new TypedLet(name, value, initializer.Span));
+                        values[index] = new TypedName(name, constructorType.Struct.Fields[index].Type, initializer.Span);
                     }
-                body.Add(new TypedLet("self", new TypedStructLiteral(values.Select(v => v!).ToArray(), constructorType, declaration.Span), declaration.Span));
-                analyzer.DeclareSelf(constructorType);
-                if (declaration.Body.OfType<ReturnStatement>().Any())
-                    Report(diagnostics, InvalidConstructor, "Constructors cannot return explicitly.", declaration.Span);
+                    for (var i = 0; i < values.Length; i++)
+                        if (values[i] is null)
+                        {
+                            Report(diagnostics, InvalidConstructor, $"Field '{constructorType.Struct.Fields[i].Name}' is not initialized.", declaration.Span, filePath: currentFilePath);
+                            values[i] = new TypedError(declaration.Span);
+                        }
+                    body.Add(new TypedLet("self", new TypedStructLiteral(values.Select(v => v!).ToArray(), constructorType, declaration.Span), declaration.Span));
+                    analyzer.DeclareSelf(constructorType);
+                    if (declaration.Body.OfType<ReturnStatement>().Any())
+                        Report(diagnostics, InvalidConstructor, "Constructors cannot return explicitly.", declaration.Span, filePath: currentFilePath);
+                }
+                if (declaration.ExpressionBody is { } expression)
+                    body.Add(analyzer.ExpressionReturn(expression));
+                body.AddRange(analyzer.AnalyzeStatements(declaration.Body));
+
+                var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
+                if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
+                    Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span, filePath: currentFilePath);
+
+                if (isVoidErrorUnion && !AlwaysReturns(declaration.Body))
+                    body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
+                if (signature.ConstructorType is { } resultType)
+                    body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
+
+                var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null, FilePath: fnFilePath, MovesSelf: signature.MovesSelf);
+                compiled[fnIndex] = result;
+                return result;
             }
-            if (declaration.ExpressionBody is { } expression)
-                body.Add(analyzer.ExpressionReturn(expression));
-            body.AddRange(analyzer.AnalyzeStatements(declaration.Body));
-
-            var isVoidErrorUnion = signature.ReturnType.IsErrorUnion && signature.ReturnType.PayloadType!.Kind == TypeKind.Void;
-            if (declaration.ReturnType is not null && declaration.ExpressionBody is null && !isVoidErrorUnion && !AlwaysReturns(declaration.Body))
-                Report(diagnostics, MissingReturn, $"Function '{declaration.Name}' must end with a return statement.", declaration.Span);
-
-            if (isVoidErrorUnion && !AlwaysReturns(declaration.Body))
-                body.Add(new TypedReturn(new TypedWrapOk(null, signature.ReturnType, declaration.Span), declaration.Span));
-            if (signature.ConstructorType is { } resultType)
-                body.Add(new TypedReturn(new TypedName("self", resultType, declaration.Span), declaration.Span));
-
-            var result = new TypedFunction(signature.Name, parameters, signature.ReturnType, body, declaration.Span, signature.IsComptime, signature.SelfType is not null);
-            compiled[fnIndex] = result;
-            return result;
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         void DrainCompileQueue()
@@ -571,7 +921,7 @@ public static class SemanticAnalyzer
                     if (sig.SelfType is { } st) dummyParams.Add(new TypedParameter("self", st));
                     for (var p = 0; p < sig.Declaration.Parameters.Count; p++)
                         dummyParams.Add(new TypedParameter(sig.Declaration.Parameters[p].Name, sig.ParameterTypes[p]));
-                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null));
+                    list.Add(new TypedFunction(sig.Name, dummyParams, sig.ReturnType, [], sig.Declaration.Span, sig.IsComptime, sig.SelfType is not null, FilePath: FilePathFor(sig.Name), MovesSelf: sig.MovesSelf));
                 }
             }
             return new TypedProgram(list, []);
@@ -587,24 +937,42 @@ public static class SemanticAnalyzer
                 return existing.Index;
             }
             var decl = comptimeFunctions[callee];
-            var paramTypes = new List<LumenType>(decl.Parameters.Count);
-            var localEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-            foreach (var p in decl.Parameters)
+            var prevFilePath = SwapFilePath(FilePathFor(callee));
+            try
             {
-                var pt = comptime.ResolveType(p.Type, localEnv, allowMetaType: true);
-                paramTypes.Add(pt);
-                if (paramEnv is not null && paramEnv.TryGetValue(p.Name, out var boundVal))
-                    localEnv[p.Name] = boundVal;
+                var paramTypes = new List<LumenType>(decl.Parameters.Count);
+                var localEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+                foreach (var p in decl.Parameters)
+                {
+                    var pt = comptime.ResolveType(p.Type, localEnv, allowMetaType: true);
+                    if (ContainsUnsupportedComptimeType(pt))
+                    {
+                        Report(diagnostics, ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", p.Span, filePath: currentFilePath);
+                        return -1;
+                    }
+                    paramTypes.Add(pt);
+                    if (paramEnv is not null && paramEnv.TryGetValue(p.Name, out var boundVal))
+                        localEnv[p.Name] = boundVal;
+                }
+                var resolvedReturn = returnType ?? (decl.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(decl.ReturnType, localEnv, allowMetaType: true));
+                if (ContainsUnsupportedComptimeType(resolvedReturn))
+                {
+                    Report(diagnostics, ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", decl.ReturnType?.Span ?? decl.Span, filePath: currentFilePath);
+                    return -1;
+                }
+                var sig = new Signature(ordered.Count, callee, decl, paramTypes, resolvedReturn, IsComptime: true);
+                var idx = AddSignature(sig);
+                EnqueueCompile(idx);
+                if (returnType is not null)
+                    CompileFunction(idx);
+                return idx;
             }
-            var resolvedReturn = returnType ?? (decl.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(decl.ReturnType, localEnv, allowMetaType: true));
-            var sig = new Signature(ordered.Count, callee, decl, paramTypes, resolvedReturn, IsComptime: true);
-            var idx = AddSignature(sig);
-            EnqueueCompile(idx);
-            if (returnType is not null)
-                CompileFunction(idx);
-            return idx;
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         (int Index, LumenType ReturnType)? CompileThunk(
@@ -613,9 +981,12 @@ public static class SemanticAnalyzer
             IReadOnlyDictionary<string, ComptimeValue>? env)
         {
             var diagnosticsBefore = diagnostics.Count;
+            var thunkFilePath = currentFilePath;
             var thunkDecl = new FunctionDeclaration("$comptime", [], null, [], expression.Span, expression, IsComptime: true);
             var analyzer = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, thunkDecl,
-                expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile);
+                expectedType ?? LumenType.Void, hasMath, isConst: false, ResolveSignature, env, isComptime: true, EnqueueCompile,
+                filePath: thunkFilePath, hasMem: hasMem, allocErrorSet: allocErrorSet,
+                externFunctions: externFunctions, genericExternFunctions: genericExternFunctions, instantiateGenericExtern: InstantiateGenericExtern);
 
             TypedExpression typedExpr;
             LumenType returnType;
@@ -635,7 +1006,7 @@ public static class SemanticAnalyzer
 
             var sig = new Signature(ordered.Count, "$comptime", thunkDecl, [], returnType, ComptimeEnv: env, IsComptime: true);
             var idx = AddSignature(sig);
-            compiled[idx] = new TypedFunction("$comptime", [], returnType, [new TypedReturn(typedExpr, expression.Span)], expression.Span, IsComptime: true);
+            compiled[idx] = new TypedFunction("$comptime", [], returnType, [new TypedReturn(typedExpr, expression.Span)], expression.Span, IsComptime: true, FilePath: thunkFilePath);
             return (idx, returnType);
         }
 
@@ -657,23 +1028,41 @@ public static class SemanticAnalyzer
                     pendingImplements.Add((info, expr.Implements, env));
             },
             (info, expr, env) => RegisterInterfaceMethods(info, expr.Methods, env),
-            (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal));
+            (string name, out ComptimeValue? outVal) => TryEvaluateConst(name, out outVal),
+            getCurrentFilePath: () => currentFilePath,
+            swapFilePath: SwapFilePath,
+            resolveSymbolFilePath: FilePathFor,
+            hasMem: hasMem);
 
         // Validate comptime function parameter declarations up front (even without call sites).
         foreach (var declaration in comptimeFunctions.Values)
         {
-            var paramNames = new HashSet<string>(StringComparer.Ordinal);
-            var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
-            foreach (var parameter in declaration.Parameters)
+            var prevFilePath = SwapFilePath(FilePathFor(declaration.Name));
+            try
             {
-                if (!paramNames.Add(parameter.Name))
-                    Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span);
-                var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
-                if (paramType.Kind == TypeKind.MetaType)
-                    paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
+                var paramNames = new HashSet<string>(StringComparer.Ordinal);
+                var paramEnv = new Dictionary<string, ComptimeValue>(StringComparer.Ordinal);
+                foreach (var parameter in declaration.Parameters)
+                {
+                    if (!paramNames.Add(parameter.Name))
+                        Report(diagnostics, DuplicateName, $"'{parameter.Name}' is already declared.", parameter.Span, filePath: currentFilePath);
+                    var paramType = comptime.ResolveType(parameter.Type, paramEnv, allowMetaType: true);
+                    if (ContainsUnsupportedComptimeType(paramType))
+                        Report(diagnostics, ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", parameter.Span, filePath: currentFilePath);
+                    if (paramType.Kind == TypeKind.MetaType)
+                        paramEnv[parameter.Name] = new ComptimeValue.TypeValue(LumenType.Error);
+                }
+                if (declaration.ReturnType is not null)
+                {
+                    var retType = comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
+                    if (ContainsUnsupportedComptimeType(retType))
+                        Report(diagnostics, ComptimeError, "Comptime functions do not support 'shared', 'weak', borrow, or interface types.", declaration.ReturnType.Span, filePath: currentFilePath);
+                }
             }
-            if (declaration.ReturnType is not null)
-                comptime.ResolveType(declaration.ReturnType, paramEnv, allowMetaType: true);
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
         }
 
         bool TryEvaluateConst(string name, out ComptimeValue? value)
@@ -690,9 +1079,11 @@ public static class SemanticAnalyzer
                 value = null;
                 return false;
             }
+            var prevFilePath = SwapFilePath(FilePathFor(name));
             if (!evaluatingConsts.Add(name))
             {
-                Report(diagnostics, ComptimeDepthExceeded, $"Cyclic const declaration '{name}'.", constant.Span);
+                Report(diagnostics, ComptimeDepthExceeded, $"Cyclic const declaration '{name}'.", constant.Span, filePath: currentFilePath);
+                SwapFilePath(prevFilePath);
                 value = null;
                 return false;
             }
@@ -729,16 +1120,18 @@ public static class SemanticAnalyzer
             finally
             {
                 evaluatingConsts.Remove(name);
+                SwapFilePath(prevFilePath);
             }
         }
 
         foreach (var (declaration, expr) in declaredErrorSets)
         {
+            var errFilePath = FilePathFor(declaration.Name);
             var info = types[declaration.Name].ErrorSet!;
             foreach (var tag in expr.Tags)
             {
                 if (!info.Tags.Add(tag.Name))
-                    Report(diagnostics, DuplicateMember, $"Error tag '{tag.Name}' is already declared in '{info.Name}'.", tag.Span);
+                    Report(diagnostics, DuplicateMember, $"Error tag '{tag.Name}' is already declared in '{info.Name}'.", tag.Span, filePath: errFilePath);
             }
         }
 
@@ -756,33 +1149,108 @@ public static class SemanticAnalyzer
         // Pass 1: collect top-level runtime functions and their signatures so they can be called before their declaration.
         foreach (var declaration in program.Statements.OfType<FunctionDeclaration>().Where(f => !f.IsComptime))
         {
-            if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+            var prevFilePath = SwapFilePath(FilePathFor(declaration.Name));
+            try
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span);
-                continue;
-            }
+                if (IsReservedBuiltin(declaration.Name) || hasMath && declaration.Name == "sqrt")
+                {
+                    Report(diagnostics, BuiltinNameReserved, $"'{declaration.Name}' is a built-in and cannot be declared.", declaration.Span, filePath: currentFilePath);
+                    continue;
+                }
 
-            if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name))
+                if (signatures.ContainsKey(declaration.Name) || comptimeFunctions.ContainsKey(declaration.Name) || genericFunctions.ContainsKey(declaration.Name) || types.ContainsKey(declaration.Name))
+                {
+                    Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span, filePath: currentFilePath);
+                    continue;
+                }
+
+                if (declaration.Parameters.Any(p => p.IsComptime))
+                {
+                    genericFunctions[declaration.Name] = new GenericFunctionTemplate(
+                        declaration.Name, declaration, null, false, topLevelComptimeEnv);
+                    continue;
+                }
+
+                var parameterTypes = declaration.Parameters
+                    .Select(p => comptime.ResolveType(p.Type, env: topLevelComptimeEnv))
+                    .ToArray();
+                var returnType = declaration.ReturnType is null
+                    ? LumenType.Void
+                    : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
+
+                AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
+            }
+            finally
             {
-                Report(diagnostics, DuplicateName, $"'{declaration.Name}' is already declared.", declaration.Span);
-                continue;
+                SwapFilePath(prevFilePath);
             }
+        }
 
-            if (declaration.Parameters.Any(p => p.IsComptime))
+        // Register extern functions after user types & runtime functions are declared.
+        foreach (var (block, provider, blockDirs) in validExternBlocks)
+        {
+            foreach (var extFn in block.Functions)
             {
-                genericFunctions[declaration.Name] = new GenericFunctionTemplate(
-                    declaration.Name, declaration, null, false, topLevelComptimeEnv);
-                continue;
+                var fnFilePath = FilePathFor(extFn.Name);
+                var prevFilePath = SwapFilePath(fnFilePath);
+                try
+                {
+                    if (IsReservedBuiltin(extFn.Name) || hasMath && extFn.Name == "sqrt"
+                        || hasMem && extFn.Name is "alloc" or "allocBuffer" or "emptyBuffer")
+                    {
+                        Report(diagnostics, BuiltinNameReserved, $"'{extFn.Name}' is a built-in and cannot be declared.", extFn.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    if (signatures.ContainsKey(extFn.Name) || comptimeFunctions.ContainsKey(extFn.Name)
+                        || genericFunctions.ContainsKey(extFn.Name) || types.ContainsKey(extFn.Name)
+                        || externFunctions.ContainsKey(extFn.Name) || genericExternFunctions.ContainsKey(extFn.Name))
+                    {
+                        Report(diagnostics, DuplicateName, $"'{extFn.Name}' is already declared.", extFn.Span, filePath: currentFilePath);
+                        continue;
+                    }
+
+                    if (extFn.Parameters.Any(p => p.IsComptime))
+                    {
+                        if (!provider.SupportsGenerics)
+                        {
+                            Report(diagnostics, ExternTypeError, $"Extern \"{block.Abi}\" does not support generic comptime parameters on '{extFn.Name}'.", extFn.Span, filePath: currentFilePath);
+                            continue;
+                        }
+                        foreach (var cp in extFn.Parameters.Where(p => p.IsComptime))
+                        {
+                            var cpType = comptime.ResolveType(cp.Type, topLevelComptimeEnv, allowMetaType: true);
+                            if (cpType.Kind != TypeKind.Error && !cpType.IsMetaType)
+                                Report(diagnostics, ExternTypeError, $"Extern generic parameter '{cp.Name}' must have type 'type', got '{cpType}'.", cp.Span, filePath: currentFilePath);
+                        }
+                        genericExternFunctions[extFn.Name] = new GenericExternTemplate(extFn.Name, block.Abi, extFn, blockDirs, provider);
+                        continue;
+                    }
+
+                    var paramTypes = extFn.Parameters
+                        .Select(p => comptime.ResolveType(p.Type, topLevelComptimeEnv))
+                        .ToArray();
+                    var retType = extFn.ReturnType is null
+                        ? LumenType.Void
+                        : comptime.ResolveType(extFn.ReturnType, topLevelComptimeEnv);
+                    var nativeBinding = extFn.NativeBinding ?? extFn.Name;
+                    var info = new ExternFunctionInfo(
+                        orderedExternFunctions.Count,
+                        extFn.Name,
+                        block.Abi,
+                        nativeBinding,
+                        paramTypes,
+                        retType,
+                        blockDirs,
+                        HasTemplateBinding: nativeBinding.Contains('{'));
+                    pendingExternValidation.Add((info, provider, extFn.Span, currentFilePath));
+                    orderedExternFunctions.Add(info);
+                    externFunctions[extFn.Name] = info;
+                }
+                finally
+                {
+                    SwapFilePath(prevFilePath);
+                }
             }
-
-            var parameterTypes = declaration.Parameters
-                .Select(p => comptime.ResolveType(p.Type, env: topLevelComptimeEnv))
-                .ToArray();
-            var returnType = declaration.ReturnType is null
-                ? LumenType.Void
-                : comptime.ResolveType(declaration.ReturnType, env: topLevelComptimeEnv);
-
-            AddSignature(new Signature(ordered.Count, declaration.Name, declaration, parameterTypes, returnType));
         }
 
         // Collect top-level unit tests ('test "name" { ... }') and 'whitebox { ... }' tests as implicit '() -> !void' functions.
@@ -829,6 +1297,20 @@ public static class SemanticAnalyzer
                 pendingImplements.Add((info, expr.Implements, topLevelComptimeEnv));
         }
 
+        // Validate extern functions after struct methods (including deinit) are registered so NeedsDrop is accurate.
+        foreach (var (info, provider, span, filePath) in pendingExternValidation)
+        {
+            var prevFilePath = SwapFilePath(filePath);
+            try
+            {
+                provider.ValidateFunction(info, span, (code, msg, sp) => Report(diagnostics, code, msg, sp, filePath: currentFilePath));
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
+            }
+        }
+
         foreach (var constant in otherConsts)
             TryEvaluateConst(constant.Name, out _);
 
@@ -836,41 +1318,20 @@ public static class SemanticAnalyzer
             ResolveSignature(ordered[i]);
 
         // Infer ownership modes for unannotated owning (NeedsDrop) parameters before analyzing bodies.
-        for (var i = 0; i < ordered.Count; i++)
-            nameToSigIndex[ordered[i].Name] = i;
-
         var candidates = ordered
             .Select(s => new OwnershipInference.ParamCandidate(
-                s.Index, s.Name, s.Declaration, s.ParameterTypes, s.SelfType, nameToSigIndex, structs))
+                s.Name, s.Declaration, s.ParameterTypes, nameToSigIndex, structs))
             .ToList();
         var (inferredModes, isInferredParam, ownershipDecisions) = OwnershipInference.Infer(candidates);
         allOwnershipDecisions.AddRange(ownershipDecisions);
         for (var i = 0; i < ordered.Count; i++)
-        {
-            var sig = ordered[i];
-            HashSet<int>? inferredBorrows = null;
-            LumenType[]? updatedParams = null;
-            for (var p = 0; p < sig.ParameterTypes.Count; p++)
-            {
-                if (!isInferredParam[i][p] || inferredModes[i][p] == OwnershipMode.Owned)
-                    continue;
-                updatedParams ??= [.. sig.ParameterTypes];
-                updatedParams[p] = LumenType.Borrow(sig.ParameterTypes[p], inferredModes[i][p] == OwnershipMode.BorrowMut);
-                inferredBorrows ??= [];
-                inferredBorrows.Add(p);
-            }
-            if (updatedParams is not null)
-            {
-                var updatedSig = sig with { ParameterTypes = updatedParams, InferredBorrowParams = inferredBorrows };
-                ordered[i] = updatedSig;
-                signatures[sig.Name] = updatedSig;
-            }
-        }
+            ApplyInferredBorrows(i, inferredModes[i], isInferredParam[i]);
 
         var main = new FunctionAnalyzer(signatures, structs, comptime, diagnostics, current: null, LumenType.Void, hasMath, resolveSignature: ResolveSignature, comptimeEnv: topLevelComptimeEnv, enqueueCompile: EnqueueCompile,
-            genericFunctions: genericFunctions, genericMethods: genericMethods, instantiateGeneric: InstantiateGeneric);
+            genericFunctions: genericFunctions, genericMethods: genericMethods, instantiateGeneric: InstantiateGeneric, hasMem: hasMem, allocErrorSet: allocErrorSet,
+            externFunctions: externFunctions, genericExternFunctions: genericExternFunctions, instantiateGenericExtern: InstantiateGenericExtern);
         var topLevelStatements = program.Statements
-            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or TestDeclaration or WhiteboxBlockDeclaration))
+            .Where(s => s is not (FunctionDeclaration or ConstStatement or ImportDeclaration or ExternBlockDeclaration or TestDeclaration or WhiteboxBlockDeclaration))
             .ToList();
         var topLevel = main.AnalyzeStatements(topLevelStatements);
 
@@ -882,27 +1343,35 @@ public static class SemanticAnalyzer
         // Check implements clauses after all declared and comptime-generated structs/methods have been analyzed.
         foreach (var (info, implemented, env) in pendingImplements)
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var ifaceRef in implemented)
+            var prevFilePath = SwapFilePath(FilePathFor(info.Name));
+            try
             {
-                if (!seen.Add(ifaceRef.Name))
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var ifaceRef in implemented)
                 {
-                    Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span);
-                    continue;
+                    if (!seen.Add(ifaceRef.Name))
+                    {
+                        Report(diagnostics, DuplicateName, $"Interface '{ifaceRef.Name}' is already listed in implements.", ifaceRef.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    TypeSyntax ifaceSyntax = ifaceRef.TypeArguments is { Count: > 0 } typeArgs
+                        ? new CallTypeSyntax(ifaceRef.Name, typeArgs, ifaceRef.Span)
+                        : new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span);
+                    var ifaceType = comptime.ResolveType(ifaceSyntax, env);
+                    if (ifaceType.Kind == TypeKind.Error)
+                        continue;
+                    if (ifaceType.Interface is not { } ifaceInfo)
+                    {
+                        Report(diagnostics, TypeMismatch, $"'{ifaceRef.Name}' is not an interface.", ifaceRef.Span, filePath: currentFilePath);
+                        continue;
+                    }
+                    if (!Implements(info.Type, ifaceInfo, signatures, ResolveSignature))
+                        Report(diagnostics, TypeMismatch, $"'{info.Name}' does not implement interface '{ifaceInfo.Name}'.", ifaceRef.Span, filePath: currentFilePath);
                 }
-                TypeSyntax ifaceSyntax = ifaceRef.TypeArguments is { Count: > 0 } typeArgs
-                    ? new CallTypeSyntax(ifaceRef.Name, typeArgs, ifaceRef.Span)
-                    : new NamedTypeSyntax(ifaceRef.Name, ifaceRef.Span);
-                var ifaceType = comptime.ResolveType(ifaceSyntax, env);
-                if (ifaceType.Kind == TypeKind.Error)
-                    continue;
-                if (ifaceType.Interface is not { } ifaceInfo)
-                {
-                    Report(diagnostics, TypeMismatch, $"'{ifaceRef.Name}' is not an interface.", ifaceRef.Span);
-                    continue;
-                }
-                if (!Implements(info.Type, ifaceInfo, signatures, ResolveSignature))
-                    Report(diagnostics, TypeMismatch, $"'{info.Name}' does not implement interface '{ifaceInfo.Name}'.", ifaceRef.Span);
+            }
+            finally
+            {
+                SwapFilePath(prevFilePath);
             }
         }
 
@@ -930,15 +1399,24 @@ public static class SemanticAnalyzer
             ? null
             : tests.Select(t => new TypedTest(t.Name, t.SigIndex, t.Span, t.IsWhitebox)).ToArray();
 
+        IReadOnlyDictionary<string, IReadOnlyList<ExternDirective>>? readonlyExternDirectives = externDirectives.Count == 0
+            ? null
+            : externDirectives.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<ExternDirective>)kv.Value, StringComparer.Ordinal);
+
         return diagnostics.Count > 0
             ? new AnalysisResult(null, diagnostics)
-            : new AnalysisResult(new TypedProgram(functions, topLevel, entryFunctionIndex, allOwnershipDecisions, typedTests), []);
+            : new AnalysisResult(new TypedProgram(
+                functions, topLevel, entryFunctionIndex, allOwnershipDecisions, typedTests,
+                orderedExternFunctions.Count == 0 ? null : orderedExternFunctions,
+                externTypes.Count == 0 ? null : externTypes,
+                readonlyExternDirectives), []);
     }
 
     // Declares top-level const struct, interface, and error set names before resolving fields, methods, or comptime calls.
     private static Dictionary<string, StructInfo> DeclareTypes(
         ProgramSyntax program,
         List<Diagnostic> diagnostics,
+        IReadOnlyDictionary<string, string>? moduleFilePaths,
         out List<(ConstStatement Declaration, StructTypeExpression Expression)> declaredStructs,
         out List<(ConstStatement Declaration, InterfaceTypeExpression Expression)> declaredInterfaces,
         out List<(ConstStatement Declaration, ErrorSetTypeExpression Expression)> declaredErrorSets,
@@ -956,14 +1434,15 @@ public static class SemanticAnalyzer
         foreach (var declaration in program.Statements.OfType<ConstStatement>())
         {
             var name = declaration.Name;
+            var filePath = ResolveModuleFilePath(name, moduleFilePaths);
             if (IsReservedBuiltin(name))
             {
-                Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span);
+                Report(diagnostics, BuiltinNameReserved, $"'{name}' is a built-in and cannot be declared.", declaration.Span, filePath: filePath);
                 continue;
             }
             if (LumenType.TryParse(name) is not null || !constNames.Add(name))
             {
-                Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span);
+                Report(diagnostics, DuplicateName, $"'{name}' is already declared.", declaration.Span, filePath: filePath);
                 continue;
             }
             if (declaration.Initializer is StructTypeExpression structExpr)
@@ -1019,9 +1498,29 @@ public static class SemanticAnalyzer
         return sb.ToString();
     }
 
+    internal static bool ContainsUnsupportedComptimeType(LumenType type) =>
+        ContainsUnsupportedComptimeType(type, []);
+
+    private static bool ContainsUnsupportedComptimeType(LumenType type, HashSet<StructInfo> visited)
+    {
+        if (type.IsRc || type.IsBorrow || type.IsInterface || type.IsMemoryHandle || type.IsExtern)
+            return true;
+        if (type.IsArray && type.ElementType is { } elem)
+            return ContainsUnsupportedComptimeType(elem, visited);
+        if (type.IsErrorUnion && type.PayloadType is { } payload)
+            return ContainsUnsupportedComptimeType(payload, visited);
+        if (type.Struct is { } s)
+        {
+            if (!visited.Add(s))
+                return false;
+            return s.Fields.Any(f => ContainsUnsupportedComptimeType(f.Type, visited));
+        }
+        return false;
+    }
+
     private static bool HasCyclicLayout(LumenType current, StructInfo root, HashSet<StructInfo> visited)
     {
-        if (current.IsRc)
+        if (current.IsRc || current.IsMemoryHandle)
             return false;
         if (current.Struct is { } s)
         {
@@ -1056,14 +1555,29 @@ public static class SemanticAnalyzer
         return underscore > 2 ? name[(underscore + 1)..] : name;
     }
 
+    internal static string? ResolveModuleFilePath(
+        string? symbolName,
+        IReadOnlyDictionary<string, string>? moduleFilePaths)
+    {
+        if (symbolName is null || moduleFilePaths is null || moduleFilePaths.Count == 0)
+            return null;
+        if (!symbolName.StartsWith("$m", StringComparison.Ordinal))
+            return null;
+        var underscore = symbolName.IndexOf('_');
+        if (underscore <= 2)
+            return null;
+        return moduleFilePaths.TryGetValue(symbolName[..(underscore + 1)], out var path) ? path : null;
+    }
+
     private static void Report(
         List<Diagnostic> diagnostics,
         string code,
         string message,
         TextSpan span,
         IReadOnlyList<DiagnosticLabel>? labels = null,
-        string? hint = null) =>
-        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, labels, hint));
+        string? hint = null,
+        string? filePath = null) =>
+        diagnostics.Add(new Diagnostic(code, message, DiagnosticSeverity.Error, span, labels, hint, filePath));
 
     private static bool Implements(
         LumenType source,
@@ -1119,7 +1633,13 @@ public static class SemanticAnalyzer
         Action<int>? enqueueCompile = null,
         Dictionary<string, GenericFunctionTemplate>? genericFunctions = null,
         Dictionary<string, GenericFunctionTemplate>? genericMethods = null,
-        Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null)
+        Func<GenericFunctionTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (Signature Signature, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGeneric = null,
+        string? filePath = null,
+        bool hasMem = false,
+        ErrorSetInfo? allocErrorSet = null,
+        Dictionary<string, ExternFunctionInfo>? externFunctions = null,
+        Dictionary<string, GenericExternTemplate>? genericExternFunctions = null,
+        Func<GenericExternTemplate, IReadOnlyList<Expression>, IReadOnlyDictionary<string, ComptimeValue>?, TextSpan, Func<Expression, LumenType?>, (ExternFunctionInfo Info, IReadOnlyList<Expression> RuntimeArgs)?>? instantiateGenericExtern = null)
     {
         private sealed record ActiveBorrow(string BorrowVar, string TargetRoot, string? FieldPath, bool IsMutable, TextSpan Span = default);
         private sealed record BorrowOrigin(string TargetRoot, string? FieldPath, int TargetScopeDepth, bool IsMutable);
@@ -1135,9 +1655,13 @@ public static class SemanticAnalyzer
         private bool _skipMovedCheck;
         private bool _inPlaceExpr;
 
+        private static readonly HashSet<string> EmptyLiveSet = new(StringComparer.Ordinal);
+
         private bool _hasSelf;
+        private bool _movesSelf;
+        private bool _hasBorrowInScope;
         private int _loopDepth;
-        private HashSet<string> _liveAfterCurrentStmt = new(StringComparer.Ordinal);
+        private HashSet<string> _liveAfterCurrentStmt = EmptyLiveSet;
 
         private void ReleaseDeadBorrows(Statement currentStatement)
         {
@@ -1152,11 +1676,20 @@ public static class SemanticAnalyzer
         {
             var savedLive = _liveAfterCurrentStmt;
             var typed = new List<TypedStatement>();
+            HashSet<string>[]? liveAfterAll = null;
             try
             {
                 for (var i = 0; i < statements.Count; i++)
                 {
-                    _liveAfterCurrentStmt = NllLiveness.LiveAfter(statements, i + 1, liveAfterBlock);
+                    if (_activeBorrows.Count > 0 || _hasBorrowInScope)
+                    {
+                        liveAfterAll ??= NllLiveness.ComputeLiveAfterAll(statements, liveAfterBlock);
+                        _liveAfterCurrentStmt = liveAfterAll[i];
+                    }
+                    else
+                    {
+                        _liveAfterCurrentStmt = EmptyLiveSet;
+                    }
                     ReleaseDeadBorrows(statements[i]);
                     if (Statement(statements[i]) is { } result)
                         typed.Add(result);
@@ -1170,6 +1703,9 @@ public static class SemanticAnalyzer
         }
 
         private int CurrentDepth => _blockLocals.Count;
+
+        private static string? CombinePaths(string? a, string? b) =>
+            a is null ? b : b is null ? a : a + b;
 
         private static bool PathsOverlap(string? a, string? b)
         {
@@ -1204,14 +1740,12 @@ public static class SemanticAnalyzer
             }
         }
 
-        private static string? RootNameOf(TypedExpression expr) => PathOf(expr)?.Root;
-
         private bool IsThroughReadOnlyBorrow(TypedExpression expr) => expr switch
         {
             TypedName n => _scope.TryGetValue(n.Name, out var t) && t.IsBorrow && !t.IsMutable,
             TypedField f => f.Target.Type.IsBorrow ? !f.Target.Type.IsMutable : IsThroughReadOnlyBorrow(f.Target),
             TypedIndex i => i.Target.Type.IsBorrow ? !i.Target.Type.IsMutable : IsThroughReadOnlyBorrow(i.Target),
-            TypedDeref d => !d.Operand.Type.IsMutable || IsThroughReadOnlyBorrow(d.Operand),
+            TypedDeref d => (d.Operand.Type.IsBorrow && !d.Operand.Type.IsMutable) || IsThroughReadOnlyBorrow(d.Operand),
             _ => false,
         };
 
@@ -1239,29 +1773,182 @@ public static class SemanticAnalyzer
                 Error(BorrowViolation, $"Cannot read '{path.Root}' while it is mutably borrowed.", expr.Span, BorrowLabels(active));
         }
 
-        private BorrowOrigin? OriginOf(TypedExpression expr)
+        private List<BorrowOrigin> OriginsOf(TypedExpression expr)
         {
             if (expr is TypedBorrow b && PathOf(b.Operand) is { } bp)
             {
                 if (_borrowOrigins.TryGetValue(bp.Root, out var baseOrigin))
-                    return new BorrowOrigin(baseOrigin.TargetRoot, $"{baseOrigin.FieldPath}{bp.FieldPath}", baseOrigin.TargetScopeDepth, b.IsMutable);
+                    return [new BorrowOrigin(baseOrigin.TargetRoot, CombinePaths(baseOrigin.FieldPath, bp.FieldPath), baseOrigin.TargetScopeDepth, b.IsMutable)];
                 var depth = _varDepth.TryGetValue(bp.Root, out var d) ? d : -1;
-                return new BorrowOrigin(bp.Root, bp.FieldPath, depth, b.IsMutable);
+                return [new BorrowOrigin(bp.Root, bp.FieldPath, depth, b.IsMutable)];
             }
             if (expr is TypedName n && _borrowOrigins.TryGetValue(n.Name, out var origin))
-                return origin;
-            return null;
+                return [origin];
+            if (expr is TypedWrapOk { Value: { } wrapped } && expr.Type.IsBorrowErrorUnion)
+            {
+                var isMut = expr.Type.IsMutableBorrowLike;
+                return OriginsOf(wrapped)
+                    .Select(o => o with { IsMutable = isMut })
+                    .ToList();
+            }
+            if (expr is TypedTry tryExpr && tryExpr.Type.IsBorrow)
+                return OriginsOf(tryExpr.Operand);
+            if (expr is TypedCatch catchExpr && catchExpr.Type.IsBorrowLike)
+            {
+                var isMut = catchExpr.Type.IsMutableBorrowLike;
+                var origins = new List<BorrowOrigin>();
+                foreach (var o in OriginsOf(catchExpr.Target))
+                    origins.Add(o with { IsMutable = isMut });
+                foreach (var o in OriginsOf(catchExpr.Fallback))
+                    origins.Add(o with { IsMutable = isMut });
+                return origins;
+            }
+            if (expr is TypedBufferOp { Kind: BufferOpKind.BufferGet or BufferOpKind.BufferGetMut } bufOp)
+            {
+                var isMut = bufOp.Kind == BufferOpKind.BufferGetMut;
+                var recOrigins = bufOp.Buffer.Type.IsBorrow ? OriginsOf(bufOp.Buffer) : [];
+                if (recOrigins.Count > 0)
+                    return recOrigins.Select(ro => new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut)).ToList();
+                if (ReceiverOriginOf(bufOp.Buffer, isMut) is { } ro)
+                    return [new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut)];
+                return [];
+            }
+            if (expr is TypedExternCall extCall && extCall.Type.IsBorrowLike)
+            {
+                var isMut = extCall.Type.IsMutableBorrowLike;
+                var origins = new List<BorrowOrigin>();
+                foreach (var arg in extCall.Arguments)
+                {
+                    if (!arg.Type.IsBorrowLike)
+                        continue;
+                    foreach (var ao in OriginsOf(arg))
+                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, isMut));
+                }
+                return origins;
+            }
+            if (expr is TypedCall call && call.Type.IsBorrowLike)
+            {
+                var isMut = call.Type.IsMutableBorrowLike;
+                var origins = new List<BorrowOrigin>();
+                var startIdx = 0;
+                if (call.HasSelf && call.Arguments.Count > 0)
+                {
+                    startIdx = 1;
+                    var receiver = call.Arguments[0];
+                    var recOrigins = receiver.Type.IsBorrowLike ? OriginsOf(receiver) : [];
+                    if (recOrigins.Count > 0)
+                    {
+                        foreach (var ro in recOrigins)
+                            origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
+                    }
+                    else if (ReceiverOriginOf(receiver, isMut) is { } ro)
+                    {
+                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
+                    }
+                }
+                for (var i = startIdx; i < call.Arguments.Count; i++)
+                {
+                    var arg = call.Arguments[i];
+                    if (!arg.Type.IsBorrowLike)
+                        continue;
+                    foreach (var ao in OriginsOf(arg))
+                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, isMut));
+                }
+                return origins;
+            }
+            if (expr is TypedInterfaceCall ic && ic.Type.IsBorrowLike)
+            {
+                var isMut = ic.Type.IsMutableBorrowLike;
+                var origins = new List<BorrowOrigin>();
+                var recOrigins = ic.Receiver.Type.IsBorrowLike ? OriginsOf(ic.Receiver) : [];
+                if (recOrigins.Count > 0)
+                {
+                    foreach (var ro in recOrigins)
+                        origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
+                }
+                else if (ReceiverOriginOf(ic.Receiver, isMut) is { } ro)
+                {
+                    origins.Add(new BorrowOrigin(ro.TargetRoot, null, ro.TargetScopeDepth, isMut));
+                }
+                foreach (var arg in ic.Arguments)
+                {
+                    if (!arg.Type.IsBorrowLike)
+                        continue;
+                    foreach (var ao in OriginsOf(arg))
+                        origins.Add(new BorrowOrigin(ao.TargetRoot, null, ao.TargetScopeDepth, isMut));
+                }
+                return origins;
+            }
+            return [];
         }
 
-        private void RecordBorrow(string borrowVar, TypedExpression init, BorrowOrigin origin)
+        private static BorrowOrigin DeepestOrigin(List<BorrowOrigin> origins)
         {
-            _borrowOrigins[borrowVar] = origin;
-            if (origin.TargetScopeDepth >= 0)
-                _activeBorrows.Add(new ActiveBorrow(borrowVar, origin.TargetRoot, origin.FieldPath, origin.IsMutable, init.Span));
-            // When reborrowing through a local/param borrow variable (e.g. &*r1 or &mut r1.f),
+            var deepest = origins[0];
+            for (var i = 1; i < origins.Count; i++)
+                if (origins[i].TargetScopeDepth > deepest.TargetScopeDepth)
+                    deepest = origins[i];
+            return deepest;
+        }
+
+        private BorrowOrigin? OriginOf(TypedExpression expr)
+        {
+            var origins = OriginsOf(expr);
+            return origins.Count == 0 ? null : DeepestOrigin(origins);
+        }
+
+        private BorrowOrigin? ReceiverOriginOf(TypedExpression receiver, bool isMutable)
+        {
+            if (PathOf(receiver) is not { } path)
+                return null;
+            if (_borrowOrigins.TryGetValue(path.Root, out var baseOrigin))
+                return new BorrowOrigin(baseOrigin.TargetRoot, CombinePaths(baseOrigin.FieldPath, path.FieldPath), baseOrigin.TargetScopeDepth, isMutable);
+            var depth = _varDepth.TryGetValue(path.Root, out var d) ? d : -1;
+            return new BorrowOrigin(path.Root, path.FieldPath, depth, isMutable);
+        }
+
+        private void AddActiveBorrow(ActiveBorrow borrow)
+        {
+            if (!_activeBorrows.Contains(borrow))
+                _activeBorrows.Add(borrow);
+        }
+
+        private void RecordBorrows(string borrowVar, TypedExpression init, List<BorrowOrigin> origins, bool isMutable)
+        {
+            var deepest = DeepestOrigin(origins);
+            _borrowOrigins[borrowVar] = deepest with { IsMutable = isMutable };
+            foreach (var origin in origins)
+                AddActiveBorrow(new ActiveBorrow(borrowVar, origin.TargetRoot, origin.FieldPath, isMutable, init.Span));
+            // When reborrowing through a local/param borrow variable (e.g. &*r1 or &mut r1.f or id(r1)),
             // also block conflicting direct access via r1 while borrowVar is active.
-            if (init is TypedBorrow b && PathOf(b.Operand) is { } direct && direct.Root != origin.TargetRoot)
-                _activeBorrows.Add(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, b.IsMutable, init.Span));
+            if (init is TypedBorrow b && PathOf(b.Operand) is { } direct && direct.Root != borrowVar)
+                AddActiveBorrow(new ActiveBorrow(borrowVar, direct.Root, direct.FieldPath, isMutable, init.Span));
+            else if (init is TypedExternCall extCall)
+            {
+                foreach (var arg in extCall.Arguments)
+                {
+                    if (arg.Type.IsBorrow && PathOf(arg) is { } argDirect && argDirect.Root != borrowVar && !origins.Any(o => o.TargetRoot == argDirect.Root))
+                        AddActiveBorrow(new ActiveBorrow(borrowVar, argDirect.Root, null, isMutable, init.Span));
+                }
+            }
+            else if (init is TypedCall call)
+            {
+                foreach (var arg in call.Arguments)
+                {
+                    if (arg.Type.IsBorrow && PathOf(arg) is { } argDirect && argDirect.Root != borrowVar && !origins.Any(o => o.TargetRoot == argDirect.Root))
+                        AddActiveBorrow(new ActiveBorrow(borrowVar, argDirect.Root, null, isMutable, init.Span));
+                }
+            }
+            else if (init is TypedInterfaceCall ic)
+            {
+                if (ic.Receiver.Type.IsBorrow && PathOf(ic.Receiver) is { } recDirect && recDirect.Root != borrowVar && !origins.Any(o => o.TargetRoot == recDirect.Root))
+                    AddActiveBorrow(new ActiveBorrow(borrowVar, recDirect.Root, null, isMutable, init.Span));
+                foreach (var arg in ic.Arguments)
+                {
+                    if (arg.Type.IsBorrow && PathOf(arg) is { } argDirect && argDirect.Root != borrowVar && !origins.Any(o => o.TargetRoot == argDirect.Root))
+                        AddActiveBorrow(new ActiveBorrow(borrowVar, argDirect.Root, null, isMutable, init.Span));
+                }
+            }
         }
 
         private void RemoveBorrowsFor(string varName)
@@ -1290,37 +1977,63 @@ public static class SemanticAnalyzer
             return merged;
         }
 
-        private void ConsumeBorrow(string newVar, TypedExpression init)
+        private static TypedName? MutableBorrowSourceName(TypedExpression expr) => expr switch
         {
-            if (init is TypedName src && init.Type is { IsBorrow: true, IsMutable: true } && src.Name != newVar)
+            TypedName src when src.Type.IsMutableBorrowLike => src,
+            TypedWrapOk { Value: TypedName src } when src.Type.IsMutableBorrowLike => src,
+            TypedTry { Operand: TypedName src } when src.Type.IsMutableBorrowLike => src,
+            _ => null,
+        };
+
+        private void ConsumeBorrow(string newVar, TypedExpression init, bool? targetIsMutable = null)
+        {
+            if (MutableBorrowSourceName(init) is { } src && src.Name != newVar)
             {
                 if (_moved.Contains(src.Name))
                     return;
-                // Moving a &mut borrow transfers exclusivity from src to newVar.
+                if (_loopOuterVars.TryPeek(out var outer) && outer.Contains(src.Name))
+                {
+                    Error(UseAfterMove, $"Cannot move '{src.Name}' inside a loop because it is declared outside the loop.", init.Span);
+                    return;
+                }
+                var isMutable = targetIsMutable ?? true;
+                // Moving a &mut borrow (or !&mut T) transfers exclusivity (or narrows to &T) from src to newVar.
                 for (var idx = 0; idx < _activeBorrows.Count; idx++)
                 {
                     if (_activeBorrows[idx].BorrowVar == src.Name)
-                        _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar };
+                        _activeBorrows[idx] = _activeBorrows[idx] with { BorrowVar = newVar, IsMutable = isMutable };
                 }
+                if (_borrowOrigins.Remove(src.Name, out var origin))
+                    _borrowOrigins[newVar] = origin with { IsMutable = isMutable };
                 _moved.Add(src.Name);
                 _movedSpans[src.Name] = init.Span;
             }
         }
 
-        private void ConsumeValue(TypedExpression expr)
+        private void ConsumeValue(TypedExpression expr, bool reportIfMoved = false)
         {
             if (!expr.Type.NeedsDrop || expr.Type.IsRc)
                 return;
             if (expr is TypedName name)
             {
                 if (_moved.Contains(name.Name))
+                {
+                    if (reportIfMoved)
+                    {
+                        IReadOnlyList<DiagnosticLabel>? labels = _movedSpans.TryGetValue(name.Name, out var movedAt) && movedAt.Length > 0
+                            ? [new DiagnosticLabel(movedAt, "value moved here")]
+                            : null;
+                        Error(UseAfterMove, $"Use of moved value '{name.Name}'.", name.Span, labels,
+                            $"pass '&{name.Name}' to borrow instead of moving");
+                    }
                     return;
+                }
                 if (FindActiveBorrow(name.Name) is { } active)
                 {
                     Error(BorrowError, $"Cannot move '{name.Name}' while it is borrowed.", name.Span, BorrowLabels(active));
                     return;
                 }
-                if (name.Name == "self" && _hasSelf)
+                if (name.Name == "self" && _hasSelf && !_movesSelf)
                 {
                     Error(CannotMove, "Cannot move out of 'self'.", name.Span);
                     return;
@@ -1343,17 +2056,25 @@ public static class SemanticAnalyzer
         {
             if (!_scope.TryAdd(name, type))
                 return false;
-            _varDepth[name] = -1;
-            if (type.IsBorrow)
-                _borrowOrigins[name] = new BorrowOrigin(name, null, -1, type.IsMutable);
+            if (type.IsBorrowLike)
+            {
+                _varDepth[name] = -1;
+                _borrowOrigins[name] = new BorrowOrigin(name, null, -1, type.IsMutableBorrowLike);
+                _hasBorrowInScope = true;
+            }
+            else
+            {
+                _varDepth[name] = 0;
+            }
             return true;
         }
 
-        public void DeclareSelf(LumenType type)
+        public void DeclareSelf(LumenType type, bool movesSelf = false)
         {
             _scope["self"] = type;
-            _varDepth["self"] = -1;
+            _varDepth["self"] = movesSelf ? 0 : -1;
             _hasSelf = true;
+            _movesSelf = movesSelf;
         }
 
         private void Error(
@@ -1362,7 +2083,7 @@ public static class SemanticAnalyzer
             TextSpan span,
             IReadOnlyList<DiagnosticLabel>? labels = null,
             string? hint = null) =>
-            Report(diagnostics, code, message, span, labels, hint);
+            Report(diagnostics, code, message, span, labels, hint, filePath);
 
         public LumenType ExpressionType(Expression expression) => Finalize(Infer(expression, allowVoid: false)).Type;
 
@@ -1379,6 +2100,9 @@ public static class SemanticAnalyzer
         {
             var value = Coerce(Infer(expression, allowVoid: false), returnType);
             ConsumeValue(value);
+            if (value.Type.IsBorrowLike && OriginOf(value) is { TargetScopeDepth: >= 0 })
+                Error(BorrowError, "Cannot return a borrow to a local variable.", expression.Span,
+                    hint: "return an owned value or wrap it in 'shared(...)' instead");
             return new TypedReturn(value, expression.Span);
         }
 
@@ -1456,16 +2180,18 @@ public static class SemanticAnalyzer
                 _moved.Remove(let.Name);
                 _movedSpans.Remove(let.Name);
                 ConsumeValue(init);
-                if (type.IsBorrow)
+                if (type.IsBorrowLike)
                 {
-                    if (init is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(let.Name, init);
-                    else if (OriginOf(init) is { } origin)
+                    _hasBorrowInScope = true;
+                    if (MutableBorrowSourceName(init) is not null)
+                        ConsumeBorrow(let.Name, init, type.IsMutableBorrowLike);
+                    else if (OriginsOf(init) is { Count: > 0 } origins)
                     {
-                        if (origin.TargetScopeDepth > CurrentDepth)
-                            Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{origin.TargetRoot}'.", let.Span);
+                        var deepest = DeepestOrigin(origins);
+                        if (deepest.TargetScopeDepth > CurrentDepth)
+                            Error(BorrowError, $"Borrow '{let.Name}' would outlive its referent '{deepest.TargetRoot}'.", let.Span);
                         else
-                            RecordBorrow(let.Name, init, origin);
+                            RecordBorrows(let.Name, init, origins, type.IsMutableBorrowLike);
                     }
                 }
                 if (_blockLocals.TryPeek(out var added))
@@ -1498,77 +2224,112 @@ public static class SemanticAnalyzer
             }
             finally { _inPlaceExpr = savedInPlace; }
 
+            List<ActiveBorrow>? temporarilyReleased = null;
+            if (isPlainNameTarget && target is TypedName borrowLhs && target.Type.IsBorrowLike
+                && !NllLiveness.CollectExpressionVars(assign.Value).Contains(borrowLhs.Name))
+            {
+                temporarilyReleased = _activeBorrows.Where(b => b.BorrowVar == borrowLhs.Name).ToList();
+                if (temporarilyReleased.Count > 0)
+                    _activeBorrows.RemoveAll(b => b.BorrowVar == borrowLhs.Name);
+                else
+                    temporarilyReleased = null;
+            }
+
+            void RestoreTemporaryRelease()
+            {
+                if (temporarilyReleased is not null)
+                    _activeBorrows.AddRange(temporarilyReleased);
+            }
+
             var value = Infer(assign.Value, allowVoid: false);
             if (target is TypedError)
+            {
+                RestoreTemporaryRelease();
                 return null;
+            }
 
             if (target is not (TypedName or TypedField or TypedIndex or TypedDeref) || target is TypedName { Name: "self" } && _hasSelf)
             {
+                RestoreTemporaryRelease();
                 Error(NotAssignable, "The left side of an assignment must be a variable, field, array element, or dereference.", assign.Target.Span);
                 return null;
             }
 
-            if (target is TypedDeref deref && !deref.Operand.Type.IsShared && !deref.Operand.Type.IsMutable)
+            if (target is TypedDeref deref && (!deref.Operand.Type.IsShared && !deref.Operand.Type.IsSlot && !deref.Operand.Type.IsMutable || IsThroughReadOnlyBorrow(deref.Operand)))
             {
+                RestoreTemporaryRelease();
                 Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span, hint: "use '&mut' to allow mutation");
                 return null;
             }
 
             if (target is TypedField or TypedIndex && IsThroughReadOnlyBorrow(target))
             {
+                RestoreTemporaryRelease();
                 Error(BorrowViolation, "Cannot mutate through a read-only borrow.", assign.Target.Span, hint: "use '&mut' to allow mutation");
                 return null;
             }
 
-            if (target is TypedName targetLocal && !target.Type.IsBorrow && FindActiveBorrow(targetLocal.Name) is { } activeReassign)
+            if (target is TypedName targetLocal && !target.Type.IsBorrowLike && FindActiveBorrow(targetLocal.Name) is { } activeReassign)
             {
+                RestoreTemporaryRelease();
                 Error(BorrowViolation, $"Cannot reassign '{targetLocal.Name}' while it is borrowed.", assign.Target.Span, BorrowLabels(activeReassign));
                 return null;
             }
 
             if (target is TypedField or TypedIndex or TypedDeref && PathOf(target) is { } mutatedPath && FindActiveBorrow(mutatedPath.Root, mutatedPath.FieldPath) is { } activeMut)
             {
+                RestoreTemporaryRelease();
                 Error(BorrowViolation, $"Cannot mutate '{mutatedPath.Root}' while it is borrowed.", assign.Target.Span, BorrowLabels(activeMut));
                 return null;
             }
 
             if (isConst && target is TypedField or TypedIndex && IsOnSelf(target))
             {
+                RestoreTemporaryRelease();
                 Error(ConstViolation, "A const method cannot modify receiver fields.", assign.Target.Span);
                 return null;
             }
 
             if (assign.Operator is not null && (target.Type.IsStruct || target.Type.IsInterface))
             {
+                RestoreTemporaryRelease();
                 Error(StructNotSupported, "Compound assignment is not supported for structs or interfaces.", assign.Span);
                 return null;
             }
 
             if (assign.Operator is not null && !target.Type.IsInteger && !target.Type.IsFloat)
             {
+                RestoreTemporaryRelease();
                 Error(TypeMismatch, $"Compound assignment is not supported for type '{target.Type}'.", assign.Span);
                 return null;
             }
 
             var coerced = Coerce(value, target.Type);
             if (coerced is TypedError)
+            {
+                RestoreTemporaryRelease();
                 return null;
+            }
             if (assign.Operator is null)
             {
                 ConsumeValue(coerced);
-                if (target.Type.IsBorrow && target is TypedName borrowTarget && OriginOf(coerced) is { } origin)
+                if (target.Type.IsBorrowLike && target is TypedName borrowTarget
+                    && !(coerced is TypedName selfBorrow && selfBorrow.Name == borrowTarget.Name)
+                    && OriginsOf(coerced) is { Count: > 0 } origins)
                 {
+                    var deepest = DeepestOrigin(origins);
                     var targetDepth = _varDepth.TryGetValue(borrowTarget.Name, out var td) ? td : -1;
-                    if (origin.TargetScopeDepth > targetDepth)
+                    if (deepest.TargetScopeDepth > targetDepth)
                     {
+                        RestoreTemporaryRelease();
                         Error(BorrowError, $"Borrow assigned to '{borrowTarget.Name}' does not live long enough.", assign.Span);
                         return null;
                     }
                     RemoveBorrowsFor(borrowTarget.Name);
-                    if (coerced is TypedName { Type: { IsBorrow: true, IsMutable: true } })
-                        ConsumeBorrow(borrowTarget.Name, coerced);
+                    if (MutableBorrowSourceName(coerced) is not null)
+                        ConsumeBorrow(borrowTarget.Name, coerced, target.Type.IsMutableBorrowLike);
                     else
-                        RecordBorrow(borrowTarget.Name, coerced, origin);
+                        RecordBorrows(borrowTarget.Name, coerced, origins, target.Type.IsMutableBorrowLike);
                 }
                 if (target is TypedName lhsName)
                 {
@@ -1611,7 +2372,7 @@ public static class SemanticAnalyzer
             if (coercedReturn is not null)
             {
                 ConsumeValue(coercedReturn);
-                if (coercedReturn.Type.IsBorrow && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
+                if (coercedReturn.Type.IsBorrowLike && OriginOf(coercedReturn) is { TargetScopeDepth: >= 0 })
                 {
                     Error(BorrowError, "Cannot return a borrow to a local variable.", ret.Span,
                         hint: "return an owned value or wrap it in 'shared(...)' instead");
@@ -1684,6 +2445,19 @@ public static class SemanticAnalyzer
             return new TypedIf(condition, thenBody, elseBody, ifStatement.Span);
         }
 
+        private void PopBlockLocals(List<string> added)
+        {
+            _blockLocals.Pop();
+            foreach (var name in added)
+            {
+                _scope.Remove(name);
+                _varDepth.Remove(name);
+                _moved.Remove(name);
+                _movedSpans.Remove(name);
+                RemoveBorrowsFor(name);
+            }
+        }
+
         private TypedStatement Loop(LoopStatement loop)
         {
             var outerAdded = new List<string>();
@@ -1691,41 +2465,95 @@ public static class SemanticAnalyzer
             try
             {
                 var init = loop.Init is null ? null : Statement(loop.Init);
-                var condition = loop.Condition is null
-                    ? null
-                    : Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+
                 var loopLiveAfter = new HashSet<string>(_liveAfterCurrentStmt, StringComparer.Ordinal);
                 if (loop.Condition is not null) loopLiveAfter.UnionWith(NllLiveness.CollectExpressionVars(loop.Condition));
                 if (loop.Step is not null) loopLiveAfter.UnionWith(NllLiveness.CollectStatementVars(loop.Step));
                 loopLiveAfter.UnionWith(NllLiveness.CollectBlockVars(loop.Body));
 
                 var outerSnapshot = new HashSet<string>(_scope.Keys, StringComparer.Ordinal);
+                var beforeMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+                var beforeMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
+                var beforeBorrows = new List<ActiveBorrow>(_activeBorrows);
+                var beforeOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
+                var diagCountBeforePass1 = diagnostics.Count;
+
+                var savedLive = _liveAfterCurrentStmt;
+                _liveAfterCurrentStmt = loopLiveAfter;
                 _loopOuterVars.Push(outerSnapshot);
-                _loopDepth++;
+                TypedExpression? condition;
                 List<TypedStatement> body;
+                TypedStatement? step;
                 try
                 {
-                    body = Block(loop.Body, loopLiveAfter);
+                    condition = loop.Condition is null
+                        ? null
+                        : Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+                    _loopDepth++;
+                    try
+                    {
+                        body = Block(loop.Body, loopLiveAfter);
+                    }
+                    finally
+                    {
+                        _loopDepth--;
+                    }
+                    step = loop.Step is null ? null : Statement(loop.Step);
+
+                    var mergedMoved = new HashSet<string>(_moved, StringComparer.Ordinal);
+                    mergedMoved.UnionWith(beforeMoved);
+                    var mergedMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
+                    foreach (var (k, v) in beforeMovedSpans)
+                        mergedMovedSpans.TryAdd(k, v);
+                    var mergedBorrows = MergeBorrows(_activeBorrows, beforeBorrows);
+                    var mergedOrigins = MergeOrigins(_borrowOrigins, beforeOrigins);
+
+                    if (diagnostics.Count == diagCountBeforePass1 && mergedBorrows.Count > beforeBorrows.Count)
+                    {
+                        _moved = new HashSet<string>(mergedMoved, StringComparer.Ordinal);
+                        _movedSpans = new Dictionary<string, TextSpan>(mergedMovedSpans, StringComparer.Ordinal);
+                        _activeBorrows = new List<ActiveBorrow>(mergedBorrows);
+                        _borrowOrigins = new Dictionary<string, BorrowOrigin>(mergedOrigins, StringComparer.Ordinal);
+
+                        if (loop.Condition is not null)
+                            _ = Coerce(Infer(loop.Condition, allowVoid: false), LumenType.Bool);
+                        _loopDepth++;
+                        try
+                        {
+                            _ = Block(loop.Body, loopLiveAfter);
+                        }
+                        finally
+                        {
+                            _loopDepth--;
+                        }
+                        if (loop.Step is not null)
+                            _ = Statement(loop.Step);
+
+                        _moved.UnionWith(mergedMoved);
+                        foreach (var (k, v) in mergedMovedSpans)
+                            _movedSpans.TryAdd(k, v);
+                        _activeBorrows = MergeBorrows(_activeBorrows, mergedBorrows);
+                        _borrowOrigins = MergeOrigins(_borrowOrigins, mergedOrigins);
+                    }
+                    else
+                    {
+                        _moved = mergedMoved;
+                        _movedSpans = mergedMovedSpans;
+                        _activeBorrows = mergedBorrows;
+                        _borrowOrigins = mergedOrigins;
+                    }
                 }
                 finally
                 {
-                    _loopDepth--;
                     _loopOuterVars.Pop();
+                    _liveAfterCurrentStmt = savedLive;
                 }
-                var step = loop.Step is null ? null : Statement(loop.Step);
+
                 return new TypedLoop(init, condition, step, body, loop.Span);
             }
             finally
             {
-                _blockLocals.Pop();
-                foreach (var name in outerAdded)
-                {
-                    _scope.Remove(name);
-                    _varDepth.Remove(name);
-                    _moved.Remove(name);
-                    _movedSpans.Remove(name);
-                    RemoveBorrowsFor(name);
-                }
+                PopBlockLocals(outerAdded);
             }
         }
 
@@ -1742,6 +2570,7 @@ public static class SemanticAnalyzer
 
             var added = new List<string>();
             var before = new HashSet<string>(_moved, StringComparer.Ordinal);
+            var beforeMovedSpans = new Dictionary<string, TextSpan>(_movedSpans, StringComparer.Ordinal);
             var beforeBorrows = new List<ActiveBorrow>(_activeBorrows);
             var beforeOrigins = new Dictionary<string, BorrowOrigin>(_borrowOrigins, StringComparer.Ordinal);
             _blockLocals.Push(added);
@@ -1755,19 +2584,25 @@ public static class SemanticAnalyzer
                     else if (!_scope.TryAdd(errorName, errType))
                         Error(DuplicateName, $"'{errorName}' is already declared.", catchStatement.Span);
                     else
+                    {
+                        _varDepth[errorName] = CurrentDepth;
                         added.Add(errorName);
+                    }
                 }
 
                 var body = AnalyzeStatements(catchStatement.Body, _liveAfterCurrentStmt);
                 if (AlwaysReturns(catchStatement.Body))
                 {
                     _moved = before;
+                    _movedSpans = beforeMovedSpans;
                     _activeBorrows = beforeBorrows;
                     _borrowOrigins = beforeOrigins;
                 }
                 else
                 {
                     _moved.UnionWith(before);
+                    foreach (var (k, v) in beforeMovedSpans)
+                        _movedSpans.TryAdd(k, v);
                     _activeBorrows = MergeBorrows(_activeBorrows, beforeBorrows);
                     _borrowOrigins = MergeOrigins(_borrowOrigins, beforeOrigins);
                 }
@@ -1775,14 +2610,7 @@ public static class SemanticAnalyzer
             }
             finally
             {
-                _blockLocals.Pop();
-                foreach (var name in added)
-                {
-                    _scope.Remove(name);
-                    _varDepth.Remove(name);
-                    _moved.Remove(name);
-                    RemoveBorrowsFor(name);
-                }
+                PopBlockLocals(added);
             }
         }
 
@@ -1790,17 +2618,14 @@ public static class SemanticAnalyzer
         {
             var added = new List<string>();
             _blockLocals.Push(added);
-            var typed = AnalyzeStatements(statements, liveAfterBlock ?? _liveAfterCurrentStmt);
-            _blockLocals.Pop();
-            foreach (var name in added)
+            try
             {
-                _scope.Remove(name);
-                _varDepth.Remove(name);
-                _moved.Remove(name);
-                _movedSpans.Remove(name);
-                RemoveBorrowsFor(name);
+                return AnalyzeStatements(statements, liveAfterBlock ?? _liveAfterCurrentStmt);
             }
-            return typed;
+            finally
+            {
+                PopBlockLocals(added);
+            }
         }
 
         // ---- Expressions ---------------------------------------------------------------------
@@ -1843,7 +2668,11 @@ public static class SemanticAnalyzer
                         {
                             var index = selfStruct.FieldIndex(name.Name);
                             if (index >= 0)
-                                return new TypedField(new TypedName("self", selfStruct.Type, name.Span), index, selfStruct.Fields[index].Type, name.Span);
+                            {
+                                var selfField = new TypedField(new TypedName("self", selfStruct.Type, name.Span), index, selfStruct.Fields[index].Type, name.Span);
+                                CheckNotMutablyBorrowed(selfField);
+                                return selfField;
+                            }
                         }
                         if (comptimeEnv is not null && comptimeEnv.TryGetValue(name.Name, out var bound))
                         {
@@ -1951,7 +2780,7 @@ public static class SemanticAnalyzer
                     var capturedValues = new List<TypedExpression>();
                     foreach (var (varName, varType) in _scope)
                     {
-                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface)
+                        if (varType.Kind is TypeKind.Error or TypeKind.Void || varType.IsInterface || varType.IsBorrow || varType.IsRc || varType.IsMemoryHandle)
                             continue;
                         capturedNames.Add(varName);
                         capturedValues.Add(new TypedName(varName, varType, expression.Span));
@@ -2023,7 +2852,7 @@ public static class SemanticAnalyzer
             var operand = Infer(deref.Operand, allowVoid: false);
             if (operand is TypedError)
                 return operand;
-            if (!operand.Type.IsBorrow && !operand.Type.IsShared)
+            if (!operand.Type.IsBorrow && !operand.Type.IsShared && !operand.Type.IsSlot)
             {
                 Error(TypeMismatch, $"Cannot dereference non-borrow type '{operand.Type}'.", deref.Operand.Span);
                 return new TypedError(deref.Span);
@@ -2225,6 +3054,66 @@ public static class SemanticAnalyzer
 
         private TypedExpression Call(CallExpression call, bool allowVoid)
         {
+            if (hasMem && call.Callee is "alloc" or "allocBuffer" or "emptyBuffer")
+            {
+                if (isComptime)
+                {
+                    Error(ComptimeError, $"'{call.Callee}' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Callee == "alloc")
+                {
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'alloc' takes exactly 1 type argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    var inner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                    if (inner.Kind == TypeKind.Error)
+                        return new TypedError(call.Span);
+                    if (inner.Kind == TypeKind.Void || inner.IsBorrowLike || inner.IsInterface)
+                    {
+                        Error(StructNotSupported, $"Cannot allocate '{inner}' in 'UninitSlot'.", call.Arguments[0].Span);
+                        return new TypedError(call.Span);
+                    }
+                    return new TypedAllocSlot(LumenType.ErrorUnion(LumenType.UninitSlot(inner), allocErrorSet), call.Span);
+                }
+                if (call.Callee == "allocBuffer")
+                {
+                    if (call.Arguments.Count != 2)
+                    {
+                        Error(WrongArgumentCount, $"'allocBuffer' takes 1 type argument and 1 capacity argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    var inner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                    if (inner.Kind == TypeKind.Error)
+                        return new TypedError(call.Span);
+                    if (inner.Kind == TypeKind.Void || inner.IsBorrowLike || inner.IsInterface)
+                    {
+                        Error(StructNotSupported, $"Cannot allocate '{inner}' in 'RawBuffer'.", call.Arguments[0].Span);
+                        return new TypedError(call.Span);
+                    }
+                    var cap = Coerce(Infer(call.Arguments[1], allowVoid: false), LumenType.Usize);
+                    if (cap is TypedError)
+                        return cap;
+                    return new TypedAllocBuffer(cap, LumenType.ErrorUnion(LumenType.RawBuffer(inner), allocErrorSet), call.Span);
+                }
+                if (call.Arguments.Count != 1)
+                {
+                    Error(WrongArgumentCount, $"'emptyBuffer' takes exactly 1 type argument, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var emptyInner = comptime.ResolveTypeArgument(call.Arguments[0], comptimeEnv);
+                if (emptyInner.Kind == TypeKind.Error)
+                    return new TypedError(call.Span);
+                if (emptyInner.Kind == TypeKind.Void || emptyInner.IsBorrowLike || emptyInner.IsInterface)
+                {
+                    Error(StructNotSupported, $"Cannot allocate '{emptyInner}' in 'RawBuffer'.", call.Arguments[0].Span);
+                    return new TypedError(call.Span);
+                }
+                return new TypedAllocBuffer(null, LumenType.RawBuffer(emptyInner), call.Span);
+            }
+
             if (call.Callee == "sqrt" && hasMath)
             {
                 if (call.Arguments.Count != 1)
@@ -2257,9 +3146,10 @@ public static class SemanticAnalyzer
                 }
 
                 var argument = Finalize(Infer(call.Arguments[0], allowVoid: false));
-                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc)
+                if (argument.Type.IsStruct || argument.Type.IsInterface || argument.Type.IsBorrow || argument.Type.IsRc || argument.Type.IsMemoryHandle || argument.Type.IsExtern
+                    || argument.Type.IsErrorUnion && (argument.Type.PayloadType!.IsRc || argument.Type.PayloadType.IsBorrow || argument.Type.PayloadType.IsMemoryHandle || argument.Type.PayloadType.IsExtern))
                 {
-                    Error(StructNotSupported, "Cannot print a struct, interface, borrow, or reference-counted handle.", call.Span);
+                    Error(StructNotSupported, "Cannot print a struct, interface, borrow, memory slot, extern value, or reference-counted handle.", call.Span);
                     return new TypedError(call.Span);
                 }
                 if (argument.Type.IsArray
@@ -2286,7 +3176,8 @@ public static class SemanticAnalyzer
             {
                 if (isComptime)
                 {
-                    comptime.EnsureComptimeSignature(call.Callee);
+                    if (comptime.EnsureComptimeSignature(call.Callee) < 0)
+                        return new TypedError(call.Span);
                     return FinishCall(signatures[call.Callee], call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
                 }
                 var evaluated = comptime.EvaluateCall(call.Callee, call.Arguments, call.Span, comptimeEnv);
@@ -2298,6 +3189,29 @@ public static class SemanticAnalyzer
                     return new TypedError(call.Span);
                 }
                 return evaluated.ToTypedExpression(call.Span);
+            }
+
+            if (genericExternFunctions is not null && instantiateGenericExtern is not null && genericExternFunctions.TryGetValue(call.Callee, out var genExtern))
+            {
+                if (isComptime)
+                {
+                    Error(ComptimeError, $"Extern function '{call.Callee}' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                var instantiated = instantiateGenericExtern(genExtern, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                if (instantiated is null)
+                    return new TypedError(call.Span);
+                return FinishExternCall(instantiated.Value.Info, instantiated.Value.RuntimeArgs, call.Span, allowVoid);
+            }
+
+            if (externFunctions is not null && externFunctions.TryGetValue(call.Callee, out var extInfo))
+            {
+                if (isComptime)
+                {
+                    Error(ComptimeError, $"Extern function '{call.Callee}' cannot be called during comptime evaluation.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                return FinishExternCall(extInfo, call.Arguments, call.Span, allowVoid);
             }
 
             if (genericFunctions is not null && instantiateGeneric is not null && genericFunctions.TryGetValue(call.Callee, out var genTemplate))
@@ -2317,6 +3231,66 @@ public static class SemanticAnalyzer
             if (current is not null)
                 enqueueCompile?.Invoke(signature.Index);
             return FinishCall(signature, call.Callee, call.Arguments, receiver: null, call.Span, allowVoid);
+        }
+
+        private TypedExpression FinishExternCall(
+            ExternFunctionInfo info,
+            IReadOnlyList<Expression> callArguments,
+            TextSpan span,
+            bool allowVoid)
+        {
+            var expected = info.ParameterTypes.Count;
+            if (callArguments.Count != expected)
+            {
+                Error(WrongArgumentCount, $"'{info.Name}' takes exactly {expected} argument(s), got {callArguments.Count}.", span);
+                return new TypedError(span);
+            }
+
+            var arguments = new List<TypedExpression>(expected);
+            for (var i = 0; i < expected; i++)
+            {
+                var arg = Coerce(Infer(callArguments[i], allowVoid: false), info.ParameterTypes[i]);
+                ConsumeValue(arg, reportIfMoved: true);
+                arguments.Add(arg);
+            }
+
+            for (var i = 0; i < arguments.Count; i++)
+            {
+                if (!arguments[i].Type.IsBorrow) continue;
+                var originsI = OriginsOf(arguments[i]);
+                if (originsI.Count == 0) continue;
+                for (var j = i + 1; j < arguments.Count; j++)
+                {
+                    if (!arguments[j].Type.IsBorrow) continue;
+                    var originsJ = OriginsOf(arguments[j]);
+                    var conflict = false;
+                    foreach (var originI in originsI)
+                    {
+                        foreach (var originJ in originsJ)
+                        {
+                            if (originI.TargetRoot == originJ.TargetRoot
+                                && PathsOverlap(originI.FieldPath, originJ.FieldPath)
+                                && (originI.IsMutable || originJ.IsMutable))
+                            {
+                                Error(BorrowViolation, $"Conflicting borrows of '{originI.TargetRoot}' in the same call.", span);
+                                conflict = true;
+                                break;
+                            }
+                        }
+                        if (conflict) break;
+                    }
+                }
+            }
+
+            if (info.ReturnType.Kind == TypeKind.Void && !allowVoid)
+            {
+                Error(NoValue, $"'{info.Name}' does not produce a value.", span);
+                return new TypedError(span);
+            }
+
+            return arguments.Any(a => a is TypedError)
+                ? new TypedError(span)
+                : new TypedExternCall(info.Index, arguments, info.ReturnType, span);
         }
 
         private TypedExpression FinishCall(
@@ -2386,20 +3360,48 @@ public static class SemanticAnalyzer
                     return arg;
                 })
                 .ToList();
+            if (receiver is not null && ReceiverOriginOf(receiver, isMutable: !signature.IsConst) is { } receiverOrigin)
+            {
+                foreach (var arg in arguments)
+                {
+                    if (!arg.Type.IsBorrow) continue;
+                    foreach (var argOrigin in OriginsOf(arg))
+                    {
+                        if (receiverOrigin.TargetRoot == argOrigin.TargetRoot
+                            && PathsOverlap(receiverOrigin.FieldPath, argOrigin.FieldPath)
+                            && (receiverOrigin.IsMutable || argOrigin.IsMutable))
+                        {
+                            Error(BorrowViolation, $"Conflicting borrows of '{receiverOrigin.TargetRoot}' in the same call.", span);
+                            break;
+                        }
+                    }
+                }
+            }
             for (var i = 0; i < arguments.Count; i++)
             {
                 if (!arguments[i].Type.IsBorrow) continue;
-                var originI = OriginOf(arguments[i]);
-                if (originI is null) continue;
+                var originsI = OriginsOf(arguments[i]);
+                if (originsI.Count == 0) continue;
                 for (var j = i + 1; j < arguments.Count; j++)
                 {
                     if (!arguments[j].Type.IsBorrow) continue;
-                    var originJ = OriginOf(arguments[j]);
-                    if (originJ is not null
-                        && originI.TargetRoot == originJ.TargetRoot
-                        && PathsOverlap(originI.FieldPath, originJ.FieldPath)
-                        && (originI.IsMutable || originJ.IsMutable))
-                        Error(BorrowViolation, $"Conflicting borrows of '{originI.TargetRoot}' in the same call.", span);
+                    var originsJ = OriginsOf(arguments[j]);
+                    var conflict = false;
+                    foreach (var originI in originsI)
+                    {
+                        foreach (var originJ in originsJ)
+                        {
+                            if (originI.TargetRoot == originJ.TargetRoot
+                                && PathsOverlap(originI.FieldPath, originJ.FieldPath)
+                                && (originI.IsMutable || originJ.IsMutable))
+                            {
+                                Error(BorrowViolation, $"Conflicting borrows of '{originI.TargetRoot}' in the same call.", span);
+                                conflict = true;
+                                break;
+                            }
+                        }
+                        if (conflict) break;
+                    }
                 }
             }
             if (receiver is not null)
@@ -2413,7 +3415,7 @@ public static class SemanticAnalyzer
 
             return arguments.Any(a => a is TypedError)
                 ? new TypedError(span)
-                : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null);
+                : new TypedCall(signature.Index, arguments, signature.ReturnType, span, receiver is not null, signature.MovesSelf);
         }
 
         private TypedExpression AnalyzeTestBuiltin(CallExpression call, bool allowVoid)
@@ -2639,6 +3641,16 @@ public static class SemanticAnalyzer
                     call.Span);
         }
 
+        private static LumenType UnwrapAutoDerefType(LumenType type)
+        {
+            var current = type;
+            if (current.IsBorrow)
+                current = current.InnerType!;
+            if (current.IsShared || current.IsSlot)
+                current = current.InnerType!;
+            return current;
+        }
+
         private TypedExpression Member(MemberExpression member)
         {
             if (member.Target is NameExpression setName
@@ -2677,7 +3689,7 @@ public static class SemanticAnalyzer
                 return new TypedTypeQuery(target, member.Member, [], propertyType, member.Span);
             }
 
-            var structType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            var structType = UnwrapAutoDerefType(target.Type);
             var index = structType.Struct?.FieldIndex(member.Member) ?? -1;
             if (index < 0)
             {
@@ -2693,41 +3705,58 @@ public static class SemanticAnalyzer
             return fieldExpr;
         }
 
+        private TypedExpression StaticMethodCall(StructInfo staticInfo, MethodCallExpression call, bool allowVoid)
+        {
+            if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
+            {
+                Error(UnknownMethod, $"Type '{staticInfo.Name}' has no method '{call.Method}'.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            if (!staticMethod.IsStatic)
+            {
+                Error(StaticMisuse, $"'{staticInfo.Name}.{call.Method}' is an instance method and needs a value.", call.Span);
+                return new TypedError(call.Span);
+            }
+
+            var staticQualified = $"{staticInfo.Name}.{call.Method}";
+            if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(staticQualified, out var genStatic))
+            {
+                var instantiated = instantiateGeneric(genStatic, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
+                if (instantiated is null)
+                    return new TypedError(call.Span);
+                return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
+            }
+
+            if (current is not null)
+                enqueueCompile?.Invoke(signatures[staticQualified].Index);
+            return FinishCall(
+                signatures[staticQualified], staticQualified,
+                call.Arguments, receiver: null, call.Span, allowVoid);
+        }
+
         private TypedExpression MethodCall(MethodCallExpression call, bool allowVoid)
         {
-            // 'Type.method(...)' where Type is not shadowed by a variable is a static call.
+            // 'Type.method(...)' or 'Generic<Args>.method(...)' where Type is not shadowed by a variable is a static/constructor call.
             // In comptime, fall through to type metadata if the struct does not define the method itself.
             if (call.Target is NameExpression typeName
                 && !_scope.ContainsKey(typeName.Name)
                 && structs.TryGetValue(typeName.Name, out var staticInfo)
                 && !(isComptime && !staticInfo.Methods.ContainsKey(call.Method) && TypeMetadata.TryGetMethod(call.Method, out _, out _)))
             {
-                if (!staticInfo.Methods.TryGetValue(call.Method, out var staticMethod))
-                {
-                    Error(UnknownMethod, $"Type '{staticInfo.Name}' has no method '{call.Method}'.", call.Span);
+                return StaticMethodCall(staticInfo, call, allowVoid);
+            }
+
+            if (call.Target is TypeExpression targetTypeExpr)
+            {
+                var resolvedTarget = comptime.ResolveType(targetTypeExpr.Type, comptimeEnv);
+                if (resolvedTarget.Kind == TypeKind.Error)
                     return new TypedError(call.Span);
-                }
-
-                if (!staticMethod.IsStatic)
+                if (resolvedTarget.Struct is { } genericStaticInfo
+                    && !(isComptime && !genericStaticInfo.Methods.ContainsKey(call.Method) && TypeMetadata.TryGetMethod(call.Method, out _, out _)))
                 {
-                    Error(StaticMisuse, $"'{staticInfo.Name}.{call.Method}' is an instance method and needs a value.", call.Span);
-                    return new TypedError(call.Span);
+                    return StaticMethodCall(genericStaticInfo, call, allowVoid);
                 }
-
-                var staticQualified = $"{staticInfo.Name}.{call.Method}";
-                if (genericMethods is not null && instantiateGeneric is not null && genericMethods.TryGetValue(staticQualified, out var genStatic))
-                {
-                    var instantiated = instantiateGeneric(genStatic, call.Arguments, comptimeEnv, call.Span, ProbeArgType);
-                    if (instantiated is null)
-                        return new TypedError(call.Span);
-                    return FinishCall(instantiated.Value.Signature, instantiated.Value.Signature.Name, instantiated.Value.RuntimeArgs, receiver: null, call.Span, allowVoid);
-                }
-
-                if (current is not null)
-                    enqueueCompile?.Invoke(signatures[staticQualified].Index);
-                return FinishCall(
-                    signatures[staticQualified], staticQualified,
-                    call.Arguments, receiver: null, call.Span, allowVoid);
             }
 
             var target = Infer(call.Target, allowVoid: false);
@@ -2812,7 +3841,10 @@ public static class SemanticAnalyzer
                 return new TypedUpgradeWeak(target, LumenType.ErrorUnion(LumenType.Shared(target.Type.InnerType!)), call.Span);
             }
 
-            var targetStructType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            if (TryAnalyzeMemoryMethod(target, call, allowVoid) is { } memResult)
+                return memResult;
+
+            var targetStructType = UnwrapAutoDerefType(target.Type);
             if (targetStructType.Struct is not { } info)
             {
                 Error(UnknownMethod, $"Type '{target.Type}' has no method '{call.Method}'.", call.Span);
@@ -2837,37 +3869,49 @@ public static class SemanticAnalyzer
                 return new TypedError(call.Span);
             }
 
-            if (!method.IsConst && IsThroughReadOnlyBorrow(target))
+            if (method.MovesSelf)
             {
-                Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span,
-                    hint: "use '&mut' to allow calling mutating methods");
-                return new TypedError(call.Span);
+                if (target.Type.IsBorrow || target.Type.IsShared)
+                {
+                    Error(CannotMove, $"Cannot call consuming method '{call.Method}' on a borrowed or shared value.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                ConsumeValue(target, reportIfMoved: true);
             }
-
-            if (!method.IsConst && PathOf(target) is { } receiverPath && HasActiveBorrow(receiverPath.Root, receiverPath.FieldPath))
+            else
             {
-                Error(BorrowViolation, $"Cannot call a non-const method on '{receiverPath.Root}' while it is borrowed.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (!method.IsConst && IsThroughReadOnlyBorrow(target))
+                {
+                    Error(BorrowViolation, "Cannot call a non-const method through a read-only borrow.", call.Span,
+                        hint: "use '&mut' to allow calling mutating methods");
+                    return new TypedError(call.Span);
+                }
 
-            if (method.IsConst && !target.Type.IsBorrow && PathOf(target) is { } constReceiverPath && HasActiveBorrow(constReceiverPath.Root, constReceiverPath.FieldPath, mutableOnly: true))
-            {
-                Error(BorrowViolation, $"Cannot call a method on '{constReceiverPath.Root}' while it is mutably borrowed.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (!method.IsConst && PathOf(target) is { } receiverPath && HasActiveBorrow(receiverPath.Root, receiverPath.FieldPath))
+                {
+                    Error(BorrowViolation, $"Cannot call a non-const method on '{receiverPath.Root}' while it is borrowed.", call.Span);
+                    return new TypedError(call.Span);
+                }
 
-            if (isConst && IsOnSelf(target) && !method.IsConst)
-            {
-                Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
-                return new TypedError(call.Span);
-            }
+                if (method.IsConst && !target.Type.IsBorrow && PathOf(target) is { } constReceiverPath && HasActiveBorrow(constReceiverPath.Root, constReceiverPath.FieldPath, mutableOnly: true))
+                {
+                    Error(BorrowViolation, $"Cannot call a method on '{constReceiverPath.Root}' while it is mutably borrowed.", call.Span);
+                    return new TypedError(call.Span);
+                }
 
-            // Non-const receivers are passed by reference and must be addressable places.
-            // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
-            if (!target.Type.IsBorrow && !target.Type.IsShared && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
-            {
-                Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
-                return new TypedError(call.Span);
+                if (isConst && IsOnSelf(target) && !method.IsConst)
+                {
+                    Error(ConstViolation, "A const method cannot call a non-const method on its receiver.", call.Span);
+                    return new TypedError(call.Span);
+                }
+
+                // Non-const receivers are passed by reference and must be addressable places.
+                // Const methods cannot mutate self, so calling them on a materialized comptime struct value is safe.
+                if (!target.Type.IsBorrow && !target.Type.IsShared && !target.Type.IsSlot && target is not (TypedName or TypedField or TypedIndex) && !(method.IsConst && target is TypedStructLiteral))
+                {
+                    Error(NotAssignable, "The receiver of an instance method must be a variable.", call.Target.Span);
+                    return new TypedError(call.Span);
+                }
             }
 
             var methodQualified = $"{info.Name}.{call.Method}";
@@ -2972,6 +4016,225 @@ public static class SemanticAnalyzer
             }
         }
 
+        private TypedExpression? TryAnalyzeMemoryMethod(TypedExpression target, MethodCallExpression call, bool allowVoid)
+        {
+            var handleType = target.Type.IsBorrow ? target.Type.InnerType! : target.Type;
+            if (!handleType.IsMemoryHandle)
+                return null;
+
+            var inner = handleType.InnerType!;
+
+            if (handleType.IsUninitSlot)
+            {
+                switch (call.Method)
+                {
+                    case "init":
+                        if (target.Type.IsBorrow)
+                        {
+                            Error(CannotMove, "Cannot call consuming method 'init' on a borrowed 'UninitSlot'.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (call.Arguments.Count != 1)
+                        {
+                            Error(WrongArgumentCount, $"'init' takes exactly 1 argument, got {call.Arguments.Count}.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        ConsumeValue(target, reportIfMoved: true);
+                        var initVal = Coerce(Infer(call.Arguments[0], allowVoid: false), inner);
+                        if (initVal is TypedError)
+                            return initVal;
+                        ConsumeValue(initVal, reportIfMoved: true);
+                        return new TypedBufferOp(BufferOpKind.SlotInit, target, null, initVal, LumenType.Slot(inner), call.Span);
+
+                    case "dealloc":
+                        if (target.Type.IsBorrow)
+                        {
+                            Error(CannotMove, "Cannot call consuming method 'dealloc' on a borrowed 'UninitSlot'.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (call.Arguments.Count != 0)
+                        {
+                            Error(WrongArgumentCount, $"'dealloc' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        if (!allowVoid)
+                        {
+                            Error(NoValue, "'dealloc' does not produce a value.", call.Span);
+                            return new TypedError(call.Span);
+                        }
+                        ConsumeValue(target, reportIfMoved: true);
+                        return new TypedBufferOp(BufferOpKind.SlotDealloc, target, null, null, LumenType.Void, call.Span);
+
+                    default:
+                        Error(UnknownMethod, $"Type '{handleType}' has no method '{call.Method}'.", call.Span);
+                        return new TypedError(call.Span);
+                }
+            }
+
+            if (handleType.IsSlot)
+            {
+                if (call.Method != "deinit")
+                    return null; // Auto-deref to inner struct methods.
+                if (target.Type.IsBorrow)
+                {
+                    Error(CannotMove, "Cannot call consuming method 'deinit' on a borrowed 'Slot'.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                if (call.Arguments.Count != 0)
+                {
+                    Error(WrongArgumentCount, $"'deinit' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                    return new TypedError(call.Span);
+                }
+                ConsumeValue(target, reportIfMoved: true);
+                return new TypedBufferOp(BufferOpKind.SlotDeinit, target, null, null, LumenType.UninitSlot(inner), call.Span);
+            }
+
+            // RawBuffer<T>
+            bool CheckMutating(string methodName)
+            {
+                if (IsThroughReadOnlyBorrow(target))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' through a read-only borrow.", call.Span,
+                        hint: "use '&mut' to allow mutation");
+                    return false;
+                }
+                if (PathOf(target) is { } path && HasActiveBorrow(path.Root, path.FieldPath))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' on '{path.Root}' while it is borrowed.", call.Span);
+                    return false;
+                }
+                if (isConst && IsOnSelf(target))
+                {
+                    Error(ConstViolation, "A const method cannot modify receiver fields.", call.Span);
+                    return false;
+                }
+                return true;
+            }
+
+            bool CheckConstRead(string methodName)
+            {
+                if (!target.Type.IsBorrow && PathOf(target) is { } path && HasActiveBorrow(path.Root, path.FieldPath, mutableOnly: true))
+                {
+                    Error(BorrowViolation, $"Cannot call '{methodName}' on '{path.Root}' while it is mutably borrowed.", call.Span);
+                    return false;
+                }
+                return true;
+            }
+
+            switch (call.Method)
+            {
+                case "capacity":
+                    if (call.Arguments.Count != 0)
+                    {
+                        Error(WrongArgumentCount, $"'capacity' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckConstRead("capacity"))
+                        return new TypedError(call.Span);
+                    return new TypedBufferOp(BufferOpKind.BufferCapacity, target, null, null, LumenType.Usize, call.Span);
+
+                case "initAt":
+                    if (call.Arguments.Count != 2)
+                    {
+                        Error(WrongArgumentCount, $"'initAt' takes 2 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'initAt' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("initAt"))
+                        return new TypedError(call.Span);
+                    var initIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    var elemVal = Coerce(Infer(call.Arguments[1], allowVoid: false), inner);
+                    if (initIdx is TypedError || elemVal is TypedError)
+                        return new TypedError(call.Span);
+                    ConsumeValue(elemVal, reportIfMoved: true);
+                    return new TypedBufferOp(BufferOpKind.BufferInitAt, target, initIdx, elemVal, LumenType.Void, call.Span);
+
+                case "takeAt":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'takeAt' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("takeAt"))
+                        return new TypedError(call.Span);
+                    var takeIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (takeIdx is TypedError)
+                        return takeIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferTakeAt, target, takeIdx, null, inner, call.Span);
+
+                case "deinitAt":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'deinitAt' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'deinitAt' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("deinitAt"))
+                        return new TypedError(call.Span);
+                    var deinitIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (deinitIdx is TypedError)
+                        return deinitIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferDeinitAt, target, deinitIdx, null, LumenType.Void, call.Span);
+
+                case "get":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'get' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckConstRead("get"))
+                        return new TypedError(call.Span);
+                    var getIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (getIdx is TypedError)
+                        return getIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferGet, target, getIdx, null, LumenType.Borrow(inner, isMutable: false), call.Span);
+
+                case "getMut":
+                    if (call.Arguments.Count != 1)
+                    {
+                        Error(WrongArgumentCount, $"'getMut' takes 1 argument, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!CheckMutating("getMut"))
+                        return new TypedError(call.Span);
+                    var getMutIdx = Coerce(Infer(call.Arguments[0], allowVoid: false), LumenType.Usize);
+                    if (getMutIdx is TypedError)
+                        return getMutIdx;
+                    return new TypedBufferOp(BufferOpKind.BufferGetMut, target, getMutIdx, null, LumenType.Borrow(inner, isMutable: true), call.Span);
+
+                case "dealloc":
+                    if (target.Type.IsBorrow)
+                    {
+                        Error(CannotMove, "Cannot call consuming method 'dealloc' on a borrowed 'RawBuffer'.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (call.Arguments.Count != 0)
+                    {
+                        Error(WrongArgumentCount, $"'dealloc' takes 0 arguments, got {call.Arguments.Count}.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    if (!allowVoid)
+                    {
+                        Error(NoValue, "'dealloc' does not produce a value.", call.Span);
+                        return new TypedError(call.Span);
+                    }
+                    ConsumeValue(target, reportIfMoved: true);
+                    return new TypedBufferOp(BufferOpKind.BufferDealloc, target, null, null, LumenType.Void, call.Span);
+
+                default:
+                    Error(UnknownMethod, $"Type '{handleType}' has no method '{call.Method}'.", call.Span);
+                    return new TypedError(call.Span);
+            }
+        }
+
         private TypedExpression Array(ArrayLiteral literal)
         {
             var elements = literal.Elements.Select(e => Infer(e, allowVoid: false)).ToArray();
@@ -2991,7 +4254,7 @@ public static class SemanticAnalyzer
             if (target is TypedError || index is TypedError)
                 return new TypedError(expression.Span);
 
-            var arrayType = target.Type.IsBorrow || target.Type.IsShared ? target.Type.InnerType! : target.Type;
+            var arrayType = UnwrapAutoDerefType(target.Type);
             if (!arrayType.IsArray)
             {
                 Error(TypeMismatch, $"Cannot index value of type '{target.Type}'.", expression.Target.Span);
@@ -3041,8 +4304,20 @@ public static class SemanticAnalyzer
                 return new TypedError(array.Span);
             }
 
-            var template = array.Elements.FirstOrDefault(e => !e.Type.IsUntyped) ?? array.Elements[0];
-            var elementType = Finalize(template).Type;
+            var templateIndex = -1;
+            for (var i = 0; i < array.Elements.Count; i++)
+            {
+                if (!array.Elements[i].Type.IsUntyped)
+                {
+                    templateIndex = i;
+                    break;
+                }
+            }
+            if (templateIndex < 0)
+                templateIndex = 0;
+            var template = array.Elements[templateIndex];
+            var finalizedTemplate = Finalize(template);
+            var elementType = finalizedTemplate.Type;
             if (elementType.Kind == TypeKind.Error)
                 return new TypedError(array.Span);
             if (elementType.IsInterface || elementType.IsErrorUnion || elementType.IsBorrow)
@@ -3051,7 +4326,20 @@ public static class SemanticAnalyzer
                 return new TypedError(array.Span);
             }
 
-            var elements = array.Elements.Select(e => Coerce(e, elementType)).ToArray();
+            var elements = new TypedExpression[array.Elements.Count];
+            for (var i = 0; i < array.Elements.Count; i++)
+            {
+                if (i == templateIndex && template.Type.Kind == TypeKind.UntypedArray)
+                {
+                    elements[i] = finalizedTemplate;
+                }
+                else
+                {
+                    var coerced = Coerce(array.Elements[i], elementType);
+                    ConsumeValue(coerced, reportIfMoved: true);
+                    elements[i] = coerced;
+                }
+            }
             return elements.Any(e => e is TypedError)
                 ? new TypedError(array.Span)
                 : new TypedArrayLiteral(elements, LumenType.Array(elementType, elements.Length), array.Span);
@@ -3068,17 +4356,19 @@ public static class SemanticAnalyzer
 
             if (target.IsErrorUnion)
             {
-                if (target.PayloadType!.IsBorrow)
-                {
-                    Error(StructNotSupported, $"Error unions cannot hold '{target.PayloadType}'.", expression.Span);
-                    return new TypedError(expression.Span);
-                }
                 if (expression is TypedErrorTag errorTag)
                 {
-                    if (target.ErrorSet is { } targetSet && !targetSet.Contains(errorTag.TagName))
+                    if (target.ErrorSet is { } targetSet)
                     {
-                        Error(TypeMismatch, $"Error '{errorTag.FullName}' is not a member of error set '{targetSet.Name}'.", expression.Span);
-                        return new TypedError(expression.Span);
+                        if (!targetSet.Contains(errorTag.TagName))
+                        {
+                            Error(TypeMismatch, $"Error '{errorTag.FullName}' is not a member of error set '{DisplayName(targetSet.Name)}'.", expression.Span);
+                            return new TypedError(expression.Span);
+                        }
+                        var normalizedName = !errorTag.Type.IsErrorSet
+                            ? $"{DisplayName(targetSet.Name)}.{errorTag.TagName}"
+                            : errorTag.FullName;
+                        return new TypedErrorValue(new TypedString(normalizedName, expression.Span), target, expression.Span);
                     }
                     return new TypedErrorValue(new TypedString(errorTag.FullName, expression.Span), target, expression.Span);
                 }
@@ -3086,7 +4376,11 @@ public static class SemanticAnalyzer
                     return errorValue with { Type = target };
                 if (expression.Type == target)
                     return expression;
-                if (expression.Type.IsErrorUnion && expression.Type.PayloadType == target.PayloadType)
+                if (expression.Type.IsErrorUnion
+                    && (expression.Type.PayloadType == target.PayloadType
+                        || (expression.Type.PayloadType is { IsBorrow: true, IsMutable: true } srcMutBorrow
+                            && target.PayloadType is { IsBorrow: true, IsMutable: false } dstRoBorrow
+                            && srcMutBorrow.InnerType == dstRoBorrow.InnerType)))
                 {
                     if (target.ErrorSet is null
                         || (expression.Type.ErrorSet is { } sourceSet && sourceSet.Tags.IsSubsetOf(target.ErrorSet.Tags)))
@@ -3134,7 +4428,7 @@ public static class SemanticAnalyzer
                 var elements = array.Elements.Select(e =>
                 {
                     var coerced = Coerce(e, target.ElementType!);
-                    ConsumeValue(coerced);
+                    ConsumeValue(coerced, reportIfMoved: true);
                     return coerced;
                 }).ToArray();
                 return elements.Any(e => e is TypedError)

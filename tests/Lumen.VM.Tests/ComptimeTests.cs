@@ -1,3 +1,8 @@
+using Lumen.Parser;
+using Lumen.Semantics;
+using Lumen.VM.Interpreter;
+using Lumen.VM.Ir;
+
 namespace Lumen.VM.Tests;
 
 public class ComptimeTests
@@ -209,5 +214,105 @@ public class ComptimeTests
 
         Assert.Empty(diagnostics);
         Assert.Equal("Span<i32, 4>\ni32\n4\ny\nf32\n1\nerror.FieldNotFound\ntrue\ntrue\ntrue\ntrue\n", output);
+    }
+
+    [Fact]
+    public void ComptimeReportsMemoryLeak()
+    {
+        var callSpan = new TextSpan(10, 6);
+        var main = new IrFunction(
+            "main",
+            0,
+            [new Instruction(Opcode.RetVoid, default, default, default, 0, default)],
+            [],
+            []);
+        var leak = new IrFunction(
+            "leak",
+            0,
+            [
+                new Instruction(Opcode.LoadConst, new Register(0), default, default, 1, default),
+                new Instruction(Opcode.NewShared, new Register(1), new Register(0), default, 0, default),
+                new Instruction(Opcode.RetVoid, default, default, default, 0, default),
+            ],
+            [null, "s"],
+            [LumenType.I32, LumenType.Shared(LumenType.I32)],
+            IsComptime: true);
+
+        var program = new IrProgram([main, leak]);
+        var result = IrInterpreter.ExecuteComptime(
+            program,
+            entryFunctionIndex: 0,
+            arguments: [],
+            returnType: LumenType.Void,
+            host: new NoOpComptimeHost(),
+            callSpan: callSpan);
+
+        Assert.Contains(result.Diagnostics, d => d.Code == IrInterpreter.MemoryLeak && d.Span == callSpan);
+    }
+
+    private sealed class NoOpComptimeHost : IComptimeHost
+    {
+        public LumenType? CreateType(
+            int typeExprId,
+            IReadOnlyList<string> capturedNames,
+            IReadOnlyList<ComptimeValue> capturedValues,
+            TextSpan span) => null;
+
+        public void EnterCall(string name, IReadOnlyList<ComptimeValue> arguments, out ComptimeValue? cached) =>
+            cached = null;
+
+        public void ExitCall() { }
+
+        public void CacheResult(string name, IReadOnlyList<ComptimeValue> arguments, ComptimeValue value) { }
+    }
+
+    [Fact]
+    public void ComptimeReturningOwningStructDoesNotReportLeakOrRunDeinitEarly()
+    {
+        const string source = """
+            const Res = struct {
+                id: i32
+                fn deinit() {
+                    print(self.id)
+                }
+            }
+
+            comptime fn make(): Res {
+                return Res{42}
+            }
+
+            let r = make()
+            print(r.id)
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("42\n42\n", output);
+    }
+
+    [Fact]
+    public void MakeTypeSkipsBorrowAndRcLocalsWithoutCrashing()
+    {
+        const string source = """
+            comptime fn Make(n: i32): type {
+                let b = &n
+                let s = shared(n)
+                let w = weak s
+                let bVal = *b
+                let sVal = *s
+                return struct {
+                    value: i32
+
+                    const fn get(): i32 => value
+                }
+            }
+
+            let x = Make(7){42}
+            print(x.get())
+            """;
+
+        var (output, diagnostics) = Pipeline.Run(source);
+        Assert.Empty(diagnostics);
+        Assert.Equal("42\n", output);
     }
 }

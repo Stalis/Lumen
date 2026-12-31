@@ -62,6 +62,9 @@ public enum Opcode
     /// <summary>Dst = Functions[Constant](Args...)</summary>
     Call,
 
+    /// <summary>Dst = ExternFunctions[Constant](Args...)</summary>
+    CallExtern,
+
     /// <summary>Returns A to the caller.</summary>
     Ret,
 
@@ -135,6 +138,9 @@ public enum Opcode
     /// <summary>1-slot arena cell A = B.</summary>
     StoreRef,
 
+    /// <summary>Overwrites struct/array arena entry A with temporary arena entry B, dropping A's old contents and freeing B.</summary>
+    StoreArena,
+
     /// <summary>Dst = ref handle pointing to field Constant of struct A.</summary>
     NewFieldRef,
 
@@ -155,4 +161,28 @@ public enum Opcode
 
     /// <summary>Dst (!shared T) = Ok(A) with strong+=1 if strong &gt; 0, else Err(WeakError.Expired).</summary>
     UpgradeWeak,
+
+    /// <summary>Allocates a dynamic heap buffer of A uninitialized slots; Constant == 1 wraps in AllocError!, 0 returns RawBuffer directly.</summary>
+    AllocBuffer,
+
+    /// <summary>Dst (usize) = capacity of buffer A.</summary>
+    BufferCapacity,
+
+    /// <summary>Initializes uninitialized slot B of buffer A with Args[0]; sets Dst = A when Constant == 1 (SlotInit).</summary>
+    BufferInitAt,
+
+    /// <summary>Moves value out of initialized slot B of buffer A into Dst and marks slot B uninitialized.</summary>
+    BufferTakeAt,
+
+    /// <summary>Drops initialized slot B of buffer A and marks it uninitialized; sets Dst = A when Constant == 1 (SlotDeinit).</summary>
+    BufferDeinitAt,
+
+    /// <summary>Dst (&amp;T / &amp;mut T) = borrow of initialized slot B of buffer A.</summary>
+    BufferGet,
+
+    /// <summary>Frees buffer A (verifying no initialized NeedsDrop slots remain).</summary>
+    BufferDealloc,
+
+    /// <summary>Dst = inner handle/ref of initialized Slot&lt;T&gt; A.</summary>
+    UnwrapSlot,
 }

@@ -6,20 +6,35 @@ namespace Lumen.Semantics;
 public abstract record ComptimeValue(LumenType Type)
 {
     public sealed record TypeValue(LumenType Value) : ComptimeValue(LumenType.MetaType);
-    public sealed record IntValue(Int128 Value, LumenType IntType) : ComptimeValue(IntType);
-    public sealed record FloatValue(double Value, LumenType FloatType) : ComptimeValue(FloatType);
+    public sealed record IntValue(Int128 Value, LumenType IntType) : ComptimeValue(IntType)
+    {
+        public override string FormatDisplay() => Value.ToString(CultureInfo.InvariantCulture);
+    }
+    public sealed record FloatValue(double Value, LumenType FloatType) : ComptimeValue(FloatType)
+    {
+        public override string FormatDisplay() => Value.ToString("R", CultureInfo.InvariantCulture);
+    }
     public sealed record BoolValue(bool Value) : ComptimeValue(LumenType.Bool);
     public sealed record StringValue(string Value) : ComptimeValue(LumenType.String);
-    public sealed record StructValue(LumenType StructType, IReadOnlyList<ComptimeValue> Fields) : ComptimeValue(StructType);
-    public sealed record ArrayValue(LumenType ArrayType, IReadOnlyList<ComptimeValue> Elements) : ComptimeValue(ArrayType);
+    public sealed record StructValue(LumenType StructType, IReadOnlyList<ComptimeValue> Fields) : ComptimeValue(StructType)
+    {
+        public override string FormatDisplay() => $"{StructType.Name}{{{string.Join(", ", Fields.Select(f => f.FormatDisplay()))}}}";
+    }
+    public sealed record ArrayValue(LumenType ArrayType, IReadOnlyList<ComptimeValue> Elements) : ComptimeValue(ArrayType)
+    {
+        public override string FormatDisplay() => $"[{string.Join(", ", Elements.Select(e => e.FormatDisplay()))}]";
+    }
     public sealed record ErrorUnionValue(bool IsError, ComptimeValue? Payload, string? ErrorMessage, LumenType UnionType)
-        : ComptimeValue(UnionType);
+        : ComptimeValue(UnionType)
+    {
+        public override string FormatDisplay() => IsError ? ErrorMessage! : Payload is null ? "ok" : Payload.FormatDisplay();
+    }
 
     public string FormatKey() => this switch
     {
         TypeValue t => t.Value.Name,
-        IntValue i => i.Value.ToString(CultureInfo.InvariantCulture),
-        FloatValue f => f.Value.ToString("R", CultureInfo.InvariantCulture),
+        IntValue i => $"{i.IntType.Name}:{i.Value.ToString(CultureInfo.InvariantCulture)}",
+        FloatValue f => $"{f.FloatType.Name}:{f.Value.ToString("R", CultureInfo.InvariantCulture)}",
         BoolValue b => b.Value ? "true" : "false",
         StringValue s => $"\"{s.Value}\"",
         StructValue st => $"{st.StructType.Name}{{{string.Join(", ", st.Fields.Select(f => f.FormatKey()))}}}",
@@ -27,6 +42,8 @@ public abstract record ComptimeValue(LumenType Type)
         ErrorUnionValue eu => eu.IsError ? eu.ErrorMessage! : eu.Payload is null ? "ok" : eu.Payload.FormatKey(),
         _ => throw new ArgumentOutOfRangeException(),
     };
+
+    public virtual string FormatDisplay() => FormatKey();
 
     public TypedExpression ToTypedExpression(TextSpan span) => this switch
     {

@@ -13,6 +13,7 @@ Track planned work in [GitHub Issues](https://github.com/Stalis/Lumen/issues).
 - [Ownership inference and borrow lifetimes](language/ownership-inference.md)
 - [Compile-time evaluation and generics](language/compile-time.md)
 - [Modules and imports](language/modules.md)
+- [External language interop (`extern`)](language/extern.md)
 - [Language-level tests](language/testing.md)
 
 ## Compiler and tools

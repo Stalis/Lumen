@@ -35,7 +35,7 @@ Rules:
   - Unconsumed owning temporaries (e.g. `make(1).id + make(2).id`) are dropped in reverse order at the end of the statement or condition.
   - Local variables in a scope are dropped in **reverse declaration order** when leaving the scope (normal exit, `return`, `try` error propagation, `break`, `continue`).
   - Reassigning a live owning variable, struct field, or array element (`x = expr`, `s.f = expr`, `arr[i] = expr`) evaluates `expr` first, drops the previous live value, and then stores the new value.
-- Calling `r.method()` inside a scope does **not** destroy `r`; `self` is implicitly borrowed for the duration of the call.
+- Calling `r.method()` inside a scope does **not** destroy `r` (`self` is implicitly borrowed for the duration of the call), unless the method declares `move self` as its first parameter (`fn consume(move self)`). A `move self` method takes ownership of the receiver, marks the caller's binding moved (`LUM1061` on reuse), cannot be called through a borrow/shared handle/field/element (`LUM1062`), and cannot be `static`, `const`, `construct`, or `deinit` (`LUM1060`).
 
 ## 2. Move Semantics
 
@@ -92,7 +92,7 @@ Rules:
 - Lifetime / escape (scope-based, no `'a`):
   - Returning a borrow of a local variable (`return &local` or `return &mut local`) is rejected (`LUM1063`).
   - Assigning a borrow of an inner-scope local to an outer-scope borrow variable is rejected (`LUM1063`).
-  - Storing borrows in structs, arrays, interfaces, or error unions is rejected (`LUM1035`).
+  - Storing borrows in structs, arrays, interfaces, `shared`/`weak`, or memory slots/buffers is rejected (`LUM1035`). Error unions **may** carry borrows (`E!&T`, `E!&mut T`, `!&T`, `!&mut T`) with full borrow-origin, lifetime/escape, and `&mut` move-exclusivity checking.
 - Borrows do **not** own the referenced value; leaving scope with a borrow variable never triggers `deinit`.
 
 ## 4. Diagnostics
@@ -115,11 +115,11 @@ Rules:
 - `Opcode.Drop`: destroys a live value according to its register type (invokes `deinit` if present, then drops fields/elements/error-union payloads in reverse order, and marks the logical allocation as freed).
 - `Opcode.NewRef`, `Opcode.NewFieldRef`, `Opcode.NewIndexRef`, `Opcode.LoadRef`, `Opcode.StoreRef`: reference-slot table entries used for borrowed non-struct/non-array values (scalars, `bool`, `string`, RC handles, error unions), struct fields, array elements, and boxed non-aggregate `shared T` payloads without changing plain unborrowed scalar registers.
 - `IrInterpreter` tracks liveness (`Alive`), owning allocations (`OwnedAllocations`), and shared control blocks (`OwnedSharedBlocks`). Accessing or dropping a freed entry fails with `LUM2005`, and exiting `Run` or `RunTests` with undropped owning allocations or unfreed shared control blocks fails with `LUM2006`, independent of the .NET GC.
-- `comptime` executes on the same IR and interpreter, so `Drop` and `LUM2005` checks run at compile time (note: `ExecuteComptime` does not currently perform the exit-time `LUM2006` leak check that `Run` and `RunTests` do).
+- `comptime` executes on the same IR and interpreter, so `Drop`, `LUM2005`, and exit-time `LUM2006` leak checks run at compile time (after untracking any owning value returned to the host as a `ComptimeValue`).
 
 ## 6. Shared and weak reference counting (provisional)
 
-- `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` requires parentheses and moves owning `expr` or copies POD values). `shared`/`weak` reject borrows, nested `shared`/`weak`, interfaces, and error unions (`LUM1035`); `shared(expr)` also rejects `void` (`LUM1035`). `shared T` and `weak T` break recursive struct layout cycles.
+- `shared T` wraps a value in a deterministic reference-counted control block (`shared(expr)` requires parentheses and moves owning `expr` or copies POD values). `shared`/`weak` reject borrows, nested `shared`/`weak`, interfaces, and error unions (`LUM1035`); `shared(expr)` also rejects `void` (`LUM1035`), while `shared void` / `weak void` in type syntax fail as unknown type `void` (`LUM1008`). `shared T` and `weak T` break recursive struct layout cycles.
 - Copying, assigning, passing, or returning `shared T` retains (`strongCount += 1`) and `weak T` retains (`weakCount += 1`) instead of moving or deep-copying.
 - Auto-dereference applies to fields, array indexing, and instance methods on `shared T`; `*s` reads/writes the wrapped value (including `shared i32`). There is no read-only `shared const T` variant: mutation and non-`const` methods are allowed through any `shared T` alias without borrow-checker exclusivity.
 - `weak T` (`weak expr`, parentheses not required) creates a non-owning weak handle (`weakCount += 1`). It does not auto-dereference; only `.upgrade()` (0 arguments) is valid. `w.upgrade()` returns an untyped `!shared T` whose expired error string is `"WeakError.Expired"` once `strongCount` reaches `0` (matched in tests via `error.Expired`).
@@ -127,3 +127,16 @@ Rules:
 - Dropping the last strong reference runs `deinit()` and frees the payload immediately (before `deinit()` returns, `weak.upgrade()` already yields `WeakError.Expired`). The control block itself is freed when both `strongCount` and `weakCount` reach `0`.
 - **No tracing GC / explicit cycle policy:** ownership inference never silently introduces `shared` or `weak`. Reference counting alone cannot reclaim strong cycles; any unfreed cycle is reported honestly by the reference interpreter as `LUM2006`. Use `weak T` to break cycles.
 - Opcodes: `NewShared`, `MakeWeak`, `Retain`, `UnwrapShared`, `UpgradeWeak` (release reuses `Opcode.Drop`).
+
+## 7. Explicit Heap Slots, Raw Buffers, and `Vector<T>` (`std:mem` and `std:vec`, provisional)
+
+`import std:mem` exposes explicit heap allocation primitives backed by per-slot initialization tracking in the reference interpreter:
+- `AllocError` (`error { OutOfMemory }`)
+- `alloc<T>(): AllocError!UninitSlot<T>` — allocates a single uninitialized heap slot.
+  - `uninit.init(value): Slot<T>` consumes `UninitSlot<T>`, moves/copies `value` into the slot, and transitions to `Slot<T>`.
+  - `uninit.dealloc()` consumes `UninitSlot<T>` and frees the memory without running `T.deinit()`. Scope exit drops `UninitSlot<T>` the same way.
+  - `Slot<T>` auto-dereferences (`s.field`, `s[i]`, `s.method()`, `*s`, `&*s`, `&mut *s`) with unique ownership and borrow-checker exclusivity. `slot.deinit(): UninitSlot<T>` consumes `Slot<T>`, runs `T.deinit()`, and returns the raw `UninitSlot<T>` for reuse without reallocation. Scope exit drops `T` and frees the slot.
+- `allocBuffer<T>(capacity: usize): AllocError!RawBuffer<T>` and `emptyBuffer<T>(): RawBuffer<T>` — dynamic heap buffer of uninitialized slots (`capacity()`, `initAt(i, val)`, `takeAt(i): T`, `deinitAt(i)`, `get(i): &T`, `getMut(i): &mut T`, `dealloc()`).
+  - The reference interpreter tracks per-slot initialization: initializing an already-initialized slot or reading/taking/deinitializing an uninitialized slot fails with `LUM2005`, out-of-bounds indices fail with `LUM2004`, and freeing a `RawBuffer<T>` that still holds initialized `NeedsDrop` elements fails with `LUM2006`.
+- `UninitSlot<T>`, `Slot<T>`, and `RawBuffer<T>` are move-only owning handles (`NeedsDrop`), break recursive struct layout cycles, and reject `void`, borrows, borrow-error-unions, interfaces (`LUM1035`), `print` (`LUM1035`), and `comptime` (`LUM1050`).
+- `import { Vector, VecError } from "std:vec"` provides a generic dynamic array `Vector<T>` implemented in Lumen on top of `RawBuffer<T>` (`construct()`, `length()`, `capacity()`, `isEmpty()`, `reserve`, `push`, `pop`, `get(): VecError!&T`, `getMut(): VecError!&mut T`, `set`, `clear`, `deinit`).

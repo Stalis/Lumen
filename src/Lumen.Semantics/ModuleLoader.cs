@@ -8,7 +8,8 @@ public sealed record ModuleLoadResult(
     ProgramSyntax? Program,
     IReadOnlyDictionary<string, SourceText> Sources,
     IReadOnlyList<Diagnostic> Diagnostics,
-    int ShakenDeclarationCount = 0)
+    int ShakenDeclarationCount = 0,
+    IReadOnlyDictionary<string, string>? ModuleFilePaths = null)
 {
     public bool Succeeded => Program is not null;
 }
@@ -33,7 +34,7 @@ public static class ModuleLoader
         public Dictionary<string, string> ImportedSymbols { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, LoadedModule> ImportedNamespaces { get; } = new(StringComparer.Ordinal);
         public bool HasStdMath { get; set; }
-        public bool Linked { get; set; }
+        public bool HasStdMem { get; set; }
         public LoadedModule? Companion { get; set; }
         public LoadedModule? WhiteboxCompanion { get; set; }
     }
@@ -90,7 +91,9 @@ public static class ModuleLoader
                 SourceText source;
                 if (!sources.TryGetValue(path, out source!))
                 {
-                    var content = readFile(path);
+                    var content = StdModules.TryGetSource(path, out var stdContent)
+                        ? stdContent
+                        : readFile(path);
                     if (content is null)
                     {
                         diagnostics.Add(new Diagnostic(
@@ -166,8 +169,40 @@ public static class ModuleLoader
                             if (c.IsPublic)
                                 module.Exports[c.Name] = mangledConst;
                             break;
-                        case ImportDeclaration imp when imp.Module == "std" && imp.Name == "math":
-                            module.HasStdMath = true;
+                        case ExternBlockDeclaration eb:
+                            foreach (var extType in eb.Types)
+                            {
+                                var mangledExtType = module.Prefix + extType.Name;
+                                module.OwnSymbols.TryAdd(extType.Name, mangledExtType);
+                                if (extType.IsPublic)
+                                    module.Exports[extType.Name] = mangledExtType;
+                            }
+                            foreach (var extFn in eb.Functions)
+                            {
+                                var mangledExtFn = module.Prefix + extFn.Name;
+                                module.OwnSymbols.TryAdd(extFn.Name, mangledExtFn);
+                                if (extFn.IsPublic)
+                                    module.Exports[extFn.Name] = mangledExtFn;
+                            }
+                            break;
+                        case ImportDeclaration imp:
+                            if (imp.Module == "std" && imp.Name == "math" && !module.HasStdMath)
+                            {
+                                module.HasStdMath = true;
+                            }
+                            else if (imp.Module == "std" && imp.Name == "mem" && !module.HasStdMem)
+                            {
+                                module.HasStdMem = true;
+                            }
+                            else
+                            {
+                                diagnostics.Add(new Diagnostic(
+                                    SemanticAnalyzer.InvalidImport,
+                                    $"Unknown or duplicate import '{imp.Module}:{imp.Name}'.",
+                                    DiagnosticSeverity.Error,
+                                    imp.Span,
+                                    FilePath: path));
+                            }
                             break;
                     }
                 }
@@ -294,6 +329,7 @@ public static class ModuleLoader
         var declModules = new Dictionary<string, LoadedModule>(StringComparer.Ordinal);
         var entryStatements = new List<Statement>();
         var anyStdMath = entryModule.HasStdMath;
+        var anyStdMem = entryModule.HasStdMem;
 
         foreach (var module in modules.Values)
         {
@@ -324,9 +360,40 @@ public static class ModuleLoader
                         mangledDecls[rewrittenConst.Name] = rewrittenConst;
                         declModules[rewrittenConst.Name] = module;
                         break;
+                    case ExternBlockDeclaration eb:
+                        var rewrittenExt = (ExternBlockDeclaration)RewriteStatement(eb, module, []);
+                        foreach (var extType in rewrittenExt.Types)
+                        {
+                            var single = new ExternBlockDeclaration(rewrittenExt.Abi, rewrittenExt.Directives, [extType], [], extType.Span);
+                            mangledDecls[extType.Name] = single;
+                            declModules[extType.Name] = module;
+                        }
+                        foreach (var extFn in rewrittenExt.Functions)
+                        {
+                            var single = new ExternBlockDeclaration(rewrittenExt.Abi, rewrittenExt.Directives, [], [extFn], extFn.Span);
+                            mangledDecls[extFn.Name] = single;
+                            declModules[extFn.Name] = module;
+                        }
+                        break;
+                    case ModuleImportDeclaration:
+                    case ImportDeclaration:
+                        break;
+                    default:
+                        if (ReferenceEquals(module, entryModule.Companion))
+                            break;
+                        diagnostics.Add(new Diagnostic(
+                            SemanticAnalyzer.InvalidImport,
+                            "Imported modules cannot contain top-level executable statements.",
+                            DiagnosticSeverity.Error,
+                            stmt.Span,
+                            FilePath: module.Path));
+                        break;
                 }
             }
         }
+
+        if (diagnostics.Count > 0)
+            return new ModuleLoadResult(null, sources, diagnostics);
 
         // Reachability-based tree-shaking starting from entry module statements.
         var needed = new HashSet<string>(StringComparer.Ordinal);
@@ -347,6 +414,8 @@ public static class ModuleLoader
             var currentSym = queue.Dequeue();
             if (declModules[currentSym].HasStdMath)
                 anyStdMath = true;
+            if (declModules[currentSym].HasStdMem)
+                anyStdMem = true;
             CollectMangledRefs(mangledDecls[currentSym], Enqueue);
         }
 #pragma warning restore S2583
@@ -354,6 +423,8 @@ public static class ModuleLoader
         var linked = new List<Statement>();
         if (anyStdMath)
             linked.Add(new ImportDeclaration("std", "math", new TextSpan(0, 0)));
+        if (anyStdMem)
+            linked.Add(new ImportDeclaration("std", "mem", new TextSpan(0, 0)));
 
         foreach (var (sym, decl) in mangledDecls)
         {
@@ -362,8 +433,15 @@ public static class ModuleLoader
         }
         linked.AddRange(entryStatements);
 
+        var moduleFilePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var module in modules.Values)
+        {
+            if (module.Id > 0)
+                moduleFilePaths[module.Prefix] = module.Path;
+        }
+
         var shakenCount = mangledDecls.Count - needed.Count;
-        return new ModuleLoadResult(new ProgramSyntax(linked, entryModule.Syntax.Span), sources, [], shakenCount);
+        return new ModuleLoadResult(new ProgramSyntax(linked, entryModule.Syntax.Span), sources, [], shakenCount, moduleFilePaths);
     }
 
     private static string NormalizePath(string path) =>
@@ -371,6 +449,8 @@ public static class ModuleLoader
 
     private static string ResolveImportPath(string fromPath, string rawImport)
     {
+        if (rawImport.StartsWith("std:", StringComparison.Ordinal))
+            return rawImport;
         var withExt = rawImport.EndsWith(".lumen", StringComparison.Ordinal) ? rawImport : rawImport + ".lumen";
         if (Path.IsPathRooted(withExt))
             return Path.GetFullPath(withExt);
@@ -491,6 +571,40 @@ public static class ModuleLoader
                 var init = RewriteExpr(c.Initializer, module, locals);
                 var mangledName = module.OwnSymbols.TryGetValue(c.Name, out var own) ? own : c.Name;
                 return c with { Name = mangledName, Type = type, Initializer = init };
+            }
+            case ExternBlockDeclaration eb:
+            {
+                var extTypes = eb.Types.Select(t =>
+                {
+                    var mangledName = module.OwnSymbols.TryGetValue(t.Name, out var own) ? own : t.Name;
+                    return t with
+                    {
+                        Name = mangledName,
+                        NativeName = t.NativeName ?? t.Name,
+                    };
+                }).ToArray();
+                var extFunctions = eb.Functions.Select(f =>
+                {
+                    var fLocals = new HashSet<string>(locals, StringComparer.Ordinal);
+                    foreach (var p in f.Parameters)
+                        if (p.IsComptime)
+                            fLocals.Add(p.Name);
+                    var fParams = f.Parameters.Select(p =>
+                    {
+                        fLocals.Add(p.Name);
+                        return p with { Type = RewriteType(p.Type, module, fLocals) };
+                    }).ToArray();
+                    var fRet = f.ReturnType is null ? null : RewriteType(f.ReturnType, module, fLocals);
+                    var mangledName = module.OwnSymbols.TryGetValue(f.Name, out var own) ? own : f.Name;
+                    return f with
+                    {
+                        Name = mangledName,
+                        Parameters = fParams,
+                        ReturnType = fRet,
+                        NativeBinding = f.NativeBinding ?? f.Name,
+                    };
+                }).ToArray();
+                return eb with { Types = extTypes, Functions = extFunctions };
             }
             case LetStatement let:
             {
@@ -658,6 +772,11 @@ public static class ModuleLoader
                     }).ToArray();
                     var mRet = fn.ReturnType is null ? null : RewriteType(fn.ReturnType, module, stLocals);
                     var mInits = fn.Initializers?.Select(i => i with { Value = RewriteExpr(i.Value, module, mLocals) }).ToArray();
+                    if (!m.IsStatic)
+                    {
+                        foreach (var field in st.Fields)
+                            mLocals.Add(field.Name);
+                    }
                     var mExprBody = fn.ExpressionBody is null ? null : RewriteExpr(fn.ExpressionBody, module, mLocals);
                     var mBody = RewriteBlock(fn.Body, module, mLocals);
                     return m with
@@ -717,6 +836,13 @@ public static class ModuleLoader
             case ConstStatement c:
                 if (c.Type is not null) CollectTypeRefs(c.Type, visit);
                 CollectExprRefs(c.Initializer, visit);
+                break;
+            case ExternBlockDeclaration eb:
+                foreach (var f in eb.Functions)
+                {
+                    foreach (var p in f.Parameters) CollectTypeRefs(p.Type, visit);
+                    if (f.ReturnType is not null) CollectTypeRefs(f.ReturnType, visit);
+                }
                 break;
             case LetStatement let:
                 if (let.Type is not null) CollectTypeRefs(let.Type, visit);

@@ -31,7 +31,7 @@ public class ExamplesTests
             Assert.True(loaded.Succeeded,
                 $"{Path.GetFileName(file)}: " + string.Join("; ", loaded.Diagnostics.Select(d => $"{d.FilePath}: {d.Code} {d.Message}")));
 
-            var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance);
+            var analyzed = SemanticAnalyzer.Analyze(loaded.Program!, IrComptimeExecutor.Instance, loaded.ModuleFilePaths);
             Assert.True(analyzed.Succeeded,
                 $"{Path.GetFileName(file)}: " + string.Join("; ", analyzed.Diagnostics.Select(d => $"{d.Code} {d.Message}")));
 
